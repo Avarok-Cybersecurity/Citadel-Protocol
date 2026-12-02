@@ -1,6 +1,6 @@
 //! A validated `KEEP_ALIVE` that is a liveness probe or its reply (see `proto::server_probe`).
-//! Neither touches the keep-alive bookkeeping: a probe is answered at once, a reply wakes the
-//! probe waiting on its nonce.
+//! A probe is answered at once by either side. At a client, a reply wakes the probe waiting on
+//! its nonce; at a server, a reply is the client proving it is there (`keep_alive_policy`).
 
 use super::includes::*;
 use crate::error::NetworkError;
@@ -21,7 +21,9 @@ pub(crate) fn process<R: Ratchet, T: PlatformOps>(
     security_level: SecurityLevel,
 ) -> Result<PrimaryProcessorResult, NetworkError> {
     match (cmd_aux, session.is_server) {
-        (PROBE, true) => {
+        // Either side answers the other's probe at once: a client probes its server's liveness,
+        // a server its client's (`keep_alive_policy`).
+        (PROBE, _) => {
             let timestamp = session.time_tracker.get_global_time_ns();
             let reply = packet_crafter::keep_alive::craft_keep_alive_packet_with(
                 ratchet,
@@ -32,6 +34,11 @@ pub(crate) fn process<R: Ratchet, T: PlatformOps>(
             );
             Ok(PrimaryProcessorResult::ReplyToSender(reply))
         }
+        (PROBE_REPLY, true) => {
+            let now = session.time_tracker.get_global_time_ns();
+            inner_mut_state!(session.state_container).on_client_probe_reply(now);
+            Ok(PrimaryProcessorResult::Void)
+        }
         (PROBE_REPLY, false) => {
             if !session.server_probes.answer(nonce) {
                 log::trace!(target: "citadel", "A probe reply arrived after its probe timed out");
@@ -39,7 +46,7 @@ pub(crate) fn process<R: Ratchet, T: PlatformOps>(
             Ok(PrimaryProcessorResult::Void)
         }
         (cmd_aux, is_server) => {
-            log::warn!(target: "citadel", "Dropping a probe packet (cmd_aux {cmd_aux}) sent to the wrong side (is_server={is_server})");
+            log::warn!(target: "citadel", "Dropping a keep-alive (cmd_aux {cmd_aux}) that is not a probe (is_server={is_server})");
             Ok(PrimaryProcessorResult::Void)
         }
     }

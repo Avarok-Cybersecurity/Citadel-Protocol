@@ -12,7 +12,8 @@ fn refusal(node_type: NodeType, stun: Option<&[&str]>) -> String {
     if node_type.is_server() {
         let _ = builder
             .with_path_policy(crate::test_common::localhost_path_policy())
-            .with_server_limits(crate::test_common::localhost_server_limits());
+            .with_server_limits(crate::test_common::localhost_server_limits())
+            .with_server_keep_alive(crate::test_common::localhost_keep_alive());
     }
     let _ = builder.with_max_security_level(crate::test_common::localhost_max_security_level());
     if let Some(stun) = stun {
@@ -86,7 +87,8 @@ fn a_builder_with_three_distinct_stun_servers_builds() {
         if node_type.is_server() {
             let _ = builder
                 .with_path_policy(crate::test_common::localhost_path_policy())
-                .with_server_limits(crate::test_common::localhost_server_limits());
+                .with_server_limits(crate::test_common::localhost_server_limits())
+                .with_server_keep_alive(crate::test_common::localhost_keep_alive());
         }
         drop(builder.build(EmptyKernel::default()).unwrap());
     }

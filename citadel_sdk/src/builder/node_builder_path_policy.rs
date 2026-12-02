@@ -64,7 +64,9 @@ mod tests {
             let _ = builder.with_path_policy(localhost_path_policy());
         }
         if node_type.is_server() {
-            let _ = builder.with_server_limits(localhost_server_limits());
+            let _ = builder
+                .with_server_limits(localhost_server_limits())
+                .with_server_keep_alive(crate::test_common::localhost_keep_alive());
         }
         match builder.build(EmptyKernel::default()) {
             Ok(_) => None,

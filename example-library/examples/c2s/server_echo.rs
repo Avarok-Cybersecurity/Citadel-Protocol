@@ -85,6 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_max_security_level(max_level::extreme())
         .with_path_policy(path_policy::every_path_in_order())
         .with_server_limits(server_limits::one_machine())
+        .with_server_keep_alive(server_limits::keep_alive())
         .with_node_type(NodeType::server(server_addr)?)
         .build(kernel)?;
 

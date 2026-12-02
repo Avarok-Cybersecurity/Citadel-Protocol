@@ -1390,6 +1390,16 @@ pub enum ErrorCode {
     /// version, the oldest this node admits). Nothing is translated for an older node.
     #[form = "The other node speaks protocol {}; this node takes part only with {} or a later patch of that release. Update the older node"]
     ProtocolVersionUnsupported = 550,
+    /// A server node was built without its keep-alive policy; there is no default.
+    #[form = "A server node requires its keep-alive policy (NodeBuilder::with_server_keep_alive); there is no default"]
+    NodeServerKeepAliveMissing = 551,
+    /// A keep-alive policy was given to a node that is not a server.
+    #[form = "A keep-alive policy applies only to a server node"]
+    NodeServerKeepAliveNotServer = 552,
+    /// A keep-alive policy whose interval is zero or not shorter than its timeout (interval ms,
+    /// timeout ms).
+    #[form = "A keep-alive interval of {} ms needs a longer timeout than {} ms, and must not be zero"]
+    KeepAlivePolicyInvalid = 553,
 
     // --- P2P key exchanges signed by each account's identity key ---
     /// A peer's key-exchange stage carries a signature that does not verify (peer cid, why).

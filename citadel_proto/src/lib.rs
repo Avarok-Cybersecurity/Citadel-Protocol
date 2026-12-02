@@ -597,6 +597,7 @@ pub mod prelude {
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 
+    pub use crate::proto::keep_alive_policy::KeepAlivePolicy;
     /// The RobustConnectionManager's protocol side: the node's link mode and its clock.
     pub use crate::proto::link;
     pub use crate::proto::link::{

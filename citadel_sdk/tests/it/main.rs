@@ -93,6 +93,7 @@ mod a_server_holds_few_connections_before_sign_in;
 mod a_session_releases_what_it_held;
 mod a_slow_server_does_not_hold_up_other_connects;
 mod a_stalled_transfer_does_not_hold_its_session;
+mod a_vanished_client_is_released_by_the_keep_alive_policy;
 mod a_verified_transfer_is_not_failed_by_the_receivers_disconnect;
 mod a_weaker_server_stamp_is_refused;
 mod abandon_session;

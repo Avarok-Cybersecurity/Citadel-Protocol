@@ -130,6 +130,7 @@ async fn test_internal_service_http() {
         .with_node_type(NodeType::Server(server_bind_addr))
         .with_path_policy(crate::test_common::localhost_path_policy())
         .with_server_limits(crate::test_common::localhost_server_limits())
+        .with_server_keep_alive(crate::test_common::localhost_keep_alive())
         .with_underlying_protocol(ServerMode::OrderedReliable(
             NativeOrderedReliableConfig::from_tokio_listener(server_listener).unwrap(),
         ))

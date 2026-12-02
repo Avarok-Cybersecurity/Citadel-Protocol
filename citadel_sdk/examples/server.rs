@@ -44,6 +44,7 @@ async fn main() {
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .with_path_policy(every_path_in_order())
         .with_server_limits(lab_limits())
+        .with_server_keep_alive(lab_keep_alive())
         .build(server)
         .unwrap()
         .await
@@ -78,6 +79,15 @@ fn every_path_in_order() -> PathPolicy {
 }
 
 /// The NAT lab's server limits: a handful of lab clients, which register the legacy way.
+/// A client not heard from for 30 s is probed; one silent for 90 s is released.
+fn lab_keep_alive() -> KeepAlivePolicy {
+    KeepAlivePolicy::new(
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(90),
+    )
+    .expect("a valid keep-alive policy")
+}
+
 fn lab_limits() -> ServerLimits {
     let nonzero = |n: usize| std::num::NonZeroUsize::new(n).expect("a positive limit");
     ServerLimits {
