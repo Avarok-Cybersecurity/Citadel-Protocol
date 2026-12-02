@@ -40,6 +40,9 @@ pub struct ConnectState {
     /// The provisional check ended this session at its login deadline (`LOGIN_EXPIRATION_TIME`),
     /// so its end is reported as that timeout, not as the queue worker stopping.
     pub(crate) login_deadline_passed: bool,
+    /// Server side: the keys of the mail this login carried, removed from the mailbox once the
+    /// client's `SUCCESS_ACK` confirms the login (see `peer::mailbox`).
+    pub(crate) mail_awaiting_ack: Vec<String>,
 }
 
 impl ConnectState {

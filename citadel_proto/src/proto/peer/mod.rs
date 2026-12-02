@@ -89,6 +89,8 @@ pub mod group_resume;
 /// The order of each group's broadcasts (decisions only).
 pub mod group_sequencer;
 pub mod group_state_store;
+/// Mail a server hands over again reaching a client's application at most once per process run.
+pub(crate) mod mail_delivered;
 
 /// Loading the group registry at server start, and keeping its durable copy in step
 pub mod group_restart;

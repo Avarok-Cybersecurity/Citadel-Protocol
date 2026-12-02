@@ -145,6 +145,7 @@ mod key_epoch_in_band;
 mod legacy_login_rehashes_a_weak_hash;
 mod legacy_peer_falls_back_with_a_reason;
 mod legacy_registration_follows_the_server_limits;
+mod mail_is_released_once_its_login_is_confirmed;
 mod media_fixtures;
 mod media_transport_agreement;
 mod p2p_class_gating;

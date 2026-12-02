@@ -40,6 +40,7 @@ use crate::proto::node_result::{ConnectFail, ConnectSuccess, MailboxDelivery};
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
 use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
 use crate::proto::packet_processor::primary_group_packet::get_orientation_safe_ratchet;
+use crate::proto::peer::peer_layer::MailboxTransfer;
 use crate::proto::pq_sign_in;
 use crate::proto::session_resume::{HeldSessionResume, ResumeToken};
 use crate::proto::session_resume_store;
@@ -242,10 +243,16 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
 
                             async move {
                                 let (mailbox_items, peers, post_login_object) = if full {
-                                    let mailbox_items = session
+                                    let taken = session
                                         .session_manager
                                         .register_session_with_peer_layer(cid)
                                         .await?;
+                                    let mailbox_items = taken.map(|taken| {
+                                        inner_mut_state!(session.state_container)
+                                            .connect_state
+                                            .mail_awaiting_ack = taken.keys;
+                                        taken.transfer
+                                    });
                                     let peers = account_manager
                                         .get_persistence_handler()
                                         .get_hyperlan_peer_list_as_server(cid)
@@ -521,14 +528,23 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                             let full = inner_state!(session.state_container).connect_state.pq.scope
                                 == SessionScope::Full;
                             //finally, if there are any mailbox items, send them to the kernel for processing
-                            if let Some(mailbox_delivery) = payload.mailbox {
-                                session.send_to_kernel(NodeResult::MailboxDelivery(
-                                    MailboxDelivery {
-                                        session_cid: cid,
-                                        ticket_opt: None,
-                                        items: mailbox_delivery,
-                                    },
-                                ))?;
+                            // Mail repeated because the server never saw this node confirm an
+                            // earlier login is not handed over twice (`mail_delivered`).
+                            if let Some(MailboxTransfer::Signals(signals)) = payload.mailbox {
+                                let fresh = session
+                                    .hypernode_peer_layer
+                                    .mail_delivered
+                                    .lock()
+                                    .first_time(cid, signals);
+                                if !fresh.is_empty() {
+                                    session.send_to_kernel(NodeResult::MailboxDelivery(
+                                        MailboxDelivery {
+                                            session_cid: cid,
+                                            ticket_opt: None,
+                                            items: MailboxTransfer::from(fresh),
+                                        },
+                                    ))?;
+                                }
                             }
                             // TODO: Clean this up to prevent multiple saves
                             async move {
@@ -583,6 +599,25 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                         .channel_signal
                         .take()
                         .ok_or(error!(ErrorCode::ConnectChannelSignalMissing))?;
+                    // The client has the mail its login carried: it is no longer held.
+                    let mail = std::mem::take(
+                        &mut inner_mut_state!(session.state_container)
+                            .connect_state
+                            .mail_awaiting_ack,
+                    );
+                    if !mail.is_empty() {
+                        let cid = session
+                            .session_cid
+                            .get()
+                            .ok_or_else(|| error!(ErrorCode::StateImplicatedCidNotLoaded))?;
+                        if let Err(err) = session
+                            .hypernode_peer_layer
+                            .acknowledge_mail(cid, &mail)
+                            .await
+                        {
+                            log::error!(target: "citadel", "Confirmed mail for {cid} stays held and will be delivered again: {err}");
+                        }
+                    }
                     // The server's application never hears of a recovery session.
                     if !pq_sign_in::restrict::is_recovery(session) {
                         session.send_to_kernel(signal)?;
