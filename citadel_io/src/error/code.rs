@@ -1390,9 +1390,7 @@ pub enum ErrorCode {
     /// version, the oldest this node admits). Nothing is translated for an older node.
     #[form = "The other node speaks protocol {}; this node takes part only with {} or a later patch of that release. Update the older node"]
     ProtocolVersionUnsupported = 550,
-    /// A server node was built without its keep-alive policy; there is no default.
-    #[form = "A server node requires its keep-alive policy (NodeBuilder::with_server_keep_alive); there is no default"]
-    NodeServerKeepAliveMissing = 551,
+    // 551 is retired: never reuse it.
     /// A keep-alive policy was given to a node that is not a server.
     #[form = "A keep-alive policy applies only to a server node"]
     NodeServerKeepAliveNotServer = 552,

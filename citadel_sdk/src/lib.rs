@@ -132,16 +132,13 @@
 //! #         legacy_registration: LegacyRegistration::Accepted { concurrent_hashes: n(4) },
 //! #         outbound_queued_per_stream: n(256 << 20), outbound_queued_total: n(1 << 30) }
 //! # }
-//! # fn keep_alive() -> KeepAlivePolicy {
-//! #     let s = std::time::Duration::from_secs;
-//! #     KeepAlivePolicy::new(s(30), s(90)).unwrap()
-//! # }
 //!
 //! // this server will listen on 127.0.0.1:25021. STUN servers are required configuration for
 //! // every node: there is no built-in list. A server also requires a path policy: which network
-//! // paths its peers may use, in which order (see `PathPolicy`), its limits (see
-//! // `ServerLimits`), and how soon it gives up on a silent client (see `KeepAlivePolicy`). When
-//! // calling 'build', a NetKernel is specified
+//! // paths its peers may use, in which order (see `PathPolicy`), and its limits (see
+//! // `ServerLimits`). How soon it gives up on a silent client is `KeepAlivePolicy::DEFAULT_SERVER`
+//! // unless `with_server_keep_alive` says otherwise. When calling 'build', a NetKernel is
+//! // specified
 //! let server = DefaultNodeBuilder::default()
 //! .with_link_manager(LinkManagerMode::Legacy)
 //! .with_node_type(NodeType::server("127.0.0.1:25021")?)
@@ -149,7 +146,6 @@
 //! .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //! .with_path_policy(every_path_in_order())
 //! .with_server_limits(limits())
-//! .with_server_keep_alive(keep_alive())
 //! .build(EmptyKernel::default())?;
 //!
 //! // await the server to execute
@@ -219,10 +215,6 @@
 //! #         legacy_registration: LegacyRegistration::Accepted { concurrent_hashes: n(4) },
 //! #         outbound_queued_per_stream: n(256 << 20), outbound_queued_total: n(1 << 30) }
 //! # }
-//! # fn keep_alive() -> KeepAlivePolicy {
-//! #     let s = std::time::Duration::from_secs;
-//! #     KeepAlivePolicy::new(s(30), s(90)).unwrap()
-//! # }
 //!
 //! // this server will listen on 127.0.0.1:25021, and will use the built-in defaults with a kernel
 //! // that auto-accepts inbound file transfer requests
@@ -233,7 +225,6 @@
 //! .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //! .with_path_policy(every_path_in_order())
 //! .with_server_limits(limits())
-//! .with_server_keep_alive(keep_alive())
 //! .build(AcceptFileTransferKernel::default())?;
 //!
 //! // await the server to execute

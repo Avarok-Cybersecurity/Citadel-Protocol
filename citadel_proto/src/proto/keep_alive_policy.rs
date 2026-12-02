@@ -1,5 +1,5 @@
-//! How a server learns that a client has gone: required configuration for a server
-//! (`NodeBuilder::with_server_keep_alive`), with no default.
+//! How a server learns that a client has gone: [`KeepAlivePolicy::DEFAULT_SERVER`], or the
+//! policy given to `NodeBuilder::with_server_keep_alive`.
 //!
 //! After [`KeepAlivePolicy::interval`] without hearing from a client, the server probes it
 //! (`server_probe::PROBE`, answered at once by a client since
@@ -29,6 +29,14 @@ pub(crate) enum Liveness {
 }
 
 impl KeepAlivePolicy {
+    /// The policy of a server built without `NodeBuilder::with_server_keep_alive`: probe a
+    /// client silent for 30 s, end its session after 90 s. The owner's choice (2026-12-02), and
+    /// the one place these values are named.
+    pub const DEFAULT_SERVER: Self = Self {
+        interval: Duration::from_secs(30),
+        timeout: Duration::from_secs(90),
+    };
+
     /// Refused unless `interval` is not zero and is shorter than `timeout`, so a probe always has
     /// time to be answered before the session ends.
     pub fn new(interval: Duration, timeout: Duration) -> Result<Self, NetworkError> {

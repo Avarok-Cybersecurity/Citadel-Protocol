@@ -194,6 +194,7 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
         let turn_servers = self.turn_servers.take();
         let underlying_proto = self.underlying_protocol.take();
         let server_only_session_init_settings = with_keep_alive(
+            &hypernode_type,
             server_settings(
                 with_limits(
                     self.local_only_server_settings.take(),

@@ -1,6 +1,6 @@
-//! A server's keep-alive policy is required configuration: [`NodeBuilder::build`] refuses a
-//! server node without one, and a peer node with one. There is no default: how soon a server
-//! gives up on a silent client is the operator's choice (see [`KeepAlivePolicy`]).
+//! A server's keep-alive policy: [`KeepAlivePolicy::DEFAULT_SERVER`] unless
+//! [`NodeBuilder::with_server_keep_alive`] says otherwise. [`NodeBuilder::build`] refuses a peer
+//! node given one: a peer does not decide when a server gives up on its clients.
 
 use super::NodeBuilder;
 use crate::prelude::{
@@ -10,7 +10,7 @@ use citadel_io::ErrorCode;
 
 impl<R: Ratchet, T: PlatformOps> NodeBuilder<R, T> {
     /// How soon this server probes a client it has not heard from, and gives up on it (see
-    /// [`KeepAlivePolicy`]). Required for [`NodeType::Server`]; refused on a peer.
+    /// [`KeepAlivePolicy`]), in place of [`KeepAlivePolicy::DEFAULT_SERVER`]. Refused on a peer.
     pub fn with_server_keep_alive(&mut self, policy: KeepAlivePolicy) -> &mut Self {
         self.server_keep_alive = Some(policy);
         self
@@ -23,17 +23,22 @@ pub(super) fn check_server_keep_alive(
 ) -> Result<(), citadel_io::NetworkError> {
     let is_server = matches!(node_type, Some(NodeType::Server(_)));
     match (is_server, policy) {
-        (true, None) => Err(citadel_io::error!(ErrorCode::NodeServerKeepAliveMissing)),
         (false, Some(_)) => Err(citadel_io::error!(ErrorCode::NodeServerKeepAliveNotServer)),
         _ => Ok(()),
     }
 }
 
-/// The server-only session settings with the policy folded in. A peer has neither.
+/// The server-only session settings with the policy folded in: the one given, or for a server
+/// [`KeepAlivePolicy::DEFAULT_SERVER`]. A peer has neither.
 pub(super) fn with_keep_alive(
+    node_type: &NodeType,
     settings: Option<ServerOnlySessionInitSettings>,
     policy: Option<KeepAlivePolicy>,
 ) -> Option<ServerOnlySessionInitSettings> {
+    let policy = match node_type {
+        NodeType::Server(_) => Some(policy.unwrap_or(KeepAlivePolicy::DEFAULT_SERVER)),
+        _ => policy,
+    };
     match policy {
         Some(policy) => {
             let mut settings = settings.unwrap_or_default();
@@ -48,7 +53,7 @@ pub(super) fn with_keep_alive(
 mod tests {
     use crate::builder::node_builder::DefaultNodeBuilder;
     use crate::prefabs::server::empty::EmptyKernel;
-    use crate::prelude::NodeType;
+    use crate::prelude::{KeepAlivePolicy, NodeType};
     use crate::test_common::{
         localhost_keep_alive, localhost_path_policy, localhost_server_limits,
         LOCALHOST_STUN_SERVERS,
@@ -81,12 +86,9 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_a_keep_alive_policy_is_refused() {
+    fn a_server_built_without_a_keep_alive_policy_is_built() {
         let server = NodeType::server("127.0.0.1:0").unwrap();
-        assert_eq!(
-            build_error(server, false),
-            Some(ErrorCode::NodeServerKeepAliveMissing)
-        );
+        assert_eq!(build_error(server, false), None);
         assert_eq!(build_error(server, true), None);
     }
 
@@ -100,9 +102,25 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_reaches_the_servers_sessions() {
-        let given = super::with_keep_alive(None, Some(localhost_keep_alive()));
+    fn a_server_without_a_policy_gets_the_default() {
+        let server = NodeType::server("127.0.0.1:0").unwrap();
+        let given = super::with_keep_alive(&server, None, None);
+        assert_eq!(
+            given.unwrap().keep_alive,
+            Some(KeepAlivePolicy::DEFAULT_SERVER)
+        );
+    }
+
+    #[test]
+    fn an_explicit_policy_overrides_the_default() {
+        let server = NodeType::server("127.0.0.1:0").unwrap();
+        assert_ne!(localhost_keep_alive(), KeepAlivePolicy::DEFAULT_SERVER);
+        let given = super::with_keep_alive(&server, None, Some(localhost_keep_alive()));
         assert_eq!(given.unwrap().keep_alive, Some(localhost_keep_alive()));
-        assert!(super::with_keep_alive(None, None).is_none());
+    }
+
+    #[test]
+    fn a_peer_has_no_server_settings() {
+        assert!(super::with_keep_alive(&NodeType::Peer, None, None).is_none());
     }
 }

@@ -35,3 +35,17 @@ fn a_silent_client_is_probed_then_given_up_on() {
     // A clock that went backwards reads as just heard.
     assert_eq!(policy.liveness(-5), Liveness::Heard);
 }
+
+#[test]
+fn the_default_server_policy_is_the_owners_choice_and_valid() {
+    // Owner decision 2026-12-02: probe after 30 s of silence, give up after 90 s.
+    let default = KeepAlivePolicy::DEFAULT_SERVER;
+    assert_eq!(
+        (default.interval(), default.timeout()),
+        (secs(30), secs(90))
+    );
+    assert_eq!(
+        KeepAlivePolicy::new(default.interval(), default.timeout()).unwrap(),
+        default
+    );
+}

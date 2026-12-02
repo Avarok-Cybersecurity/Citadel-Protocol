@@ -120,9 +120,11 @@ pub fn localhost_server_limits() -> ServerLimits {
     }
 }
 
-/// The keep-alive policy of servers under test: the protocol's own window (a 15-minute interval,
-/// 45 minutes to time out), so no suite is affected by probing; the policy itself is tested
-/// with short values of its own.
+/// The keep-alive policy of servers under test, passed explicitly in place of
+/// `KeepAlivePolicy::DEFAULT_SERVER`: a 15-minute interval, 45 minutes to time out. Suites hold
+/// clients idle across long steps (debugger pauses, slow CI, deliberate waits), and under the
+/// default's timeout such a client would be released mid-test, which would read as an
+/// unrelated failure. The policy itself is tested with short values of its own.
 pub fn localhost_keep_alive() -> KeepAlivePolicy {
     KeepAlivePolicy::new(
         std::time::Duration::from_secs(15 * 60),
