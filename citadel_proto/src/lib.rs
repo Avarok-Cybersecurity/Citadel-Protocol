@@ -597,6 +597,7 @@ pub mod prelude {
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 
+    pub use crate::proto::keep_alive_policy::KeepAlivePolicy;
     /// The RobustConnectionManager's protocol side: the node's link mode and its clock.
     pub use crate::proto::link;
     pub use crate::proto::link::{
@@ -633,7 +634,9 @@ pub mod prelude {
     pub use crate::proto::peer::p2p_rearm::PathControl;
     pub use crate::proto::peer::peer_crypt::{IceCandidateData, WebRtcSignalingPayload};
     pub use crate::proto::peer::peer_layer::PeerResponse;
-    pub use crate::proto::peer::peer_layer::{PeerConnectionType, PeerSignal, PEER_MAILBOX_MAP};
+    pub use crate::proto::peer::peer_layer::{
+        MailboxTransfer, PeerConnectionType, PeerSignal, PEER_MAILBOX_MAP,
+    };
     pub use crate::proto::remote::Ticket;
     pub use crate::proto::server_probe::{ServerProbeOutcome, ServerProbeResult};
     pub use crate::proto::session_ledger::SessionFootprint;

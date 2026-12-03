@@ -54,7 +54,6 @@ use citadel_user::serialization::SyncIO;
 use futures::task::AtomicWaker;
 use futures::task::{Context, Poll};
 use futures::Stream;
-use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -143,6 +142,9 @@ pub struct CitadelNodePeerLayer<R: Ratchet> {
     /// On a member's node: the positions of each group already handed to the application.
     pub(crate) group_delivered:
         Arc<citadel_io::Mutex<crate::proto::peer::group_delivered::GroupDelivered>>,
+    /// On a client's node: the mail last handed to the application, per account.
+    pub(crate) mail_delivered:
+        Arc<citadel_io::Mutex<crate::proto::peer::mail_delivered::MailDelivered>>,
 }
 
 pub struct CitadelNodePeerLayerExecutor {
@@ -232,6 +234,7 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
             shared,
             group_order: Default::default(),
             group_delivered: Default::default(),
+            mail_delivered: Default::default(),
         }
     }
 
@@ -259,7 +262,10 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
 
     #[allow(unused_results)]
     /// This should be called during the DO_CONNECT phase
-    pub async fn register_peer(&self, cid: u64) -> Result<Option<MailboxTransfer>, NetworkError> {
+    pub async fn register_peer(
+        &self,
+        cid: u64,
+    ) -> Result<Option<crate::proto::peer::mailbox::TakenMail>, NetworkError> {
         let pers = {
             let mut this_orig = self.inner.write().await;
 
@@ -278,22 +284,14 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
             this_orig.persistence_handler.clone()
         };
 
-        // drain mailbox, return to user (means there was mail to view)
-        let items = pers
-            .remove_byte_map_values_by_key(cid, 0, PEER_MAILBOX_MAP)
-            .await?;
-        if !items.is_empty() {
-            log::trace!(target: "citadel", "Returning enqueued mailbox items for {cid}");
-            Ok(Some(MailboxTransfer::from(
-                items
-                    .into_values()
-                    .map(PeerSignal::deserialize_from_owned_vector)
-                    .try_collect::<PeerSignal, Vec<PeerSignal>, _>()
-                    .map_err(|err| NetworkError::generic(err.into_string()))?,
-            )))
-        } else {
-            Ok(None)
-        }
+        // The mail stays held until the login carrying it is confirmed (`acknowledge_mail`).
+        crate::proto::peer::mailbox::take(&pers, cid).await
+    }
+
+    /// `cid` confirmed the login that carried `keys` of its mail: they are no longer held.
+    pub async fn acknowledge_mail(&self, cid: u64, keys: &[String]) -> Result<(), NetworkError> {
+        let pers = self.inner.read().await.persistence_handler.clone();
+        crate::proto::peer::mailbox::acknowledge(&pers, cid, keys).await
     }
 
     /// Cleans up the internal entries. The cid's owned message groups are NOT removed here: a
@@ -309,7 +307,7 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
         session_cid: u64,
         incarnation: Instant,
     ) -> Result<(), NetworkError> {
-        let pers = {
+        {
             let mut this = self.inner.write().await;
             {
                 let mut shared = this.inner.write();
@@ -328,12 +326,8 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
             {
                 group.resumed.remove(&session_cid);
             }
-            this.persistence_handler.clone()
-        };
-
-        let _ = pers
-            .remove_byte_map_values_by_key(session_cid, 0, PEER_MAILBOX_MAP)
-            .await?;
+        }
+        // Unconfirmed mail stays held for the next login (see `mailbox`).
         Ok(())
     }
 

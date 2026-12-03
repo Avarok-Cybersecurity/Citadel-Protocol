@@ -99,18 +99,22 @@ pub async fn process_keep_alive<R: Ratchet, T: PlatformOps>(
                 // The reply waits one interval on the session's queue worker, not in this
                 // inbound slot, and at most one is pending.
                 if state_container.claim_keep_alive_reply() {
+                    // A server waits its policy's interval; a client the protocol's.
+                    let interval = state_container
+                        .keep_alive_policy
+                        .map(|policy| policy.interval())
+                        .unwrap_or(Duration::from_millis(KEEP_ALIVE_INTERVAL_MS));
                     std::mem::drop(state_container);
-                    const DELTA_NS: i64 = (KEEP_ALIVE_INTERVAL_MS * 1_000_000) as i64;
-                    session.queue_handle.insert_oneshot(
-                        Duration::from_millis(KEEP_ALIVE_INTERVAL_MS),
-                        move |state_container| {
+                    let delta_ns = i64::try_from(interval.as_nanos()).unwrap_or(i64::MAX);
+                    session
+                        .queue_handle
+                        .insert_oneshot(interval, move |state_container| {
                             state_container.send_keep_alive_reply(
                                 &to_primary_stream,
-                                current_timestamp_ns + DELTA_NS,
+                                current_timestamp_ns.saturating_add(delta_ns),
                                 security_level,
                             )
-                        },
-                    );
+                        });
                 } else {
                     log::trace!(target: "citadel", "A keep-alive reply is already pending; this keep-alive schedules none");
                 }

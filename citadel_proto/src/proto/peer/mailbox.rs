@@ -5,12 +5,17 @@
 //! An invitation is held until the peer next connects, and any account may invite any other, but
 //! one sender holds at most [`MAX_MAILED_SIGNALS_PER_SENDER`] in one peer's mailbox.
 //!
+//! Mail leaves the mailbox only once its recipient confirms the login that carried it: [`take`]
+//! reads it for the login, and [`acknowledge`] removes exactly what was taken when the client's
+//! `SUCCESS_ACK` arrives. A server that stops in between, or a session that ends first, hands the
+//! same mail over at the next login, and the client drops the repeat (`mail_delivered`).
+//!
 //! Each held signal's key names its sender (`<sender cid>/<uuid>`), so the count needs no second
 //! index. The count and the store are not one transaction: every caller routes under the peer
 //! layer's write lock, which serializes them.
 
 use crate::error::NetworkError;
-use crate::proto::peer::peer_layer::{PeerSignal, PEER_MAILBOX_MAP};
+use crate::proto::peer::peer_layer::{MailboxTransfer, PeerSignal, PEER_MAILBOX_MAP};
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
 use citadel_user::backend::PersistenceHandler;
@@ -87,6 +92,60 @@ pub(crate) async fn mail_from<R: Ratchet>(
     }
 }
 
+/// Mail carried by a login, and the keys it is held under until [`acknowledge`] removes them.
+#[derive(Debug)]
+pub struct TakenMail {
+    pub transfer: MailboxTransfer,
+    pub(crate) keys: Vec<String>,
+}
+
+/// Reads, without removing, everything held for `cid`. A held value that no longer decodes is
+/// left out of the transfer but keeps its key, so the acknowledgement removes it too.
+pub(crate) async fn take<R: Ratchet>(
+    pers: &PersistenceHandler<R, R>,
+    cid: u64,
+) -> Result<Option<TakenMail>, NetworkError> {
+    let held = pers
+        .get_byte_map_values_by_key(cid, 0, PEER_MAILBOX_MAP)
+        .await?;
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let mut keys = Vec::with_capacity(held.len());
+    let mut signals = Vec::with_capacity(held.len());
+    for (key, value) in held {
+        match PeerSignal::deserialize_from_owned_vector(value) {
+            Ok(signal) => signals.push(signal),
+            Err(err) => {
+                log::error!(target: "citadel", "Dropping undecodable mail {key} for {cid}: {err}")
+            }
+        }
+        keys.push(key);
+    }
+    Ok(Some(TakenMail {
+        transfer: MailboxTransfer::from(signals),
+        keys,
+    }))
+}
+
+/// Removes the mail [`take`] handed to `cid`'s login, once `cid` has confirmed that login.
+pub(crate) async fn acknowledge<R: Ratchet>(
+    pers: &PersistenceHandler<R, R>,
+    cid: u64,
+    keys: &[String],
+) -> Result<(), NetworkError> {
+    for key in keys {
+        let _ = pers
+            .remove_byte_map_value(cid, 0, PEER_MAILBOX_MAP, key)
+            .await?;
+    }
+    Ok(())
+}
+
 #[cfg(all(test, not(target_family = "wasm")))]
 #[path = "mailbox_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "mailbox_ack_tests.rs"]
+mod ack_tests;

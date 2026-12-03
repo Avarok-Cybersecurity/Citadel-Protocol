@@ -36,7 +36,7 @@ pub(crate) async fn register(manager: &Manager, username: &str) -> u64 {
         .get_cid()
 }
 
-async fn backend() -> (Manager, u64, u64, u64) {
+pub(crate) async fn backend() -> (Manager, u64, u64, u64) {
     let manager = Manager::new(BackendType::InMemory, None, None, None)
         .await
         .unwrap();
@@ -62,7 +62,7 @@ fn connect_request(sender: u64, target: u64) -> PeerSignal {
     }
 }
 
-fn invitation(sender: u64, target: u64) -> PeerSignal {
+pub(crate) fn invitation(sender: u64, target: u64) -> PeerSignal {
     PeerSignal::PostRegister {
         peer_conn_type: PeerConnectionType::LocalGroupPeer {
             session_cid: sender,
@@ -80,7 +80,10 @@ async fn delivered_at_login(manager: &Manager, target: u64) -> Vec<PeerSignal> {
     let peer_layer = CitadelNodePeerLayer::new(manager.get_persistence_handler().clone());
     match peer_layer.register_peer(target).await.unwrap() {
         None => Vec::new(),
-        Some(MailboxTransfer::Signals(signals)) => signals,
+        Some(TakenMail {
+            transfer: MailboxTransfer::Signals(signals),
+            ..
+        }) => signals,
     }
 }
 

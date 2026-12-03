@@ -146,7 +146,8 @@ mod tests {
         if node_type.is_server() {
             let _ = builder
                 .with_path_policy(crate::test_common::localhost_path_policy())
-                .with_server_limits(crate::test_common::localhost_server_limits());
+                .with_server_limits(crate::test_common::localhost_server_limits())
+                .with_server_keep_alive(crate::test_common::localhost_keep_alive());
         }
         if let Some(allowed) = option {
             let _ = builder.with_transient_accounts(allowed);
@@ -190,6 +191,7 @@ mod tests {
             .with_stun_servers(LOCALHOST_STUN_SERVERS)
             .with_path_policy(crate::test_common::localhost_path_policy())
             .with_server_limits(crate::test_common::localhost_server_limits())
+            .with_server_keep_alive(crate::test_common::localhost_keep_alive())
             .with_server_misc_settings(misc(false).unwrap())
             .with_transient_accounts(true);
         let Err(err) = builder.build(EmptyKernel::default()) else {

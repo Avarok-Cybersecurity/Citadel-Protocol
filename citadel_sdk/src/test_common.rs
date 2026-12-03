@@ -120,6 +120,19 @@ pub fn localhost_server_limits() -> ServerLimits {
     }
 }
 
+/// The keep-alive policy of servers under test, passed explicitly in place of
+/// `KeepAlivePolicy::DEFAULT_SERVER`: a 15-minute interval, 45 minutes to time out. Suites hold
+/// clients idle across long steps (debugger pauses, slow CI, deliberate waits), and under the
+/// default's timeout such a client would be released mid-test, which would read as an
+/// unrelated failure. The policy itself is tested with short values of its own.
+pub fn localhost_keep_alive() -> KeepAlivePolicy {
+    KeepAlivePolicy::new(
+        std::time::Duration::from_secs(15 * 60),
+        std::time::Duration::from_secs(45 * 60),
+    )
+    .expect("the test policy is valid")
+}
+
 /// What servers under test hold for an away group member: room for every test's offline
 /// traffic; the bounds themselves are tested with their own.
 pub fn localhost_group_mail_limits() -> GroupMailLimits {
@@ -242,6 +255,7 @@ mod native {
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .with_path_policy(localhost_path_policy())
             .with_server_limits(localhost_server_limits())
+            .with_server_keep_alive(localhost_keep_alive())
             .with_group_mail_limits(localhost_group_mail_limits())
             .with_underlying_protocol(ServerMode::OrderedReliable(
                 NativeOrderedReliableConfig::from_tokio_listener(tcp_listener).unwrap(),

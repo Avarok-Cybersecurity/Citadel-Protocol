@@ -41,9 +41,14 @@ pub struct MetaExpiryState {
 
 impl MetaExpiryState {
     pub fn expired(&self) -> bool {
+        self.quiet_for_longer_than(GROUP_EXPIRE_TIME_MS)
+    }
+
+    /// Whether no packet has been confirmed for longer than `window`.
+    pub fn quiet_for_longer_than(&self, window: std::time::Duration) -> bool {
         let now_ns = self.base.elapsed().as_nanos() as u64;
         let last_ns = self.last_valid_ns.load(Ordering::Relaxed);
-        now_ns.saturating_sub(last_ns) > GROUP_EXPIRE_TIME_MS.as_nanos() as u64
+        now_ns.saturating_sub(last_ns) > window.as_nanos() as u64
     }
     /// Whenever a packet is confirmed, call this
     pub fn on_event_confirmation(&self) {

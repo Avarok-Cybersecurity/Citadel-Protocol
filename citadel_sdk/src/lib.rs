@@ -136,7 +136,9 @@
 //! // this server will listen on 127.0.0.1:25021. STUN servers are required configuration for
 //! // every node: there is no built-in list. A server also requires a path policy: which network
 //! // paths its peers may use, in which order (see `PathPolicy`), and its limits (see
-//! // `ServerLimits`). When calling 'build', a NetKernel is specified
+//! // `ServerLimits`). How soon it gives up on a silent client is `KeepAlivePolicy::DEFAULT_SERVER`
+//! // unless `with_server_keep_alive` says otherwise. When calling 'build', a NetKernel is
+//! // specified
 //! let server = DefaultNodeBuilder::default()
 //! .with_link_manager(LinkManagerMode::Legacy)
 //! .with_node_type(NodeType::server("127.0.0.1:25021")?)

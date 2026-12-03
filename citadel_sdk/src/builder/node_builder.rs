@@ -71,6 +71,7 @@ pub struct NodeBuilder<R: Ratchet = StackedRatchet, T: PlatformOps = DefaultTran
     server_limits: Option<ServerLimits>,
     group_mail_limits: Option<citadel_proto::prelude::GroupMailLimits>,
     group_log_limits: Option<citadel_proto::prelude::GroupLogLimits>,
+    server_keep_alive: Option<citadel_proto::prelude::KeepAlivePolicy>,
     max_security_level: Option<citadel_types::crypto::MaxSecurityLevel>,
     revfs_keys: Option<citadel_proto::prelude::RevfsKeys>,
     p2p_kex_identity: Option<citadel_proto::prelude::P2pKexIdentities>,
@@ -108,6 +109,7 @@ impl<R: Ratchet, T: PlatformOps> Default for NodeBuilder<R, T> {
             server_limits: None,
             group_mail_limits: None,
             group_log_limits: None,
+            server_keep_alive: None,
             max_security_level: None,
             revfs_keys: None,
             p2p_kex_identity: None,
@@ -191,14 +193,18 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
         let stun_servers = StunServers::required(self.stun_servers.take())?;
         let turn_servers = self.turn_servers.take();
         let underlying_proto = self.underlying_protocol.take();
-        let server_only_session_init_settings = server_settings(
-            with_limits(
-                self.local_only_server_settings.take(),
-                self.server_limits.take(),
-                self.group_mail_limits.take(),
-                self.group_log_limits.take(),
+        let server_only_session_init_settings = with_keep_alive(
+            &hypernode_type,
+            server_settings(
+                with_limits(
+                    self.local_only_server_settings.take(),
+                    self.server_limits.take(),
+                    self.group_mail_limits.take(),
+                    self.group_log_limits.take(),
+                ),
+                self.path_policy.take(),
             ),
-            self.path_policy.take(),
+            self.server_keep_alive.take(),
         );
         let websocket_listener = self.websocket_listener.take();
         let injected_listener = self.injected_listener.take();
@@ -477,6 +483,10 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
             self.server_limits.as_ref(),
             self.group_mail_limits.is_some() || self.group_log_limits.is_some(),
         )?;
+        check_server_keep_alive(
+            self.hypernode_type.as_ref(),
+            self.server_keep_alive.as_ref(),
+        )?;
         if self.injected_listener.is_some()
             && !matches!(self.hypernode_type, Some(NodeType::Server(_)))
         {
@@ -637,7 +647,8 @@ mod tests {
         if node_type.is_server() {
             let _ = builder
                 .with_path_policy(crate::test_common::localhost_path_policy())
-                .with_server_limits(crate::test_common::localhost_server_limits());
+                .with_server_limits(crate::test_common::localhost_server_limits())
+                .with_server_keep_alive(crate::test_common::localhost_keep_alive());
         }
         assert!(builder.underlying_protocol.is_some());
         assert_eq!(backend_type, builder.backend_type.clone().unwrap());
@@ -665,6 +676,9 @@ mod path_policy;
 mod server_limits;
 use path_policy::{check_path_policy, server_settings};
 use server_limits::{check_server_limits, with_limits};
+#[path = "node_builder_keep_alive.rs"]
+mod keep_alive;
+use keep_alive::{check_server_keep_alive, with_keep_alive};
 
 #[path = "node_builder_kex_identity.rs"]
 mod kex_identity;

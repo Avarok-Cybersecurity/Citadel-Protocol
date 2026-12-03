@@ -433,6 +433,9 @@ pub struct ServerOnlySessionInitSettings {
     /// The most a replay group's log may keep. `None`: this server keeps no group's log, and
     /// answers a request for replay `GroupReplayRefusal::NotKept`.
     pub group_log: Option<citadel_types::proto::GroupLogLimits>,
+    /// How the server learns that a client has gone. `None` only on a node built without it,
+    /// such as the server role of a serverless pair, which keeps the protocol's own window.
+    pub keep_alive: Option<crate::proto::keep_alive_policy::KeepAlivePolicy>,
 }
 
 /// TURN server configuration for NAT traversal relay.
@@ -557,6 +560,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .server_only_session_init_settings
             .as_ref()
             .and_then(|settings| settings.path_policy.clone());
+        let keep_alive_policy = session_init_params
+            .server_only_session_init_settings
+            .as_ref()
+            .and_then(|settings| settings.keep_alive);
         let init_time = session_init_params.init_time;
         let login_deadline = session_init_params.login_deadline;
         let session_password = session_init_params.session_password;
@@ -627,6 +634,8 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 crate::proto::peer::group_send_window::GROUP_SEND_WINDOW,
             ),
         };
+
+        inner_mut_state!(inner.state_container).keep_alive_policy = keep_alive_policy;
 
         if let Some(client_only_settings) = session_init_params.client_only_settings {
             crate::proto::pq_sign_in::store_offered(
@@ -1481,6 +1490,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             let is_server = borrow.is_server;
             let stopped = inner!(borrow.stopper_tx).subscribe();
             let queue_handle = (*borrow.queue_handle).clone();
+            // A server with a keep-alive policy checks its client every policy interval, and
+            // probes one it has not heard from (`keep_alive_policy`).
+            let keep_alive_policy = inner_state!(borrow.state_container).keep_alive_policy;
+            let to_primary_stream = borrow.to_primary_stream.clone();
+            let keep_alive_check_period = keep_alive_policy
+                .map(|policy| policy.interval())
+                .unwrap_or(Duration::from_millis(KEEP_ALIVE_INTERVAL_MS));
             drop(borrow);
 
             // now, begin loading the subroutines
@@ -1540,10 +1556,17 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 });
             }
 
-            queue_worker.insert_reserved_fn(Some(QueueWorkerTicket::Periodic(KEEP_ALIVE_CHECKER, 0)), Duration::from_millis(KEEP_ALIVE_INTERVAL_MS), move |state_container| {
+            queue_worker.insert_reserved_fn(Some(QueueWorkerTicket::Periodic(KEEP_ALIVE_CHECKER, 0)), keep_alive_check_period, move |state_container| {
                 let timestamp = time_tracker_2.get_global_time_ns();
                 if state_container.state.is_connected() {
-                    if state_container.keep_alive_timeout_ns != 0 {
+                    if let (Some(policy), Some(to_primary_stream)) = (keep_alive_policy, to_primary_stream.as_ref()) {
+                        if state_container.check_client_liveness(policy, to_primary_stream, timestamp) {
+                            QueueWorkerResult::Incomplete
+                        } else {
+                            log::warn!(target: "citadel", "The client has not been heard from within the server's keep-alive timeout ({:?}); ending its session", policy.timeout());
+                            QueueWorkerResult::EndSession
+                        }
+                    } else if state_container.keep_alive_timeout_ns != 0 {
                         if state_container.keep_alive_subsystem_timed_out(timestamp) && state_container.meta_expiry_state.expired() {
                             log::error!(target: "citadel", "The keep alive subsystem has timed out. Executing shutdown phase (skipping proper disconnect)");
                             QueueWorkerResult::EndSession

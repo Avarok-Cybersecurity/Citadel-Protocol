@@ -43,6 +43,8 @@ use citadel_crypt::ratchets::Ratchet;
 pub(crate) mod disconnect_tracker;
 pub(crate) mod endpoint_crypto_accessor;
 pub(crate) mod group_lane;
+/// How a server learns that a client has gone (required server configuration).
+pub mod keep_alive_policy;
 /// The RobustConnectionManager's protocol side
 pub mod link;
 pub(crate) mod misc;

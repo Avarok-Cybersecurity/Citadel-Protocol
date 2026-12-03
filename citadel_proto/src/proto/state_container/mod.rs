@@ -155,6 +155,7 @@ mod group_owners;
 mod group_state_saving;
 pub(crate) mod inbound_group_bounds;
 mod inbound_transfer;
+mod liveness;
 mod monitoring;
 mod outbound_group_expiry;
 mod outbound_transfer;
@@ -218,6 +219,8 @@ pub struct StateContainerInner<R: Ratchet> {
     /// flight; both are given back when a connection ends (see `end_virtual_connection`).
     pub(super) peer_keys: peer_keys::PeerKeys<R>,
     pub(crate) keep_alive_timeout_ns: i64,
+    /// A server's keep-alive policy (see `keep_alive_policy`); `None` on a client.
+    pub(crate) keep_alive_policy: Option<crate::proto::keep_alive_policy::KeepAlivePolicy>,
     pub(crate) state: DualCell<SessionState>,
     // whenever a c2s or p2p channel is loaded, this is fired to signal any UDP loaders that it is safe to store the UDP conn in the corresponding v_conn
     pub(super) tcp_loaded_status: Option<citadel_io::tokio::sync::oneshot::Sender<()>>,
@@ -670,6 +673,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             tcp_loaded_status: None,
             state,
             keep_alive_timeout_ns,
+            keep_alive_policy: None,
             node_remote: hdp_server_remote,
             meta_expiry_state: Default::default(),
             pre_connect_state: Default::default(),

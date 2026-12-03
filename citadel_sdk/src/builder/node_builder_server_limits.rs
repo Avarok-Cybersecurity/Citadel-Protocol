@@ -86,7 +86,9 @@ mod tests {
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .with_stun_servers(LOCALHOST_STUN_SERVERS);
         if node_type.is_server() {
-            let _ = builder.with_path_policy(localhost_path_policy());
+            let _ = builder
+                .with_path_policy(localhost_path_policy())
+                .with_server_keep_alive(crate::test_common::localhost_keep_alive());
         }
         if with_limits {
             let _ = builder.with_server_limits(localhost_server_limits());

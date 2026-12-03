@@ -73,8 +73,8 @@ use crate::proto::packet_processor::PrimaryProcessorResult;
 use crate::proto::peer::group_commit_gate::Settled;
 use crate::proto::peer::group_relay::GroupBroadcastTargets;
 use crate::proto::peer::peer_layer::{
-    Answer, CitadelNodePeerLayer, CitadelNodePeerLayerInner, Crossing, MailboxTransfer,
-    PeerConnectionType, PeerResponse, PeerSignal,
+    Answer, CitadelNodePeerLayer, CitadelNodePeerLayerInner, Crossing, PeerConnectionType,
+    PeerResponse, PeerSignal,
 };
 use crate::proto::provisional_reservation::ProvisionalReservation;
 use crate::proto::remote::{NodeRemote, Ticket};
@@ -1959,7 +1959,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     pub async fn register_session_with_peer_layer(
         &self,
         session_cid: u64,
-    ) -> Result<Option<MailboxTransfer>, NetworkError> {
+    ) -> Result<Option<crate::proto::peer::mailbox::TakenMail>, NetworkError> {
         let peer_layer = { inner!(self).hypernode_peer_layer.clone() };
 
         peer_layer.register_peer(session_cid).await

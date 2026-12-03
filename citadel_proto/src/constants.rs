@@ -59,7 +59,8 @@ pub const MINOR_VERSION: u8 = 12;
 // carries its error code.
 // 6 -> 7: a group's order: every group message and Commit is positioned (`GroupBroadcast::Ordered`),
 // messages carry an id, a group's options carry its replay setting, and the replay requests.
-pub const PATCH_VERSION: u8 = 7;
+// 7 -> 8: a client answers its server's liveness probe (`SERVER_LIVENESS_PROBE_SINCE`).
+pub const PATCH_VERSION: u8 = 8;
 
 /// Media endpoints send and expect a transport offer as the first message on the reliable lane.
 pub const MEDIA_TRANSPORT_OFFER_SINCE: (u8, u8, u8) = (0, 10, 1);
@@ -84,6 +85,10 @@ pub const PQ_SIGN_IN_SINCE: (u8, u8, u8) = (0, 12, 0);
 /// The server answers a liveness probe: a `KEEP_ALIVE` with `cmd_aux` PROBE, echoed at once (see
 /// `proto::server_probe`).
 pub const SERVER_PROBE_SINCE: (u8, u8, u8) = (0, 12, 1);
+
+/// A client answers its server's liveness probe at once (`PROBE`, answered `PROBE_REPLY`), so a
+/// server learns within its `KeepAlivePolicy` that a client whose link never closed has gone.
+pub const SERVER_LIVENESS_PROBE_SINCE: (u8, u8, u8) = (0, 12, 8);
 
 /// A P2P campaign that gave up parks on the coordination endpoint instead of ending, so either
 /// peer can re-arm it (`PeerChannel::upgrade`).
