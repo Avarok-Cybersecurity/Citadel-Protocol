@@ -104,6 +104,8 @@ use crate::server_misc_settings::ServerMiscSettings;
 mod argon;
 #[path = "account_manager_pq.rs"]
 mod pq;
+#[path = "account_manager_signing_key.rs"]
+mod signing_key;
 use citadel_crypt::argon::argon_container::{ArgonDefaultServerSettings, ArgonSettings};
 use citadel_crypt::endpoint_crypto_container::PeerSessionCrypto;
 use citadel_crypt::ratchets::mono::MonoRatchet;
@@ -134,6 +136,9 @@ pub struct AccountManager<R: Ratchet = StackedRatchet, Fcm: Ratchet = MonoRatche
     /// Serializes every read-modify-write of an account's sign-in record (a post-quantum record,
     /// or the Argon2 hash a login replaces), so two changes to it never interleave.
     pq_record_lock: std::sync::Arc<citadel_io::tokio::sync::Mutex<()>>,
+    /// Serializes drawing and saving a legacy account's P2P signing key, so two first asks of a
+    /// backend that loads a fresh record each time cannot draw two keys.
+    signing_key_lock: std::sync::Arc<citadel_io::tokio::sync::Mutex<()>>,
 }
 
 impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
@@ -223,6 +228,7 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
             server_misc_settings: server_misc_settings.unwrap_or_default(),
             registration_lock: std::sync::Arc::new(citadel_io::tokio::sync::Mutex::new(())),
             pq_record_lock: std::sync::Arc::new(citadel_io::tokio::sync::Mutex::new(())),
+            signing_key_lock: std::sync::Arc::new(citadel_io::tokio::sync::Mutex::new(())),
         };
 
         // Allow the local node to use the backend to store arbitrary data

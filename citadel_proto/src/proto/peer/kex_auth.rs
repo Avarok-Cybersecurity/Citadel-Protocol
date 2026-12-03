@@ -27,6 +27,7 @@ use crate::proto::remote::Ticket;
 use citadel_io::ErrorCode;
 use citadel_types::crypto::SigAlgorithm;
 use citadel_types::proto::{SessionSecuritySettings, UdpMode};
+use citadel_user::account_signing_key::AccountSigningKey;
 use citadel_user::serialization::SyncIO;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -143,6 +144,18 @@ pub fn transcript_message(body: &[u8]) -> Vec<u8> {
     message.push(0);
     message.extend_from_slice(body);
     message
+}
+
+impl KexAuth {
+    /// `key`'s signature over `KEX_TRANSCRIPT_DOMAIN ‖ 0x00 ‖ body`, naming its public key: what
+    /// [`P2pKexIdentity::sign`] returns for an account signing with its own key
+    /// (`citadel_user::account_signing_key`, which signs nothing outside this domain).
+    pub fn sign_with(key: &AccountSigningKey, body: &[u8]) -> Self {
+        Self {
+            identity_key: key.public_key(),
+            signature: key.sign(&transcript_message(body)),
+        }
+    }
 }
 
 /// Whether `auth` is a valid signature over `body` by the key it names.

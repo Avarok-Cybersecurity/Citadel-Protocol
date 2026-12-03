@@ -99,6 +99,8 @@ use citadel_crypt::ratchets::Ratchet;
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::fmt::Formatter;
 
+use crate::account_signing_key::AccountSigningKey;
+use crate::account_signing_key_slot::{KeyDrawn, SigningKeySlot};
 use crate::auth::proposed_credentials::ProposedCredentials;
 use crate::auth::DeclaredAuthenticationMode;
 use crate::serialization::SyncIO;
@@ -168,6 +170,10 @@ struct ClientNetworkAccountInner<R: Ratchet = StackedRatchet, Fcm: Ratchet = Mon
     peer_state: RwLock<AccountState>,
     // For future use cases
     _phantom: PhantomData<Fcm>,
+    /// The account's P2P signing key (`account_signing_key.rs`): on a client's own account only.
+    /// Last, so a record written before it existed still reads (`account_signing_key_slot.rs`).
+    #[serde(default)]
+    p2p_signing_key: RwLock<SigningKeySlot>,
 }
 
 impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
@@ -194,6 +200,8 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
         };
 
         let is_transient = auth_store.is_transient();
+        // Drawn here, on the client, for its own account; a server's record of a client holds none.
+        let p2p_signing_key = (is_personal && valid_cid != 0).then(AccountSigningKey::generate);
 
         Ok(Self {
             inner: Arc::new(ClientNetworkAccountInner {
@@ -206,6 +214,7 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
                 crypto_session_state,
                 peer_state: RwLock::new(peer_state),
                 _phantom: PhantomData,
+                p2p_signing_key: RwLock::new(SigningKeySlot::holding(p2p_signing_key)),
             }),
         })
     }
@@ -562,6 +571,32 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
     /// Returns the information related to the network endpoints (e.g., socket addrs)
     pub fn get_connect_info(&self) -> ConnectionInfo {
         self.inner.adjacent_nac.clone()
+    }
+
+    /// The account's P2P signing key; `None` on a server's record of a client, or on a client's
+    /// record written before the key existed (see `AccountManager::p2p_signing_key`).
+    pub fn p2p_signing_key(&self) -> Option<AccountSigningKey> {
+        self.inner.p2p_signing_key.read().key.clone()
+    }
+
+    /// The account's key, drawn now if a client's own record has none; and how, so the caller
+    /// saves the record and reports a replaced key. `None` for a record that is not a client's own.
+    pub(crate) fn p2p_signing_key_or_draw(&self) -> Option<(AccountSigningKey, KeyDrawn)> {
+        if !self.inner.is_personal || self.inner.cid == 0 {
+            return None;
+        }
+        let mut slot = self.inner.p2p_signing_key.write();
+        if let Some(key) = slot.key.as_ref() {
+            return Some((key.clone(), KeyDrawn::Held));
+        }
+        let drawn = match slot.undecodable.take() {
+            Some(why) => KeyDrawn::ReplacedUndecodable(why),
+            None => KeyDrawn::ForLegacyRecord,
+        };
+        Some((
+            slot.key.insert(AccountSigningKey::generate()).clone(),
+            drawn,
+        ))
     }
 
     /// Returns the CID
