@@ -152,7 +152,7 @@ const STREAM_END_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// The distinction only matters for a session that is still provisional, where
 /// the two are otherwise indistinguishable `Ok(())`s with opposite meanings.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum SessionEnd {
+pub(crate) enum SessionEnd {
     Deliberate,
     Stream,
 }
@@ -324,6 +324,8 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     pub(super) ws_pinger: DualRwLock<Option<crate::proto::misc::ws_ping::WsPinger>>,
     /// Client side: this session's group messages written and not yet answered by the server.
     pub(crate) group_send_window: std::sync::Arc<crate::proto::peer::group_send_window::SendWindow>,
+    /// The streams this session runs over, one at a time (`proto::link::swap`).
+    pub(crate) link: crate::proto::link::swap::SessionLink<T>,
 }
 
 /// allows each session worker to check the state of the session
@@ -412,6 +414,8 @@ pub(crate) struct ClientOnlySessionInitSettings<R: Ratchet> {
     pub keep_alive_timeout_ns: i64,
     pub security_settings: SessionSecuritySettings,
     pub connect_mode: Option<ConnectMode>,
+    /// How the server was dialled, so a managed session can dial it again to reattach.
+    pub heal_dial: crate::proto::link::reattach::heal::HealDial,
 }
 
 #[derive(Clone, Default)]
@@ -523,6 +527,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         let timestamp = session_init_params.time_tracker.get_global_time_ns();
         let hypernode_peer_layer = session_init_params.hypernode_peer_layer;
         let connect_mode = client_only_settings.as_ref().and_then(|r| r.connect_mode);
+        let link = crate::proto::link::swap::SessionLink::new(
+            client_only_settings.as_ref().map(|r| r.heal_dial.clone()),
+        );
         let local_nat_type = session_init_params.local_nat_type;
         let kernel_tx = session_init_params.kernel_tx;
         let peer_only_connect_protocol = client_only_settings
@@ -633,6 +640,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             group_send_window: crate::proto::peer::group_send_window::SendWindow::new(
                 crate::proto::peer::group_send_window::GROUP_SEND_WINDOW,
             ),
+            link,
         };
 
         inner_mut_state!(inner.state_container).keep_alive_policy = keep_alive_policy;
@@ -658,23 +666,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     )]
     pub async fn execute(
         &self,
-        mut primary_stream: T::Stream,
+        primary_stream: T::Stream,
         peer_addr: SocketAddr,
+        preface: Option<BytesMut>,
     ) -> Result<Option<u64>, (NetworkError, Option<u64>)> {
         log::trace!(target: "citadel", "HdpSession is executing ...");
         let this = self.clone();
         let this_outbound = self.clone();
-        let this_inbound = self.clone();
+        let this_links = self.clone();
         let this_queue_worker = self.clone();
         let this_close = self.clone();
 
         let (session_future, handle_zero_state, session_cid, queue_worker_handle, login_deadline) = {
-            let quic_conn_opt = T::take_p2p_connection(&mut primary_stream)
-                .and_then(|c| c.downcast::<citadel_wire::exports::Connection>().ok())
-                .map(|c| *c);
-            *inner_mut!(this.ws_pinger) = T::ws_pinger(&primary_stream);
-            let (writer, reader) = misc::safe_split_stream(primary_stream);
-
             // A server's streams take its own per-stream limit and also count against its total.
             let (primary_outbound_tx, primary_outbound_rx) =
                 match this.session_manager.server_load() {
@@ -684,13 +687,6 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     ),
                     None => budgeted_primary_channel(MAX_QUEUED_OUTBOUND_BYTES, None),
                 };
-
-            // if the primary stream uses QUIC, load this inside for both client and server
-            if let Some(quic_conn) = quic_conn_opt {
-                *inner_mut!(this.primary_stream_quic_conn) = Some(quic_conn);
-            }
-
-            let obfuscator = HeaderObfuscator::new(this.is_server, this.header_obfuscator_settings);
 
             this.to_primary_stream
                 .set_once(Some(primary_outbound_tx.clone()));
@@ -711,20 +707,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 relayed_connections,
             ));
 
-            // Ensure the tx forwards to the writer
-            let writer_future = Self::outbound_stream(
-                primary_outbound_rx,
-                writer,
-                obfuscator.clone(),
-                meter.clone(),
-            );
-            let reader_future =
-                Self::execute_inbound_stream(reader, this_inbound, None, obfuscator, meter);
-            //let timer_future = Self::execute_timer(this.clone());
             let login_deadline = this.login_deadline.clone();
             let queue_worker_future =
                 Self::execute_queue_worker(this_queue_worker, login_deadline.clone());
-            let stopper_future = Self::stopper(stopper);
             let handle_zero_state = Self::handle_zero_state(
                 None,
                 persistence_handler,
@@ -735,29 +720,16 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 cnac_opt,
             );
 
-            // Which half ended the session, not merely that one did.
-            //
-            // A registration that SUCCEEDS ends here too — the STAGE_SUCCESS
-            // handler emits RegisterOkay and calls `session.shutdown()`, which
-            // resolves the stopper. A registration that is REFUSED, or a peer
-            // that simply hangs up, ends with the stream. Both are `Ok(())` and
-            // both leave the session provisional, so the Ok arm below cannot tell
-            // them apart without knowing which future resolved — and it has to,
-            // because one of them must reach the caller as an error and the other
-            // must not.
-            //
-            // Biased, writer first and reader last: a final reply the reader queued in one pass
-            // is on the socket before the next pass can see the stopper. Polled in random order,
-            // a stopper the queue worker fired on seeing the session end won the draw against
-            // the writer, and a refused registration reached its client as a bare EOF.
-            let session_future = spawn_handle!(async move {
-                citadel_io::tokio::select! {
-                    biased;
-                    res0 = writer_future => res0.map(|_| SessionEnd::Stream),
-                    res2 = stopper_future => res2.map(|_| SessionEnd::Deliberate),
-                    res1 = reader_future => res1.map(|_| SessionEnd::Stream),
-                }
-            });
+            // The writer, the stopper and the reader of each stream in turn (`link::swap`). A
+            // stream's end ends the session unless a managed node holds it for a new stream.
+            let session_future = spawn_handle!(crate::proto::link::swap::run_links(
+                this_links,
+                primary_stream,
+                preface,
+                primary_outbound_rx,
+                meter,
+                stopper,
+            ));
 
             //let session_future = futures::future::try_join4(writer_future, reader_future, timer_future, socket_loader_future);
 
@@ -913,16 +885,6 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     fn login_deadline_end(&self) -> NetworkError {
         log::warn!(target: "citadel", "Session not connected within its login deadline ({LOGIN_EXPIRATION_TIME:?}); ending it");
         crate::proto::link::login_deadline_error()
-    }
-
-    async fn stopper(
-        mut receiver: citadel_io::tokio::sync::broadcast::Receiver<()>,
-    ) -> Result<(), NetworkError> {
-        receiver
-            .recv()
-            .await
-            .map_err(|err| NetworkError::generic(err.to_string()))?;
-        Ok(())
     }
 
     /// Before going through the usual flow, check to see if we need to initiate either a stage0 REGISTER or CONNECT packet
@@ -1111,7 +1073,24 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             + crate::macros::ContextRequirements
             + 'static,
     >(
-        primary_outbound_rx: OutboundPrimaryStreamReceiver,
+        mut primary_outbound_rx: OutboundPrimaryStreamReceiver,
+        writer: misc::PrimaryStreamWriter<S>,
+        header_obfuscator: HeaderObfuscator,
+        meter: StreamMeter,
+    ) -> Result<(), NetworkError> {
+        Self::write_outbound(&mut primary_outbound_rx, writer, header_obfuscator, meter).await
+    }
+
+    /// Writes what `primary_outbound_rx` yields to `writer`, leaving the receiver to the caller so
+    /// whatever is still queued when the stream ends can go out over the next one.
+    pub(crate) async fn write_outbound<
+        S: citadel_io::tokio::io::AsyncWrite
+            + citadel_io::tokio::io::AsyncRead
+            + Unpin
+            + crate::macros::ContextRequirements
+            + 'static,
+    >(
+        primary_outbound_rx: &mut OutboundPrimaryStreamReceiver,
         mut writer: misc::PrimaryStreamWriter<S>,
         mut header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
@@ -1137,7 +1116,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         // backpressure). 32 keeps writes batched while bounding reader starvation tightly.
         const OUTBOUND_FLUSH_BURST: usize = 32;
 
-        let mut rx = primary_outbound_rx.0;
+        let rx = &mut primary_outbound_rx.0;
         while let Some(packet) = rx.next().await {
             meter.sent(&packet);
             writer
@@ -1179,13 +1158,12 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Debug))
     )]
     pub(crate) async fn execute_inbound_stream<
-        S: citadel_io::tokio::io::AsyncRead
-            + citadel_io::tokio::io::AsyncWrite
+        Rd: futures::Stream<Item = std::io::Result<BytesMut>>
             + Unpin
             + crate::macros::ContextRequirements
             + 'static,
     >(
-        mut reader: misc::PrimaryStreamReader<S>,
+        mut reader: Rd,
         this_main: CitadelSession<R, T>,
         p2p_handle: Option<P2PInboundHandle<R>>,
         header_obfuscator: HeaderObfuscator,
@@ -1345,7 +1323,11 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     // must resolve the caller's pending ticket, not the kernel's.
                     log::warn!(target: "citadel", "[DC_SIGNAL:handle_session_terminating_error] C2S terminating | session_cid: {} | reason: {} | strong_count: {} | is_provisional: {}",
                         session_cid, err_string.as_str(), session.strong_count(), session.is_provisional());
-                    session.send_session_dc_signal(None, false, err_string.as_str(), None);
+                    // A session held for a new stream has not ended: if no stream comes, its end
+                    // is reported then (`execute`).
+                    if crate::proto::link::swap::hold_for(session).is_none() {
+                        session.send_session_dc_signal(None, false, err_string.as_str(), None);
+                    }
                 }
 
                 SessionShutdownReason::Error(NetworkError::generic(err_string))
@@ -1559,7 +1541,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             queue_worker.insert_reserved_fn(Some(QueueWorkerTicket::Periodic(KEEP_ALIVE_CHECKER, 0)), keep_alive_check_period, move |state_container| {
                 let timestamp = time_tracker_2.get_global_time_ns();
                 if state_container.state.is_connected() {
-                    if let (Some(policy), Some(to_primary_stream)) = (keep_alive_policy, to_primary_stream.as_ref()) {
+                    if state_container.link_held {
+                        QueueWorkerResult::Incomplete
+                    } else if let (Some(policy), Some(to_primary_stream)) = (keep_alive_policy, to_primary_stream.as_ref()) {
                         if state_container.check_client_liveness(policy, to_primary_stream, timestamp) {
                             QueueWorkerResult::Incomplete
                         } else {

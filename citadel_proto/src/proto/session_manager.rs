@@ -192,6 +192,8 @@ pub struct HdpSessionManagerInner<R: Ratchet, T: PlatformOps> {
     traffic: crate::proto::traffic::NodeTraffic,
     /// How this node keeps its links (`proto::link`).
     link_mode: LinkManagerMode,
+    /// Server side, when managed: each session's reattach state (`proto::link::reattach`).
+    pub(crate) reattach_holds: Option<crate::proto::link::reattach::ReattachHolds>,
 }
 
 use crate::proto::server_limits::{admit_provisional, ServerLoad};
@@ -247,6 +249,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         server_load: Option<ServerLoad>,
     ) -> Self {
         let incoming_cxn_count = 0;
+        let reattach_holds = link_mode
+            .managed()
+            .filter(|_| local_node_type.is_server())
+            .map(crate::proto::link::reattach::ReattachHolds::new);
         let inner = HdpSessionManagerInner {
             ledger: SessionLedger::default(),
             hypernode_peer_layer: CitadelNodePeerLayer::new(
@@ -276,6 +282,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             traffic: Default::default(),
             link_mode,
             server_load,
+            reattach_holds,
         };
 
         Self::from(inner)
@@ -524,11 +531,43 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         inner!(self).resume_tokens.for_cid(cid)
     }
 
-    /// Client side: records what `cid`'s connect SUCCESS issued (see `session_resume`).
+    /// Client side: records what `cid`'s connect SUCCESS issued (see `session_resume`), in memory
+    /// and in the backend (`client_resume_store`).
     pub(crate) fn on_connect_success_resume_token(&self, cid: u64, issued: Option<ResumeToken>) {
-        inner_mut!(self)
-            .resume_tokens
-            .on_connect_success(cid, issued);
+        let pers = {
+            let mut this = inner_mut!(self);
+            this.resume_tokens.on_connect_success(cid, issued);
+            this.account_manager.get_persistence_handler().clone()
+        };
+        spawn!(async move {
+            if let Err(err) = crate::proto::client_resume_store::save(&pers, cid, issued).await {
+                log::error!(target: "citadel", "Unable to store {cid}'s resume token; a restart before its next connect will not present it: {err}");
+            }
+        });
+    }
+
+    /// Client side: when memory holds no resume token for `cid` (this process started since its
+    /// last connect), the one the backend kept.
+    async fn restore_resume_token(&self, cid: u64) {
+        if self.resume_token(cid).is_some() {
+            return;
+        }
+        let pers = inner!(self)
+            .account_manager
+            .get_persistence_handler()
+            .clone();
+        match crate::proto::client_resume_store::load(&pers, cid).await {
+            Ok(Some(token)) => {
+                let mut this = inner_mut!(self);
+                if this.resume_tokens.for_cid(cid).is_none() {
+                    this.resume_tokens.on_connect_success(cid, Some(token));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                log::error!(target: "citadel", "Unable to read {cid}'s stored resume token: {err}")
+            }
+        }
     }
 
     /// Releases the provisional CID reservation taken by
@@ -692,6 +731,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                         }
                     };
 
+                    if let Some(cid) = cnac.as_ref().map(|c| c.get_cid()) {
+                        self.restore_resume_token(cid).await;
+                    }
+
                     // Wait for any disconnecting session to clean up before proceeding
                     if let Some(cid) = cnac.as_ref().map(|c| c.get_cid()) {
                         if self
@@ -813,7 +856,12 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             };
 
             //let peer_only_connect_mode = match listener_underlying_proto { UnderlyingProtocol::Tcp => ConnectProtocol::Tcp, UnderlyingProtocol::Tls(_, domain) => ConnectProtocol::Tls(domain) };
+            let heal_dial = crate::proto::link::reattach::heal::HealDial {
+                verification: cert_verification,
+                endpoint: provisional_key.endpoint.clone(),
+            };
             let client_only_settings = ClientOnlySessionInitSettings {
+                heal_dial,
                 init_mode,
                 connect_mode,
                 cnac,
@@ -892,6 +940,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             new_session,
             peer_addr,
             primary_stream,
+            None,
         )))
     }
 
@@ -906,16 +955,17 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         fields(session_cid=new_session.session_cid.get(), is_server=new_session.is_server, peer_addr=peer_addr.to_string()
         )
     ))]
-    async fn execute_session_with_safe_shutdown(
+    pub(crate) async fn execute_session_with_safe_shutdown(
         session_manager: CitadelSessionManager<R, T>,
         new_session: CitadelSession<R, T>,
         peer_addr: SocketAddr,
         tcp_stream: T::Stream,
+        preface: Option<BytesMut>,
     ) -> Result<(), NetworkError> {
         log::trace!(target: "citadel", "Beginning pre-execution of session");
         let mut err = None;
         let init_time = new_session.init_time;
-        let res = catch_panic(new_session.execute(tcp_stream, peer_addr))
+        let res = catch_panic(new_session.execute(tcp_stream, peer_addr, preface))
             .await
             .unwrap_or_else(|panic| {
                 log::error!(target: "citadel", "Session to {peer_addr} panicked; tearing it down: {panic}");
@@ -928,6 +978,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             Ok(cid_opt) | Err((_, cid_opt)) => {
                 if let Some(cid) = *cid_opt {
                     //log::trace!(target: "citadel", "[safe] Deleting full connection from CID {} (IP: {})", cid, &peer_addr);
+                    if let Some(token) = new_session.resume.get().issued() {
+                        session_manager.reattach_released(cid, &token);
+                    }
                     session_manager.clear_session(cid, init_time);
                     session_manager
                         .clear_provisional_session(&new_session.provisional_key, init_time);
@@ -1223,14 +1276,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         );
         drop(this);
 
-        let session = Self::execute_session_with_safe_shutdown(
-            this_dc,
-            new_session,
-            peer_addr,
-            primary_stream,
-        );
-
-        Ok(session)
+        Ok(this_dc.run_inbound(new_session, peer_addr, primary_stream))
     }
 
     /// dispatches an outbound command

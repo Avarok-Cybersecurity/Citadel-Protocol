@@ -4,6 +4,19 @@
 
 ### Added
 
+- **A managed C2S session outlives its link (protocol 0.12.9).** On a node built with
+  `LinkManagerMode::Managed`, a connected session whose stream ends is held rather than ended:
+  the server keeps it for `reattach_grace`, and the client dials a fresh path on the heal schedule
+  and sends a reattach as that path's first frame, a proof sealed under the session's live
+  ratchet and bound to its resume token. On success both ends carry on over the new path with the
+  same session, ratchet and queued packets; on a refusal, or once the grace runs out, the session
+  ends as a dropped one always did. A legacy node, and a client of a server older than 0.12.9,
+  behave as before. While a session is held its server sends it no liveness probes.
+- **A client keeps its resume token across restarts.** The token a connect is issued is written
+  to the account backend and read back by the next connect when memory has none, so a client that
+  restarted while its server still held its session replaces that session instead of being
+  refused with `RemoteServerHoldsSession`.
+
 - **A group's broadcasts have one order.** The server positions every message and Commit of a
   group, under the lock its fan-out and member replays already take, so every member sees the
   same positions in the same order.

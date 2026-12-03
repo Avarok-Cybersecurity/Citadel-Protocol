@@ -39,6 +39,7 @@ use crate::proto::state_container::StateContainerInner;
 use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 
+pub(crate) mod client_resume_store;
 /// Tracks disconnect signals to ensure at most 1 per session/peer
 pub(crate) mod disconnect_tracker;
 pub(crate) mod endpoint_crypto_accessor;

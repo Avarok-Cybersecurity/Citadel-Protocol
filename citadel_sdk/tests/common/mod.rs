@@ -28,6 +28,8 @@ pub mod half_open;
 pub mod half_open_scenario;
 #[cfg(all(not(target_family = "wasm"), feature = "localhost-testing"))]
 pub mod link;
+#[cfg(all(not(target_family = "wasm"), feature = "localhost-testing"))]
+pub mod link_kill;
 #[cfg(not(target_family = "wasm"))]
 pub mod media;
 #[cfg(all(not(target_family = "wasm"), feature = "localhost-testing"))]

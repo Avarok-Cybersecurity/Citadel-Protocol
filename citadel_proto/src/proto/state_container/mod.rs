@@ -221,6 +221,9 @@ pub struct StateContainerInner<R: Ratchet> {
     pub(crate) keep_alive_timeout_ns: i64,
     /// A server's keep-alive policy (see `keep_alive_policy`); `None` on a client.
     pub(crate) keep_alive_policy: Option<crate::proto::keep_alive_policy::KeepAlivePolicy>,
+    /// Server side: the session's stream dropped and it is held for its client to reattach
+    /// (`proto::link::reattach`); the hold's grace, not the keep-alive, bounds it meanwhile.
+    pub(crate) link_held: bool,
     pub(crate) state: DualCell<SessionState>,
     // whenever a c2s or p2p channel is loaded, this is fired to signal any UDP loaders that it is safe to store the UDP conn in the corresponding v_conn
     pub(super) tcp_loaded_status: Option<citadel_io::tokio::sync::oneshot::Sender<()>>,
@@ -674,6 +677,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             state,
             keep_alive_timeout_ns,
             keep_alive_policy: None,
+            link_held: false,
             node_remote: hdp_server_remote,
             meta_expiry_state: Default::default(),
             pre_connect_state: Default::default(),

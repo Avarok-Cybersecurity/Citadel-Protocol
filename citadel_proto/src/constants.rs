@@ -60,7 +60,8 @@ pub const MINOR_VERSION: u8 = 12;
 // 6 -> 7: a group's order: every group message and Commit is positioned (`GroupBroadcast::Ordered`),
 // messages carry an id, a group's options carry its replay setting, and the replay requests.
 // 7 -> 8: a client answers its server's liveness probe (`SERVER_LIVENESS_PROBE_SINCE`).
-pub const PATCH_VERSION: u8 = 8;
+// 8 -> 9: a server answers a held session's reattach over a fresh path (`LINK_REATTACH_SINCE`).
+pub const PATCH_VERSION: u8 = 9;
 
 /// Media endpoints send and expect a transport offer as the first message on the reliable lane.
 pub const MEDIA_TRANSPORT_OFFER_SINCE: (u8, u8, u8) = (0, 10, 1);
@@ -132,8 +133,9 @@ pub const SECURITY_KEY_CEREMONY_SINCE: (u8, u8, u8) = (0, 12, 3);
 pub const RECOVERY_SINCE: (u8, u8, u8) = (0, 12, 4);
 
 /// A client may reattach a held session over a new path with the same seal, and a server answers
-/// it (`proto::link::reattach`, `ROBUST-CONNECTION-MANAGER.md` §5.2).
-pub const LINK_REATTACH_SINCE: (u8, u8, u8) = (0, 12, 4);
+/// it (`proto::link::reattach`, `ROBUST-CONNECTION-MANAGER.md` §5.2). Its frames were defined in
+/// 0.12.4, but no server answered one before 0.12.9.
+pub const LINK_REATTACH_SINCE: (u8, u8, u8) = (0, 12, 9);
 
 /// P2P pairs exchange their link-manager modes on the coordination endpoint before any path work
 /// (`link::p2p::agree`).

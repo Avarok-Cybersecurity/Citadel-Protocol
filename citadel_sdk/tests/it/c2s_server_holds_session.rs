@@ -20,7 +20,9 @@ mod tests {
 
     const PASSWORD: &str = "password123";
 
-    /// A client node on `backend`: the two in this test share one, so both hold the account.
+    /// A client node on `backend`. The second node's is a copy of the first's taken after the
+    /// registration and before the login: it holds the account, as another device would, but not
+    /// the resume token the login was issued and wrote beside it.
     fn client<K: NetKernel<StackedRatchet> + 'static>(
         kernel: K,
         backend: &std::path::Path,
@@ -36,17 +38,32 @@ mod tests {
             .unwrap()
     }
 
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                let _ = std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
     #[citadel_io::tokio::test(flavor = "multi_thread")]
     async fn a_login_refused_for_a_held_session_carries_its_code() {
         citadel_logging::setup_log();
         let (server, server_addr) = server_info::<StackedRatchet>();
         let backend = std::env::temp_dir().join(format!("held-session-{}", Uuid::new_v4()));
+        let other_backend = backend.with_extension("other");
         let username = Uuid::new_v4().to_string();
         let (connected, first_is_up) = oneshot::channel::<()>();
         let (refused, second_was_refused) = oneshot::channel::<()>();
 
         let holder = {
-            let username = username.clone();
+            let (username, backend, other_backend) =
+                (username.clone(), backend.clone(), other_backend.clone());
             ReconnectionTestKernel::new(
                 Arc::new(NodeState::default()),
                 move |remote: NodeRemote<StackedRatchet>, _| async move {
@@ -59,6 +76,7 @@ mod tests {
                             CertVerification::SelfSignedAccepted,
                         )
                         .await?;
+                    copy_dir(&backend, &other_backend);
                     let _held = remote
                         .connect_with_defaults(
                             AuthenticationRequest::credentialed(username, PASSWORD),
@@ -71,7 +89,7 @@ mod tests {
                 },
             )
         };
-        // The second node shares the account but not the first's resume token, so it cannot
+        // The second node holds the account but not the first's resume token, so it cannot
         // prove the held session its own, and it does not force.
         let other = ReconnectionTestKernel::new(
             Arc::new(NodeState::default()),
@@ -93,7 +111,7 @@ mod tests {
         let first = client(holder, &backend);
         let second = async {
             first_is_up.await.unwrap();
-            client(other, &backend).await
+            client(other, &other_backend).await
         };
         let clients = futures::future::try_join(first, second);
         let result = citadel_io::time::runnable_timeout(Duration::from_secs(120), async move {
@@ -105,6 +123,7 @@ mod tests {
         .await
         .expect("the test timed out");
         let _ = std::fs::remove_dir_all(&backend);
+        let _ = std::fs::remove_dir_all(&other_backend);
         assert!(result.is_ok(), "{result:?}");
     }
 }
