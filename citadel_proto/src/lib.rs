@@ -601,6 +601,7 @@ pub mod prelude {
     pub use crate::proto::keep_alive_policy::KeepAlivePolicy;
     /// The RobustConnectionManager's protocol side: the node's link mode and its clock.
     pub use crate::proto::link;
+    pub use crate::proto::link::reattach::heal_event::{HealFailure, HealStep, LinkHealEvent};
     pub use crate::proto::link::{
         AbortGuard, LinkManagerMode, ManagedLinks, ManagedLinksError, RuntimeClock,
     };

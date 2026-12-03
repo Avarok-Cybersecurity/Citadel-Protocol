@@ -286,6 +286,9 @@ pub enum NodeResult<R: Ratchet> {
     /// How one background P2P upgrade attempt ended (which path won, and why the others did
     /// not). Unsolicited, one per attempt; a kernel that does not measure paths can ignore it.
     PeerPathOutcome(crate::proto::peer::p2p_outcome::PeerPathOutcome),
+    /// One step of a client healing its C2S link: each failed attempt, then how the heal ended.
+    /// Unsolicited; a kernel that does not show it can ignore it.
+    LinkHeal(crate::proto::link::reattach::heal_event::LinkHealEvent),
     /// For shutdowns
     Shutdown,
 }
@@ -443,7 +446,7 @@ impl<R: Ratchet> NodeResult<R> {
                 session_cid,
                 ..
             }) => Some(CallbackKey::new(*ticket, *session_cid)),
-            NodeResult::Shutdown | NodeResult::PeerPathOutcome(_) => None,
+            NodeResult::Shutdown | NodeResult::PeerPathOutcome(_) | NodeResult::LinkHeal(_) => None,
             NodeResult::ReKeyResult(ReKeyResult {
                 ticket,
                 session_cid,

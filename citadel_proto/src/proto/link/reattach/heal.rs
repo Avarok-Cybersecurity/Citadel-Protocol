@@ -4,13 +4,16 @@
 //!
 //! [`next_attempt`] is the schedule, pure; [`client_heal`] runs it against the network. A refusal
 //! ends the heal at once: the server no longer holds the session, so the session ends as a dropped
-//! one always did and its application signs in again.
+//! one always did and its application signs in again. Every step is reported to the kernel
+//! ([`super::heal_event`]).
 
 use super::frame::{decode_answer, encode_reattach, read_frame, write_frame, MAX_FIRST_FRAME_LEN};
+use super::heal_event::{wait_until, HealFailure, HealStep, LinkHealEvent};
 use super::{seal_proof, Reattach, ReattachAnswer, ReattachBinding};
 use crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor;
 use crate::proto::link::{C2sEstablisher, C2sPath, ManagedLinks, Millis};
 use crate::proto::misc::platform_ops::PlatformOps;
+use crate::proto::node_result::NodeResult;
 use crate::proto::session::CitadelSession;
 use crate::proto::session_resume::ResumeToken;
 use citadel_crypt::ratchets::Ratchet;
@@ -53,7 +56,36 @@ enum Attempt<S> {
     Refused,
 }
 
-/// Heals `session`'s dropped path; `Some` is the new stream the session carries on over.
+/// Why one attempt did not come to anything, as reported and as logged.
+struct Failure {
+    reason: HealFailure,
+    err: NetworkError,
+}
+
+fn failed(reason: HealFailure) -> impl FnOnce(NetworkError) -> Failure {
+    move |err| Failure { reason, err }
+}
+
+/// Tells the session's kernel of one step of the heal. A kernel that is gone has nobody to tell.
+fn report<R: Ratchet, T: PlatformOps>(
+    session: &CitadelSession<R, T>,
+    cid: u64,
+    attempt: u32,
+    step: HealStep,
+) {
+    let event = NodeResult::LinkHeal(LinkHealEvent {
+        session_cid: cid,
+        attempt,
+        step,
+    });
+    if session.kernel_tx.unbounded_send(event).is_err() {
+        log::trace!(target: "citadel", "Kernel gone before C2S session {cid}'s heal step could be delivered");
+    }
+}
+
+/// Heals `session`'s dropped path; `Some` is the new stream the session carries on over. Each
+/// failed attempt, and how the heal ended, is reported to the kernel (`NodeResult::LinkHeal`); a
+/// heal stopped on purpose reports nothing more.
 pub(crate) async fn client_heal<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
     links: &ManagedLinks,
@@ -64,9 +96,10 @@ pub(crate) async fn client_heal<R: Ratchet, T: PlatformOps>(
     let dial = session.link.dial()?.clone();
     let clock = links.clock().clone();
     let dropped = clock.now();
-    let mut now = dropped;
-    for attempt in 1u32.. {
-        let at = next_attempt(links.policy(), dropped, now, attempt)?;
+    let mut due = next_attempt(links.policy(), dropped, dropped, 1);
+    let mut attempt = 0u32;
+    while let Some(at) = due {
+        attempt += 1;
         citadel_io::tokio::select! {
             () = clock.sleep_until(at) => {}
             _ = stopper.recv() => return None,
@@ -74,21 +107,38 @@ pub(crate) async fn client_heal<R: Ratchet, T: PlatformOps>(
         let deadline = clock.now().after(links.policy().seal_deadline);
         let outcome = citadel_io::tokio::select! {
             outcome = reattach_once(session, &dial, cid, &token) => outcome,
-            () = clock.sleep_until(deadline) => Err(NetworkError::msg("the reattach took longer than the seal deadline")),
+            () = clock.sleep_until(deadline) => Err(Failure {
+                reason: HealFailure::TimedOut,
+                err: NetworkError::msg("the reattach took longer than the seal deadline"),
+            }),
             _ = stopper.recv() => return None,
         };
         match outcome {
             Ok(Attempt::Reattached(stream)) => {
                 log::info!(target: "citadel", "C2S session {cid} reattached on attempt {attempt}");
+                report(session, cid, attempt, HealStep::Reattached);
                 return Some(stream);
             }
-            Ok(Attempt::Refused) => return None,
-            Err(err) => {
-                log::warn!(target: "citadel", "C2S session {cid}: reattach attempt {attempt} failed: {err}")
+            Ok(Attempt::Refused) => {
+                report(session, cid, attempt, HealStep::Refused);
+                return None;
+            }
+            Err(Failure { reason, err }) => {
+                log::warn!(target: "citadel", "C2S session {cid}: reattach attempt {attempt} failed ({reason:?}): {err}");
+                let now = clock.now();
+                due = next_attempt(links.policy(), dropped, now, attempt + 1);
+                let next_retry_in = due.map(|at| wait_until(now, at));
+                let detail = err.into_string();
+                let step = HealStep::Failed {
+                    reason,
+                    detail,
+                    next_retry_in,
+                };
+                report(session, cid, attempt, step);
             }
         }
-        now = clock.now();
     }
+    report(session, cid, attempt, HealStep::GaveUp);
     None
 }
 
@@ -97,19 +147,19 @@ async fn reattach_once<R: Ratchet, T: PlatformOps>(
     dial: &HealDial,
     cid: u64,
     token: &ResumeToken,
-) -> Result<Attempt<T::Stream>, NetworkError> {
+) -> Result<Attempt<T::Stream>, Failure> {
     let attempt = session.link.next_attempt();
-    let frame = EndpointCryptoAccessor::C2S(session.state_container.clone()).borrow_hr(
-        None,
-        |ratchet, _| {
+    let frame = EndpointCryptoAccessor::C2S(session.state_container.clone())
+        .borrow_hr(None, |ratchet, _| {
             let binding = ReattachBinding {
                 cid,
                 attempt,
                 ratchet_version: ratchet.version(),
             };
             seal_proof(ratchet, &binding, token).map(|proof| Reattach { binding, proof })
-        },
-    )??;
+        })
+        .map_err(failed(HealFailure::Local))?
+        .map_err(failed(HealFailure::Local))?;
     let C2sPath { mut stream, .. } = C2sEstablisher::<T>::open_path(
         &session.client_config,
         dial.verification,
@@ -117,15 +167,17 @@ async fn reattach_once<R: Ratchet, T: PlatformOps>(
         dial.endpoint.clone(),
         &session.session_manager.local_rebinder(),
     )
-    .await?;
-    let io = |err: std::io::Error| NetworkError::generic(err.to_string());
-    write_frame(&mut stream, &encode_reattach(&frame)?)
-        .await
-        .map_err(io)?;
+    .await
+    .map_err(failed(HealFailure::Unreachable))?;
+    let broke = |err: std::io::Error| {
+        failed(HealFailure::Interrupted)(NetworkError::generic(err.to_string()))
+    };
+    let encoded = encode_reattach(&frame).map_err(failed(HealFailure::Local))?;
+    write_frame(&mut stream, &encoded).await.map_err(broke)?;
     let answer = read_frame(&mut stream, MAX_FIRST_FRAME_LEN)
         .await
-        .map_err(io)?;
-    match decode_answer(&answer)? {
+        .map_err(broke)?;
+    match decode_answer(&answer).map_err(failed(HealFailure::Interrupted))? {
         ReattachAnswer::Reattached(reattached) => {
             if reattached.latest_version != frame.binding.ratchet_version {
                 log::info!(target: "citadel", "C2S session {cid} reattached at ratchet version {} (sealed under {})", reattached.latest_version, frame.binding.ratchet_version);

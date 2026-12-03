@@ -1,12 +1,14 @@
 //! A TCP proxy whose live links the test can end, as a tower handover or a dead Wi-Fi does, while
 //! it keeps accepting new ones. [`KillableProxy::cut`] closes both ends; [`KillableProxy::vanish`]
 //! drops the client's end and keeps the server's open, so the server sees nothing end.
+//! [`KillableProxy::refuse`] makes it close every new link at once, as a server out of reach does.
 
 use citadel_io::tokio;
 use citadel_io::tokio::net::{TcpListener, TcpStream};
 use citadel_io::tokio::sync::{watch, Notify};
 use citadel_io::tokio::task::JoinSet;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The proxy's handle: how many links it accepted, and the switches that end the live ones.
@@ -16,6 +18,7 @@ pub struct KillableProxy {
     links: Arc<Mutex<JoinSet<()>>>,
     vanishes: Arc<Mutex<Vec<Arc<Notify>>>>,
     accepted: watch::Receiver<usize>,
+    refusing: Arc<AtomicBool>,
 }
 
 impl KillableProxy {
@@ -26,9 +29,14 @@ impl KillableProxy {
         let links = Arc::new(Mutex::new(JoinSet::new()));
         let vanishes: Arc<Mutex<Vec<Arc<Notify>>>> = Arc::default();
         let (count, accepted) = watch::channel(0usize);
-        let (spawned, armed) = (links.clone(), vanishes.clone());
+        let refusing: Arc<AtomicBool> = Arc::default();
+        let (spawned, armed, refused) = (links.clone(), vanishes.clone(), refusing.clone());
         drop(tokio::spawn(async move {
             while let Ok((mut client, _)) = listener.accept().await {
+                if refused.load(Ordering::SeqCst) {
+                    drop(client);
+                    continue;
+                }
                 let mut server = TcpStream::connect(upstream).await.unwrap();
                 let vanish = Arc::new(Notify::new());
                 armed.lock().unwrap().push(vanish.clone());
@@ -46,7 +54,13 @@ impl KillableProxy {
             links,
             vanishes,
             accepted,
+            refusing,
         }
+    }
+
+    /// While `refuse` holds, every new link is closed as soon as it is accepted, and not counted.
+    pub fn refuse(&self, refuse: bool) {
+        self.refusing.store(refuse, Ordering::SeqCst);
     }
 
     /// Closes every live link at once, both ends.

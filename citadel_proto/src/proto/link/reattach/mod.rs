@@ -13,6 +13,7 @@
 
 pub(crate) mod frame;
 pub(crate) mod heal;
+pub(crate) mod heal_event;
 mod holds;
 mod proof;
 pub(crate) mod serve;
