@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Every account has its own P2P signing key.** A client's account record (the CNAC) holds a
+  long-lived ML-DSA-65 key, `citadel_user::account_signing_key::AccountSigningKey`, drawn on the
+  client at registration and saved with the account. The secret never leaves the client; a
+  server's record of a client holds none. `AccountManager::p2p_signing_key(cid)` returns it, and
+  draws and saves one, once, for an account registered before the key existed: records written
+  by earlier releases still load. `KexAuth::sign_with(&key, body)` is the signature a
+  `P2pKexIdentity::sign` returns with it. The key signs only P2P key-exchange transcripts
+  (`"citadel-p2p-kex-v1"`). Each device has its own record and so its own key. No wire change:
+  the record's format gains a trailing field, and `KexAuth` is unchanged.
 - **A group's broadcasts have one order.** The server positions every message and Commit of a
   group, under the lock its fan-out and member replays already take, so every member sees the
   same positions in the same order.

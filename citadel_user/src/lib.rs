@@ -125,6 +125,9 @@ pub mod client_account;
 pub mod account_loader;
 /// The server in legacy_citadel_proto requires a means of handling the user database. This module contains the means of achieving this
 pub mod account_manager;
+/// The account's own P2P signing key
+pub mod account_signing_key;
+mod account_signing_key_slot;
 /// For authentication
 pub mod auth;
 /// For handling different I/O operations
