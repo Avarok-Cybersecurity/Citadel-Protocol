@@ -63,7 +63,7 @@ pub(crate) fn begin<R: Ratchet, T: PlatformOps>(
     };
     let kind = kind(ENROL_START, algorithm);
     let packet = packets::craft(ratchet, kind, &start, timestamp, security_level, ticket)?;
-    pq.enrol.joining = Some((ask.username, device));
+    pq.enrol.joining = Some((ask.username, device, ask.device_key));
     Ok(Some(packet))
 }
 
@@ -83,14 +83,23 @@ pub(crate) async fn on_done<R: Ratchet, T: PlatformOps>(
             "an enrolment in another account"
         ));
     }
-    let (username, device) = inner_mut_state!(session.state_container)
+    let (username, device, device_key) = inner_mut_state!(session.state_container)
         .register_state
         .pq
         .enrol
         .joining
         .take()
         .ok_or_else(|| NetworkError::msg("ENROL_DONE without an enrolment in flight"))?;
-    hold_bundle(session, ratchet, username, done.full_name, remote_addr).await?;
+    let signing_key = Some(device_key);
+    hold_bundle(
+        session,
+        ratchet,
+        username,
+        done.full_name,
+        remote_addr,
+        signing_key,
+    )
+    .await?;
     session
         .send_to_kernel(NodeResult::EnrolOkay(EnrolOkay {
             ticket: session.kernel_ticket.get(),

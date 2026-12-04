@@ -150,7 +150,15 @@ pub(crate) async fn on_done<R: Ratchet, T: PlatformOps>(
         .username
         .take()
         .ok_or_else(|| NetworkError::msg("RECOVER_DONE without a recovery in flight"))?;
-    hold_bundle(session, ratchet, username, done.full_name, remote_addr).await?;
+    hold_bundle(
+        session,
+        ratchet,
+        username,
+        done.full_name,
+        remote_addr,
+        None,
+    )
+    .await?;
     session
         .send_to_kernel(NodeResult::RecoverOkay(RecoverOkay {
             ticket: session.kernel_ticket.get(),
@@ -168,13 +176,14 @@ pub(crate) async fn hold_bundle<R: Ratchet, T: PlatformOps>(
     username: String,
     full_name: String,
     remote_addr: SocketAddr,
+    signing_key: Option<citadel_user::account_signing_key::AccountSigningKey>,
 ) -> Result<(), NetworkError> {
     let cid = ratchet.get_cid();
     let crypto = PeerSessionCrypto::new(Toolset::new(cid, ratchet), true);
     let account_manager = &session.account_manager;
     let conn_info = ConnectionInfo { addr: remote_addr };
     let _ = account_manager
-        .recover_personal_pq_server(cid, username, full_name, crypto, conn_info)
+        .recover_personal_pq_server(cid, username, full_name, crypto, conn_info, signing_key)
         .await?;
     if let Some(endpoint) = session.endpoint_to_persist.as_ref() {
         crate::proto::misc::server_endpoint_store::store(account_manager, cid, endpoint).await?;

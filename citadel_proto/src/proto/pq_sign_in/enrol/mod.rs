@@ -12,6 +12,7 @@ pub(crate) mod client;
 pub(crate) mod server;
 
 use crate::proto::node_request::DeviceEnrolment;
+use citadel_user::account_signing_key::AccountSigningKey;
 use citadel_user::device_roster::DeviceSignIn;
 
 /// Client: kept in the register state, beside a registration's own.
@@ -19,8 +20,9 @@ use citadel_user::device_roster::DeviceSignIn;
 pub(crate) struct EnrolState {
     /// What to enrol with, until `ENROL_START` is sent.
     pub ask: Option<DeviceEnrolment>,
-    /// From `ENROL_START` until `ENROL_DONE`: the account's name and this device's sign-in key.
-    pub joining: Option<(String, DeviceSignIn)>,
+    /// From `ENROL_START` until `ENROL_DONE`: the account's name, this device's sign-in key, and
+    /// the certified key it signs P2P with.
+    pub joining: Option<(String, DeviceSignIn, AccountSigningKey)>,
 }
 
 impl EnrolState {

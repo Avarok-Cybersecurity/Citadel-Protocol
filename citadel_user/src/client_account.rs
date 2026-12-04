@@ -595,6 +595,20 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
         self.inner.p2p_signing_key.read().key.clone()
     }
 
+    /// Makes `key` the account's P2P signing key: an enrolled device's certified key, or the
+    /// identity a primary-device handover moves here. Refused on a record that is not a
+    /// client's own.
+    pub(crate) fn set_p2p_signing_key(&self, key: AccountSigningKey) -> Result<(), AccountError> {
+        if !self.inner.is_personal || self.inner.cid == 0 {
+            return Err(citadel_io::error!(
+                citadel_io::ErrorCode::Generic,
+                "only a client's own account holds a P2P signing key"
+            ));
+        }
+        *self.inner.p2p_signing_key.write() = SigningKeySlot::holding(Some(key));
+        Ok(())
+    }
+
     /// The account's key, drawn now if a client's own record has none; and how, so the caller
     /// saves the record and reports a replaced key. `None` for a record that is not a client's own.
     pub(crate) fn p2p_signing_key_or_draw(&self) -> Option<(AccountSigningKey, KeyDrawn)> {

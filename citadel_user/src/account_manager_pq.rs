@@ -2,6 +2,7 @@
 //! registration, upgrading a legacy account, and changing a record under one lock.
 
 use super::AccountManager;
+use crate::account_signing_key::AccountSigningKey;
 use crate::auth::pq::record::PqAuthRecord;
 use crate::auth::pq::server::PqAuthServerSettings;
 use crate::auth::proposed_credentials::ProposedCredentials;
@@ -168,8 +169,10 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         Ok(cnac)
     }
 
-    /// Client side, after a recovery: the account this device now holds the bundle of, in place
-    /// of any it had. Like a post-quantum registration's, it keeps no secret.
+    /// Client side, after a recovery or an enrolment: the account this device now holds the
+    /// bundle of, in place of any it had. Like a post-quantum registration's, it keeps no secret.
+    /// An enrolled device signs P2P with `signing_key`, the key its certificate names; `None`
+    /// draws a fresh one.
     pub async fn recover_personal_pq_server(
         &self,
         cid: u64,
@@ -177,6 +180,7 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         full_name: String,
         session_crypto_state: PeerSessionCrypto<R>,
         conn_info: ConnectionInfo,
+        signing_key: Option<AccountSigningKey>,
     ) -> Result<ClientNetworkAccount<R, Fcm>, AccountError> {
         if self.persistence_handler.get_cid_by_username(&username) != cid {
             return Err(error!(
@@ -196,6 +200,9 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
             conn_info,
         )
         .await?;
+        if let Some(key) = signing_key {
+            cnac.set_p2p_signing_key(key)?;
+        }
         self.persistence_handler.save_cnac(&cnac).await?;
         Ok(cnac)
     }
