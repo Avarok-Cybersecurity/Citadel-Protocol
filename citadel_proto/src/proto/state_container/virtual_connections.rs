@@ -389,6 +389,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             direct_p2p_remote: None,
             p2p_path,
             direct_journal: Default::default(),
+            direct_probe: None,
             ratchet_manager,
             channel_signal: None,
             to_ordered_local_channel: to_channel,

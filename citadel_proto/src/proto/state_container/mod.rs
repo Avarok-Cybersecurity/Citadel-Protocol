@@ -438,6 +438,9 @@ pub struct EndpointChannelContainer<R: Ratchet> {
     pub(crate) p2p_path: P2pPathCell,
     /// Messages sent over the direct route and not yet acknowledged, re-sent when that route ends.
     pub(crate) direct_journal: citadel_io::Mutex<DirectJournal>,
+    /// The direct route under probe (a candidate not yet carrying traffic, or the promoted
+    /// route), where probes are answered and answers delivered. See `peer::direct_probe`.
+    pub(crate) direct_probe: Option<crate::proto::peer::direct_probe_link::DirectProbeLink>,
     pub(crate) ratchet_manager: ProtocolRatchetManager<R>,
     pub(crate) channel_signal: Option<NodeResult<R>>,
     to_ordered_local_channel:
