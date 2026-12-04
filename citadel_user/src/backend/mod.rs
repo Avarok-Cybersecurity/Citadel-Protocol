@@ -60,6 +60,9 @@ use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user;
 use citadel_types::user::MutualPeer;
 
+/// One write of an account's file at a time
+#[cfg(any(feature = "filesystem", feature = "opfs"))]
+mod account_write_order;
 /// The browser's stores: OPFS, and IndexedDB where OPFS is not writable
 #[cfg(any(test, all(feature = "browser-storage", target_family = "wasm")))]
 pub mod browser;

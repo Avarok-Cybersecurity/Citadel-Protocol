@@ -1,0 +1,111 @@
+//! Every change to an account rewrites its whole file, from a snapshot of the account taken when
+//! the write starts. Two writes of one account that overlap must land in the order their
+//! snapshots were taken: if the older snapshot's write lands last, the newer change is gone from
+//! disk while memory still holds it, and the next process to load the account never sees it.
+//!
+//! That is how a restarted client lost the resume token it had stored: the token's write landed
+//! before a slower write of an older snapshot of the same account.
+#[path = "common/server_accounts.rs"]
+mod server_accounts;
+
+use async_trait::async_trait;
+use citadel_io::tokio;
+use citadel_user::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
+use citadel_user::backend::file_io_backend::FileIOBackend;
+use citadel_user::backend::std_file_io::StdFileIO;
+use citadel_user::backend::BackendConnection;
+use citadel_user::misc::AccountError;
+use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+type Backend = FileIOBackend<
+    citadel_crypt::ratchets::stacked::StackedRatchet,
+    citadel_crypt::ratchets::stacked::StackedRatchet,
+>;
+
+/// The disk, with the next file write held back long enough for a later one to overtake it.
+struct SlowNextWrite {
+    disk: StdFileIO,
+    hold_next: AtomicBool,
+}
+
+#[async_trait]
+impl FileIO for SlowNextWrite {
+    async fn create_dir_all(&self, path: &str) -> Result<(), AccountError> {
+        self.disk.create_dir_all(path).await
+    }
+    async fn write_file(&self, path: &str, data: &[u8]) -> Result<(), AccountError> {
+        if self.hold_next.swap(false, Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        self.disk.write_file(path, data).await
+    }
+    async fn read_file(&self, path: &str) -> Result<Vec<u8>, AccountError> {
+        self.disk.read_file(path).await
+    }
+    async fn remove_file(&self, path: &str) -> Result<(), AccountError> {
+        self.disk.remove_file(path).await
+    }
+    async fn remove_dir_all(&self, path: &str) -> Result<(), AccountError> {
+        self.disk.remove_dir_all(path).await
+    }
+    async fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>, AccountError> {
+        self.disk.read_dir(path).await
+    }
+    async fn create_streaming_writer(
+        &self,
+        path: &str,
+    ) -> Result<Box<dyn AsyncStreamWriter>, AccountError> {
+        self.disk.create_streaming_writer(path).await
+    }
+}
+
+async fn connected(home: &str, file_io: Arc<dyn FileIO>) -> Backend {
+    let mut backend = Backend::new(home.to_string(), file_io);
+    backend.connect().await.unwrap();
+    backend
+}
+
+#[tokio::test]
+async fn a_slow_write_of_an_older_snapshot_does_not_undo_a_newer_one() {
+    let dir = fresh_dir("account_writes_in_order");
+    let home = format!("{}/", dir.display());
+    let cid = {
+        let mgr = manager(file_backend(&dir), cheap_argon()).await;
+        register(&mgr, "writes_in_order", "password123").await.0
+    };
+
+    let slow = Arc::new(SlowNextWrite {
+        disk: StdFileIO,
+        hold_next: AtomicBool::new(true),
+    });
+    let backend = connected(&home, slow).await;
+    // The first write snapshots the account holding "first" and is held back; the second
+    // snapshots it holding both and is not.
+    let (first, second) = tokio::join!(
+        backend.store_byte_map_value(cid, 0, "map", "first", b"1".to_vec()),
+        async {
+            tokio::task::yield_now().await;
+            backend
+                .store_byte_map_value(cid, 0, "map", "second", b"2".to_vec())
+                .await
+        }
+    );
+    first.unwrap();
+    second.unwrap();
+
+    let reloaded = connected(&home, Arc::new(StdFileIO)).await;
+    for sub_key in ["first", "second"] {
+        assert!(
+            reloaded
+                .get_byte_map_value(cid, 0, "map", sub_key)
+                .await
+                .unwrap()
+                .is_some(),
+            "{sub_key:?} was stored, but the account file on disk no longer holds it"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
