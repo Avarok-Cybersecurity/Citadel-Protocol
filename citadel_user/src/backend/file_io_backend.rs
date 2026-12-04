@@ -98,6 +98,14 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         self.memory_backend.cid_is_registered(cid).await
     }
 
+    async fn stored_account_record(&self, cid: u64) -> Result<Option<Vec<u8>>, AccountError> {
+        self.stored_record(cid).await
+    }
+
+    async fn adopt_account_record(&self, record: Vec<u8>) -> Result<u64, AccountError> {
+        self.adopt_record(record).await
+    }
+
     async fn delete_cnac_by_cid(&self, cid: u64) -> Result<(), AccountError> {
         let (is_personal, peers) = {
             let read = self.memory_backend.clients.read();
@@ -690,6 +698,9 @@ async fn delete_paths<T: AsRef<Path>>(
     }
     Ok(())
 }
+
+#[path = "file_io_backend_records.rs"]
+mod records;
 
 #[cfg(test)]
 mod file_transfer_name_tests {

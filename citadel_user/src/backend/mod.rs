@@ -271,6 +271,10 @@ impl BackendType {
     }
 }
 
+/// Why a backend refuses to hand an account to another agent: only the file-backed ones
+/// (filesystem, OPFS, IndexedDB) and memory keep a record that can move whole.
+pub const HANDOVER_UNSUPPORTED: &str = "this account backend cannot hand accounts over";
+
 /// An interface for synchronizing information do differing target
 #[async_trait]
 pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
@@ -298,6 +302,17 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
     async fn delete_cnac_by_cid(&self, cid: u64) -> Result<(), AccountError>;
     /// Removes all CNACs
     async fn purge(&self) -> Result<usize, AccountError>;
+    /// The account's record exactly as this backend stores it, `None` when it holds no such
+    /// account: what one agent on a device hands another (citadel-internal-service
+    /// docs/AGENT-HANDOVER.md). Refused by a backend that cannot hand accounts over.
+    async fn stored_account_record(&self, _cid: u64) -> Result<Option<Vec<u8>>, AccountError> {
+        Err(AccountError::msg(HANDOVER_UNSUPPORTED))
+    }
+    /// Keeps `record`, as `stored_account_record` gave it, as this backend's account, replacing
+    /// any with its CID, and returns that CID.
+    async fn adopt_account_record(&self, _record: Vec<u8>) -> Result<u64, AccountError> {
+        Err(AccountError::msg(HANDOVER_UNSUPPORTED))
+    }
     /// Determines if a username exists
     async fn username_exists(&self, username: &str) -> Result<bool, AccountError> {
         self.cid_is_registered(user::username_to_cid(username))
