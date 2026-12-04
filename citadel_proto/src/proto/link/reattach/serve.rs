@@ -2,8 +2,7 @@
 //! client that comes back for it over a fresh path.
 
 use super::frame::{
-    encode_answer, encode_outdated_answer, read_frame, sort_first_frame, write_frame, FirstFrame,
-    MAX_FIRST_FRAME_LEN,
+    encode_answer, encode_outdated_answer, read_first_frame, write_frame, FirstFrame,
 };
 use super::{proof_opens, Reattach, ReattachAnswer, ReattachRefusal, ReattachRefused, Reattached};
 use crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor;
@@ -87,21 +86,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         // The path's first frame is bounded by the login deadline the session would have had, on
         // the same clock: a reattach is a login by other means.
         let deadline = login_deadline(&self.link_mode());
-        let read = citadel_io::tokio::select! {
-            read = read_frame(&mut stream, MAX_FIRST_FRAME_LEN) => {
-                read.map_err(|err| NetworkError::generic(err.to_string()))
-            }
+        let first = citadel_io::tokio::select! {
+            read = read_first_frame(&mut stream) => read,
             () = deadline.reached() => Err(NetworkError::msg("no first frame arrived within the login deadline")),
         };
-        let first = read.and_then(sort_first_frame);
         let frame = match first {
-            Ok(FirstFrame::Other(frame)) => {
+            Ok(FirstFrame::Other(preface)) => {
                 return Self::execute_session_with_safe_shutdown(
                     self,
                     session,
                     peer_addr,
                     stream,
-                    Some(frame),
+                    Some(preface),
                 )
                 .await
             }

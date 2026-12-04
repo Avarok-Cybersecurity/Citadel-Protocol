@@ -12,6 +12,8 @@
 //! ([`seal_proof`]); the server only opens it ([`proof_opens`]). The session's resume token is
 //! bound inside the proof, never sent in the clear.
 
+#[cfg(test)]
+mod first_frame_tests;
 pub(crate) mod frame;
 pub(crate) mod heal;
 pub(crate) mod heal_event;

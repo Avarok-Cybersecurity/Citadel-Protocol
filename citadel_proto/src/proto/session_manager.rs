@@ -965,7 +965,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         new_session: CitadelSession<R, T>,
         peer_addr: SocketAddr,
         tcp_stream: T::Stream,
-        preface: Option<BytesMut>,
+        preface: Option<crate::proto::link::reattach::frame::Preface>,
     ) -> Result<(), NetworkError> {
         log::trace!(target: "citadel", "Beginning pre-execution of session");
         let mut err = None;

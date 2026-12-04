@@ -8,6 +8,7 @@
 //! does the session end, as it always did when its stream ended.
 
 use super::journal::{LinkLedger, StreamJournal};
+use super::reattach::frame::Preface;
 use super::reattach::heal::client_heal;
 pub(crate) use super::session_link::SessionLink;
 use crate::constants::{protocol_version_at_least, LINK_JOURNAL_SINCE};
@@ -19,7 +20,6 @@ use crate::proto::packet::HeaderObfuscator;
 use crate::proto::session::{CitadelSession, SessionEnd, SessionState};
 use crate::proto::session_resume::ResumeToken;
 use crate::proto::traffic::meter::StreamMeter;
-use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::tokio::sync::broadcast;
 use citadel_io::tokio::sync::mpsc::UnboundedReceiver;
@@ -84,7 +84,7 @@ enum Ended<S> {
 pub(crate) async fn run_links<R: Ratchet, T: PlatformOps>(
     session: CitadelSession<R, T>,
     stream: T::Stream,
-    preface: Option<BytesMut>,
+    preface: Option<Preface>,
     mut outbound: OutboundPrimaryStreamReceiver,
     meter: StreamMeter,
     mut stopper: broadcast::Receiver<()>,
@@ -141,7 +141,7 @@ pub(crate) async fn run_links<R: Ratchet, T: PlatformOps>(
 async fn run_one<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
     mut stream: T::Stream,
-    preface: Option<BytesMut>,
+    preface: Option<Preface>,
     outbound: &mut OutboundPrimaryStreamReceiver,
     meter: &StreamMeter,
     stopper: &mut broadcast::Receiver<()>,
@@ -153,8 +153,16 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         *inner_mut!(session.primary_stream_quic_conn) = Some(*quic);
     }
     *inner_mut!(session.ws_pinger) = T::ws_pinger(&stream);
-    let (writer, reader) = misc::safe_split_stream(stream);
-    let reader = futures::stream::iter(preface.map(Ok)).chain(reader);
+    let (writer, mut reader) = misc::safe_split_stream(stream);
+    let first = match preface {
+        Some(Preface::Frame(frame)) => Some(frame),
+        Some(Preface::Prefix(prefix)) => {
+            reader.read_buffer_mut().extend_from_slice(&prefix);
+            None
+        }
+        None => None,
+    };
+    let reader = futures::stream::iter(first.map(Ok)).chain(reader);
     let obfuscator = HeaderObfuscator::new(session.is_server, session.header_obfuscator_settings);
     let mut journal = match StreamJournal::start(session) {
         Ok(journal) => journal,
