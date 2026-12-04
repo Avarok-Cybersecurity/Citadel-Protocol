@@ -1,6 +1,6 @@
 use super::frame::{
     decode_answer, encode_answer, encode_reattach, read_frame, sort_first_frame, write_frame,
-    FirstFrame, MAX_FIRST_FRAME_LEN,
+    FirstFrame, Preface, MAX_FIRST_FRAME_LEN,
 };
 use super::*;
 use crate::proto::link::test_policy::policy;
@@ -185,7 +185,7 @@ fn the_frames_cross_the_wire_intact_and_are_told_from_a_key_frame() {
     let key_frame = BytesMut::from(&u128::MAX.to_be_bytes()[..]);
     assert!(matches!(
         sort_first_frame(key_frame.clone()).unwrap(),
-        FirstFrame::Other(other) if other == key_frame
+        FirstFrame::Other(Preface::Frame(other)) if other == key_frame
     ));
     let mut garbled = BytesMut::from(&frame::MAGIC[..]);
     garbled.extend_from_slice(&[0xFF; 3]);
