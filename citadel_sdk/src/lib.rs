@@ -331,6 +331,8 @@ pub mod prelude {
     pub use citadel_user::auth::pq::phrase::{RecoveryPhrase, RecoverySeed};
     pub use citadel_user::auth::pq::resume::{ResumeCredential, ResumePolicy};
     pub use citadel_user::auth::pq::throttle::ThrottlePolicy;
+    /// Device certificates and revocation lists (`citadel_user::device_cert`).
+    pub use citadel_user::device_cert;
     /// Approving a new device from one in use, by QR code (`citadel_user::device_pairing`).
     pub use citadel_user::device_pairing;
 }
