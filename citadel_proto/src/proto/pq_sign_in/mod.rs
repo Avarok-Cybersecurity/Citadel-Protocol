@@ -14,6 +14,7 @@ pub(crate) mod admission;
 pub(crate) mod admit;
 mod challenge;
 pub(crate) mod connect;
+mod devices;
 pub(crate) mod manage;
 mod packets;
 pub(crate) mod presence;

@@ -3,16 +3,19 @@
 //!
 //! - Registration: [`RegStart`] → [`RegStartReply`] → [`RegFinish`].
 //! - Login: [`LoginStart`] → [`LoginChallenge`] → [`LoginProof`].
-//! - Management, in an authenticated session: [`ManagementMessage`].
+//! - Management, in an authenticated session: [`ManagementMessage`], whose device changes are
+//!   [`DeviceRequest`] → [`DeviceReply`].
 //! - Recovery, on a device with no bundle: [`RecoverStart`] → [`AuthChallenge`] →
 //!   [`RecoverProof`] → [`RecoverDone`].
 
+mod devices;
 mod login;
 mod manage;
 mod manage_op;
 mod recover;
 mod register;
 
+pub use devices::{DeviceReply, DeviceRequest};
 pub use login::{
     AuthChallenge, ChallengeBody, ChallengeCeremony, FactorChallenge, FactorChallenges, FactorTag,
     LoginChallenge, LoginFinish, LoginProof, LoginStart,

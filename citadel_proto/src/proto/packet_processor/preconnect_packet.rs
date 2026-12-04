@@ -136,6 +136,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                             nat_type,
                             new_ratchet,
                             connect_mode,
+                            device,
                         )) => {
                             if admission == CidAdmission::Refused {
                                 return send_error_and_end_session(
@@ -166,6 +167,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                             {
                                 let mut sc = inner_mut_state!(session.state_container);
                                 sc.pre_connect_state.generated_ratchet = Some(new_ratchet);
+                                sc.pre_connect_state.bundle = Some((device, static_aux_ratchet));
                                 sc.pre_connect_state.on_packet_received();
                                 sc.pre_connect_state.last_stage =
                                     packet_flags::cmd::aux::do_preconnect::SYN_ACK;

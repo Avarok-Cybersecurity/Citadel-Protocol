@@ -108,6 +108,9 @@ async fn handle<R: Ratchet, T: PlatformOps>(
             }
             _ => Err(out_of_order()),
         },
+        ManagementMessage::Devices(request) => Ok(ManagementMessage::DevicesDone(
+            super::devices::on_request(session, cid, request).await,
+        )),
         ManagementMessage::EnrolProof(proof) => match take(session) {
             Some(ServerManagement::Enrolling(enrolling, held)) => {
                 apply(session, cid, enrolling.finish(&proof)?, held).await

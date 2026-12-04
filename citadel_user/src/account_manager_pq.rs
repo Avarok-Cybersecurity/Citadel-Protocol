@@ -90,6 +90,20 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         Ok(out)
     }
 
+    /// Server side: changes the account's devices under the record lock. The account is saved
+    /// whether or not `change` succeeds, since a refused enrolment still spends its grant.
+    pub async fn update_devices<T>(
+        &self,
+        cid: u64,
+        change: impl FnOnce(&ClientNetworkAccount<R, Fcm>) -> Result<T, AccountError>,
+    ) -> Result<T, AccountError> {
+        let _guard = self.pq_record_lock.lock().await;
+        let cnac = self.load(cid).await?;
+        let out = change(&cnac);
+        self.persistence_handler.save_cnac(&cnac).await?;
+        out
+    }
+
     /// Server side: a verified login's factors get `last_used_ms`. Fails, saving nothing, if a
     /// factor was removed meanwhile.
     pub async fn record_pq_sign_in(&self, cid: u64, used: &[FactorId]) -> Result<(), AccountError> {
@@ -130,7 +144,7 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
 
     /// Server side, at the end of a verified recovery: spends what proved it (a code is consumed;
     /// a phrase only records its use), and makes `bundle` the account's device bundle, replacing
-    /// the one every other device holds. One write under the record lock. Returns the account.
+    /// the one every other device holds and every enrolled device's. One write under the record lock. Returns the account.
     pub async fn recover_pq_account(
         &self,
         cid: u64,
@@ -148,6 +162,8 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         record.record_use(used, now_ms())?;
         cnac.set_pq_record(record);
         cnac.on_session_init(bundle);
+        // The recovered bundle is the account's one bundle again: no enrolled device signs in.
+        cnac.devices_mut().clear_devices();
         self.persistence_handler.save_cnac(&cnac).await?;
         Ok(cnac)
     }

@@ -1421,6 +1421,25 @@ pub enum ErrorCode {
     #[form = "Peer {}'s key exchange carries a revocation list that does not verify: {}; nothing was built"]
     P2pKexRevocationsInvalid = 691,
 
+    // --- Per-device bundles: enrolment, device sign-in, published revocations ---
+    /// A device enrolment whose grant is unknown, used, expired, for another device or key, or
+    /// whose device-key signature does not verify. Which one is never said.
+    #[form = "The device enrolment was refused"]
+    DeviceEnrolmentRefused = 692,
+    /// The account already holds the most devices and pending enrolments it may (the limit).
+    #[form = "The account already has {} devices and pending enrolments; revoke one first"]
+    DeviceRosterFull = 693,
+    /// The account's sign-in policy needs a knowledge factor as well as possession, so a device
+    /// alone may neither be enrolled nor sign in.
+    #[form = "This account's sign-in policy needs its password and a security key; a device alone cannot sign in"]
+    DeviceSignInNeedsMoreFactors = 694,
+    /// A published revocation list was refused (why).
+    #[form = "The revocation list was refused: {}"]
+    DeviceRevocationsRefused = 695,
+    /// A device change was asked of a session that did not sign in to the whole account.
+    #[form = "Devices are managed only from a session signed in to the whole account"]
+    DeviceOpNeedsFullSession = 696,
+
     // --- citadel_sdk: whether a server allows transient accounts ---
     /// `NodeBuilder::with_transient_accounts` was called on a node that is not a server.
     #[form = "Whether transient accounts are allowed is a server setting; this node is not a server"]

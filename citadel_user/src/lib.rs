@@ -137,6 +137,7 @@ pub mod credentials;
 pub mod device_cert;
 /// Approving a new device from one already in use: the pairing offer, short code and sealed grant
 pub mod device_pairing;
+pub mod device_roster;
 #[cfg(any(feature = "filesystem", feature = "opfs"))]
 /// Environmental constants and subroutines for pre-checking the system
 pub mod directory_store;

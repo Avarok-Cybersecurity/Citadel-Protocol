@@ -205,7 +205,7 @@ fn unexpected(message: ManagementMessage) -> NetworkError {
 }
 
 /// One request and its reply, over the session's signal channel.
-async fn exchange<R: Ratchet>(
+pub(crate) async fn exchange<R: Ratchet>(
     remote: &ClientServerRemote<R>,
     cid: u64,
     message: ManagementMessage,

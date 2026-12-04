@@ -630,7 +630,7 @@ async fn admit_authenticated_login<R: Ratchet, T: PlatformOps>(
     cid: u64,
     presented: Option<ResumeToken>,
 ) -> Result<ResumeToken, NetworkError> {
-    let (force_login, generated_ratchet) = {
+    let (force_login, generated_ratchet, (device, bundle)) = {
         let state_container = inner_state!(session.state_container);
         let connect_mode = state_container
             .connect_state
@@ -641,7 +641,12 @@ async fn admit_authenticated_login<R: Ratchet, T: PlatformOps>(
             .generated_ratchet
             .clone()
             .ok_or_else(|| NetworkError::msg("Session ratchet not generated at connect STAGE0"))?;
-        (connect_mode.force_login(), generated_ratchet)
+        let bundle = state_container
+            .pre_connect_state
+            .bundle
+            .clone()
+            .ok_or_else(|| NetworkError::msg("The SYN's bundle was not kept at connect STAGE0"))?;
+        (connect_mode.force_login(), generated_ratchet, bundle)
     };
 
     session
@@ -650,10 +655,11 @@ async fn admit_authenticated_login<R: Ratchet, T: PlatformOps>(
         .await
         .map_err(NetworkError::msg)?;
 
-    cnac.on_session_init(Toolset::from((
-        cnac.get_static_auxiliary_ratchet(),
-        generated_ratchet,
-    )));
+    cnac.on_session_init(Toolset::from((bundle, generated_ratchet)));
+    if let Some(device) = device {
+        cnac.devices_mut()
+            .seen(&device, citadel_user::misc::now_ms());
+    }
     let issued = ResumeToken::generate();
     session
         .resume
