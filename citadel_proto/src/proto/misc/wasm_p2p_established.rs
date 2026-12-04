@@ -97,6 +97,7 @@ pub(super) fn on_datachannel_established<
         Some(p2p_handle),
         header_obfuscator,
         meter,
+        None,
     );
 
     let sess = session.clone();

@@ -2,11 +2,11 @@
 //!
 //! A reattach is the first frame a client sends on a fresh C2S path, before its header
 //! obfuscator's key frame; the server's answer is the first frame it sends back. Both start with
-//! [`MAGIC`], which no key frame begins with (that is a random or hashed 128-bit key), so a server
+//! [`MAGIC`] ([`MAGIC_V1`] before 0.12.10), which no key frame begins with (that is a random or hashed 128-bit key), so a server
 //! tells a reattach from an ordinary connect by its first frame alone. A frame is the primary
 //! stream's own: a big-endian `u32` length, then the body.
 
-use super::{Reattach, ReattachAnswer};
+use super::{Reattach, ReattachAnswer, ReattachRefusal, ReattachRefused};
 use crate::proto::misc::primary_frame::LEN_PREFIX_LEN;
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -14,8 +14,14 @@ use citadel_io::NetworkError;
 use citadel_user::serialization::SyncIO;
 use std::io;
 
-/// Opens every reattach frame and answer.
-pub(crate) const MAGIC: &[u8; 16] = b"citadel-reattach";
+/// Opens every reattach frame and answer since 0.12.10, whose frames carry each end's count of
+/// the session's frames (`LINK_JOURNAL_SINCE`).
+pub(crate) const MAGIC: &[u8; 16] = b"citadel-reattac2";
+
+/// Opened a 0.12.9 client's reattach, which carries no count: the server could not know what to
+/// send again. It is answered `NotHeld` under the same magic, which that client reads as a
+/// refusal and signs in afresh.
+pub(crate) const MAGIC_V1: &[u8; 16] = b"citadel-reattach";
 
 /// The largest first frame a server reads before it knows what the path is for. A key frame is
 /// under a header's length and a reattach a few hundred bytes, so this is far above either.
@@ -26,6 +32,8 @@ pub(crate) const MAX_FIRST_FRAME_LEN: usize = 4096;
 pub(crate) enum FirstFrame {
     /// A client reattaching a held session.
     Reattach(Reattach),
+    /// A 0.12.9 client's reattach (`MAGIC_V1`), refused unread.
+    Outdated,
     /// Anything else, to be read again by the session as its first frame.
     Other(BytesMut),
 }
@@ -33,11 +41,18 @@ pub(crate) enum FirstFrame {
 fn encode<T: serde::Serialize + serde::de::DeserializeOwned>(
     message: &T,
 ) -> Result<Bytes, NetworkError> {
+    encode_under(MAGIC, message)
+}
+
+fn encode_under<T: serde::Serialize + serde::de::DeserializeOwned>(
+    magic: &[u8; 16],
+    message: &T,
+) -> Result<Bytes, NetworkError> {
     let body = message
         .serialize_to_vector()
         .map_err(|err| NetworkError::msg(err.into_string()))?;
-    let mut frame = Vec::with_capacity(MAGIC.len() + body.len());
-    frame.extend_from_slice(MAGIC);
+    let mut frame = Vec::with_capacity(magic.len() + body.len());
+    frame.extend_from_slice(magic);
     frame.extend_from_slice(&body);
     Ok(Bytes::from(frame))
 }
@@ -60,9 +75,21 @@ pub(crate) fn encode_answer(answer: &ReattachAnswer) -> Result<Bytes, NetworkErr
     encode(answer)
 }
 
+/// The answer to a 0.12.9 client: `NotHeld`, encoded as that version encodes it (the refusal
+/// variants it knows keep their indices).
+pub(crate) fn encode_outdated_answer() -> Result<Bytes, NetworkError> {
+    let refused = ReattachAnswer::Refused(ReattachRefused {
+        reason: ReattachRefusal::NotHeld,
+    });
+    encode_under(MAGIC_V1, &refused)
+}
+
 /// Sorts a path's first frame. A frame that starts with [`MAGIC`] but does not decode is an error:
 /// no other frame starts with it.
 pub(crate) fn sort_first_frame(body: BytesMut) -> Result<FirstFrame, NetworkError> {
+    if body.starts_with(MAGIC_V1) {
+        return Ok(FirstFrame::Outdated);
+    }
     match decode::<Reattach>(&body) {
         Some(frame) => frame.map(FirstFrame::Reattach),
         None => Ok(FirstFrame::Other(body)),

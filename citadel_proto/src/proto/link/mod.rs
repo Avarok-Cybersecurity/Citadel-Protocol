@@ -10,12 +10,14 @@ mod abort;
 mod c2s_establisher;
 mod clock;
 mod deadline;
+pub(crate) mod journal;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod manager;
 mod mode;
 pub(crate) mod p2p;
 mod production;
 pub(crate) mod reattach;
+mod session_link;
 pub(crate) mod swap;
 #[cfg(test)]
 pub(crate) mod test_policy;

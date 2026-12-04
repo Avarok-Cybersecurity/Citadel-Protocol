@@ -108,6 +108,8 @@ where
     epochs: Arc<EpochLedger>,
     /// Woken once the rekey process has ended for good (`state` reads `Halted`).
     halted: Arc<tokio::sync::Notify>,
+    /// Rounds that failed and were reset on this end (`abandoned_rounds`).
+    abandoned_rounds: Arc<AtomicU64>,
 }
 
 /// What one trigger did: the payload it did not send, and the version a round it sent builds on.
@@ -196,6 +198,7 @@ impl<S, I, R: Ratchet, P: AttachedPayload> Clone for RatchetManager<S, I, R, P> 
             declared_version_set_at: self.declared_version_set_at.clone(),
             epochs: self.epochs.clone(),
             halted: self.halted.clone(),
+            abandoned_rounds: self.abandoned_rounds.clone(),
         }
     }
 }
@@ -358,6 +361,7 @@ where
             declared_version_set_at: Arc::new(AtomicU64::new(0)),
             epochs: Arc::new(EpochLedger::new()),
             halted: Arc::new(tokio::sync::Notify::new()),
+            abandoned_rounds: Arc::new(AtomicU64::new(0)),
         };
 
         this.clone()
@@ -374,6 +378,13 @@ where
     ) -> Self {
         let container = PeerSessionCrypto::new(toolset, local_is_initiator);
         Self::new(sender, receiver, container, psks)
+    }
+
+    /// How many rekey rounds ended in an error and were reset on this end. A round reset here
+    /// may still be finished by the other end, so a link that lost frames across such a reset
+    /// cannot be resumed with the two ends on one key version.
+    pub fn abandoned_rounds(&self) -> u64 {
+        self.abandoned_rounds.load(Ordering::SeqCst)
     }
 
     pub fn is_rekeying(&self) -> bool {
@@ -940,6 +951,11 @@ where
                     }
 
                     Err(err) => {
+                        // Any round that failed short of the manager's own end was reset here and
+                        // may still be finished by the other end.
+                        if err.code != citadel_io::ErrorCode::RekeyUnexpectedEndOfStream {
+                            let _ = self.abandoned_rounds.fetch_add(1, Ordering::SeqCst);
+                        }
                         // Drop any pending listener so waiters don't block indefinitely.
                         // The sender being dropped will cause rx.await to return Err.
                         let _ = self.local_listener.lock().take();

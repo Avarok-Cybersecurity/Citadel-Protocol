@@ -603,6 +603,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             // Clone disconnect_tracker BEFORE acquiring inner lock to avoid
             // RefCell double-borrow panic during session construction
             let disconnect_tracker = self.disconnect_tracker();
+            let journal = self
+                .link_mode()
+                .managed()
+                .map(|links| links.policy().journal);
 
             let (
                 login_deadline,
@@ -897,6 +901,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 p2p_kex_identity,
                 init_time,
                 login_deadline,
+                journal,
                 session_password,
                 server_only_session_init_settings: None,
                 disconnect_tracker,
@@ -1261,6 +1266,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             p2p_kex_identity,
             init_time,
             login_deadline: crate::proto::link::login_deadline(&this.link_mode),
+            journal: this.link_mode.managed().map(|links| links.policy().journal),
             session_password: server_only_session_init_settings
                 .declared_pre_shared_key
                 .clone()

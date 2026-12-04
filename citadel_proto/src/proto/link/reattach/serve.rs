@@ -2,14 +2,15 @@
 //! client that comes back for it over a fresh path.
 
 use super::frame::{
-    encode_answer, read_frame, sort_first_frame, write_frame, FirstFrame, MAX_FIRST_FRAME_LEN,
+    encode_answer, encode_outdated_answer, read_frame, sort_first_frame, write_frame, FirstFrame,
+    MAX_FIRST_FRAME_LEN,
 };
 use super::{proof_opens, Reattach, ReattachAnswer, ReattachRefusal, ReattachRefused, Reattached};
 use crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor;
+use crate::proto::link::journal::resume::{ends_the_session, server_resumes};
 use crate::proto::link::{login_deadline, ManagedLinks};
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
-use crate::proto::packet_processor::connect_concluded::conclude_on_reattach;
 use crate::proto::session::CitadelSession;
 use crate::proto::session_manager::CitadelSessionManager;
 use crate::proto::session_resume::ResumeToken;
@@ -64,9 +65,7 @@ pub(crate) async fn serve<R: Ratchet, T: PlatformOps>(
         (ReattachAnswer::Reattached(_), Some(session)) => {
             if !session.link.offer(stream) {
                 log::warn!(target: "citadel", "C2S session {} ended before its reattached stream reached it", frame.binding.cid);
-                return Ok(());
             }
-            conclude_on_reattach(&session).await;
         }
         (answer, _) => {
             log::info!(target: "citadel", "Reattach for {} answered {answer:?}", frame.binding.cid)
@@ -106,12 +105,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 )
                 .await
             }
-            Ok(FirstFrame::Reattach(frame)) => Ok(frame),
+            Ok(FirstFrame::Reattach(frame)) => Ok(Some(frame)),
+            Ok(FirstFrame::Outdated) => Ok(None),
             Err(err) => Err(err),
         };
         session.shutdown();
         self.clear_provisional_session(&session.provisional_key, session.init_time);
-        serve(&self, stream, frame?).await
+        match frame? {
+            Some(frame) => serve(&self, stream, frame).await,
+            None => write_frame(&mut stream, &encode_outdated_answer()?)
+                .await
+                .map_err(|err| NetworkError::generic(err.to_string())),
+        }
     }
 
     /// The answer to `frame`, and the session it reattaches when it is admitted.
@@ -151,12 +156,23 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             .as_mut()
             .map(|holds| holds.admit(frame, token, now, |_| opens))
             .unwrap_or(Err(ReattachRefusal::NotHeld));
-        match (admitted, latest_version) {
-            (Ok(()), Some(latest_version)) => (
-                ReattachAnswer::Reattached(Reattached { latest_version }),
+        let resumed = admitted.and_then(|()| {
+            server_resumes(&session, &binding).inspect_err(|reason| {
+                if ends_the_session(*reason) {
+                    log::warn!(target: "citadel", "C2S session {} cannot resume whole ({reason:?}); it ends, and its client signs in afresh", binding.cid);
+                    session.shutdown();
+                }
+            })
+        });
+        match (resumed, latest_version) {
+            (Ok(received), Some(latest_version)) => (
+                ReattachAnswer::Reattached(Reattached {
+                    latest_version,
+                    received,
+                }),
                 Some(session),
             ),
-            (Ok(()), None) => (refused(ReattachRefusal::ProofInvalid), None),
+            (Ok(_), None) => (refused(ReattachRefusal::ProofInvalid), None),
             (Err(reason), _) => (refused(reason), None),
         }
     }

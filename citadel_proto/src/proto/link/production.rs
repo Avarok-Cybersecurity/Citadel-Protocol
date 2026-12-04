@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use citadel_link::{Backoff, FlapPolicy, HealPolicy, LinkPolicy};
+use citadel_link::{Backoff, FlapPolicy, HealPolicy, JournalPolicy, LinkPolicy};
 
 use super::{LinkManagerMode, ManagedLinks, ManagedLinksError, RuntimeClock};
 
@@ -47,6 +47,14 @@ pub const PRODUCTION_LINK_POLICY: LinkPolicy = LinkPolicy {
         first_wait: secs(5),
         factor: 2,
         max_wait: secs(300),
+    },
+    // Acknowledged every 64 frames, the journal holds what is in flight: far below its bounds
+    // unless the other end stops reading. 8192 frames or 32 MiB, whichever comes first, is a few
+    // seconds of a fast transfer; past it a dropped session signs in afresh, as a legacy one does.
+    journal: JournalPolicy {
+        max_frames: 8192,
+        max_bytes: 32 * 1024 * 1024,
+        ack_every: 64,
     },
 };
 

@@ -61,7 +61,9 @@ pub const MINOR_VERSION: u8 = 12;
 // messages carry an id, a group's options carry its replay setting, and the replay requests.
 // 7 -> 8: a client answers its server's liveness probe (`SERVER_LIVENESS_PROBE_SINCE`).
 // 8 -> 9: a server answers a held session's reattach over a fresh path (`LINK_REATTACH_SINCE`).
-pub const PATCH_VERSION: u8 = 9;
+// 9 -> 10: both ends of a managed C2S link journal what they send; a reattach carries each end's
+// count and resends what the dead stream lost (`LINK_JOURNAL_SINCE`).
+pub const PATCH_VERSION: u8 = 10;
 
 /// Media endpoints send and expect a transport offer as the first message on the reliable lane.
 pub const MEDIA_TRANSPORT_OFFER_SINCE: (u8, u8, u8) = (0, 10, 1);
@@ -136,6 +138,13 @@ pub const RECOVERY_SINCE: (u8, u8, u8) = (0, 12, 4);
 /// it (`proto::link::reattach`, `ROBUST-CONNECTION-MANAGER.md` §5.2). Its frames were defined in
 /// 0.12.4, but no server answered one before 0.12.9.
 pub const LINK_REATTACH_SINCE: (u8, u8, u8) = (0, 12, 9);
+
+/// Both ends of a managed C2S link journal the frames they send and acknowledge the frames they
+/// receive, and a reattach carries each end's count (`proto::link::journal`). A session is held
+/// for a reattach only between two such ends: an older one's reattach resends nothing, so the
+/// session it would keep could have lost a frame. With an older end, a dropped session ends and
+/// its client signs in afresh, as before managed links.
+pub const LINK_JOURNAL_SINCE: (u8, u8, u8) = (0, 12, 10);
 
 /// P2P pairs exchange their link-manager modes on the coordination endpoint before any path work
 /// (`link::p2p::agree`).

@@ -1,7 +1,7 @@
 //! The explicit `LinkPolicy` the protocol's own tests run with: `LinkPolicy` has no defaults, so
 //! one fixture serves the mode, reattach and manager tests alike.
 
-use citadel_link::{Backoff, FlapPolicy, HealPolicy, LinkPolicy};
+use citadel_link::{Backoff, FlapPolicy, HealPolicy, JournalPolicy, LinkPolicy};
 use std::time::Duration;
 
 /// Every bound explicit (the type has no defaults); small values keep the clock readable.
@@ -33,6 +33,11 @@ pub(crate) fn policy() -> LinkPolicy {
             first_wait: s(5),
             factor: 2,
             max_wait: s(300),
+        },
+        journal: JournalPolicy {
+            max_frames: 64,
+            max_bytes: 1024 * 1024,
+            ack_every: 8,
         },
     }
 }

@@ -75,6 +75,13 @@ pub async fn process_keep_alive<R: Ratchet, T: PlatformOps>(
 
         if let Some((header, _payload, ratchet)) = validation::aead::validate(hr, &header, payload)
         {
+            if header.cmd_aux == crate::proto::link::journal::ack::LINK_ACK {
+                let count = crate::proto::link::journal::ack::count_of(header.context_info.get());
+                if let (Some(ledger), Some(received)) = (session.link.ledger(), count) {
+                    ledger.acked(received);
+                }
+                return Ok(PrimaryProcessorResult::Void);
+            }
             if super::server_probe_packet::is_probe(header.cmd_aux) {
                 return super::server_probe_packet::process(
                     session,

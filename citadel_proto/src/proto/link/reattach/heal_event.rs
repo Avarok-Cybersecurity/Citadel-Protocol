@@ -3,6 +3,7 @@
 //! kernel as [`NodeResult::LinkHeal`](crate::proto::node_result::NodeResult::LinkHeal).
 //! Reporting only: nothing here changes when an attempt runs or what it sends.
 
+use super::ReattachRefusal;
 use citadel_link::Millis;
 use std::time::Duration;
 
@@ -30,8 +31,11 @@ pub enum HealStep {
     },
     /// The session carries on over a new path.
     Reattached,
-    /// The server no longer holds the session: it ends, and its application signs in afresh.
-    Refused,
+    /// The session cannot be reattached: it ends, and its application signs in afresh. Refused
+    /// by the server, or by this client when its own journal no longer holds what the server
+    /// lacks ([`ReattachRefusal::JournalOverflow`]) or a rekey round was abandoned while the link
+    /// was down ([`ReattachRefusal::RekeyAbandoned`]).
+    Refused { reason: ReattachRefusal },
     /// No attempt is left: past the policy's attempt cap, or its grace.
     GaveUp,
 }
