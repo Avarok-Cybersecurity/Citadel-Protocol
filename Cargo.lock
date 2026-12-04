@@ -1008,6 +1008,7 @@ dependencies = [
  "bincode",
  "bstr",
  "bytes",
+ "chacha20poly1305",
  "chrono",
  "citadel_crypt",
  "citadel_io",

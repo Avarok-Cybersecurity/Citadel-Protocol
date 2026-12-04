@@ -4,6 +4,22 @@
 
 ### Added
 
+- **One identity across an account's devices.** The account's signing key is its identity: it
+  certifies another device's ML-DSA-65 key (`citadel_user::device_cert::DeviceCertificate`) and
+  revokes devices with a signed, epoch-numbered `RevocationList`. A certified device signs its
+  P2P key-exchange stages with its own key under `"citadel-p2p-kex-v2"`, bound to the identity
+  key and the certificate, and presents the certificate in `KexAuth::device`; peers pin the
+  identity and accept every device it certified and has not revoked. A peer keeps the
+  highest-epoch list it has verified, so a replayed older list never undoes a revocation. A
+  peer that pinned a device's own key before certificates moves its pin to the identity that
+  certified that key. `citadel_user::device_pairing` approves a new device by QR code: the code
+  commits to an offer (device key, ML-KEM-1024 key, nonce) carried by a relay, both screens show
+  a short code derived from the ML-KEM secret, and only after both confirmations is the
+  certificate sealed (ChaCha20-Poly1305) to the new device. **Breaking:** `KexAuth` gains
+  `device` and `revocations`; `KexAuth::sign_with` takes the revocation list;
+  `P2pKexIdentity::pin_first_key` is replaced by `save_pin(&PinUpdate)` and `revocations`;
+  `PeerKexIdentity::Signed` gains `device`. New error codes 690 (`P2pKexDeviceRevoked`) and 691
+  (`P2pKexRevocationsInvalid`).
 - **A managed C2S session outlives its link (protocol 0.12.9).** On a node built with
   `LinkManagerMode::Managed`, a connected session whose stream ends is held rather than ended:
   the server keeps it for `reattach_grace`, and the client dials a fresh path on the heal schedule

@@ -65,6 +65,7 @@ citadel_types = { workspace = true }
 citadel_pqcrypto = { workspace = true }
 voprf = { workspace = true }
 hkdf = { workspace = true }
+chacha20poly1305 = { workspace = true, features = ["alloc"] }
 hmac = { workspace = true }
 zeroize = { workspace = true, features = ["zeroize_derive", "alloc"] }
 

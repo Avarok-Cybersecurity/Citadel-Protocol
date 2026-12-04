@@ -57,6 +57,7 @@ mod sqlite_host;
 #[allow(dead_code)]
 mod steps;
 
+mod a_certified_device_connects_as_its_identity;
 mod a_cleanly_closed_link_frees_its_session;
 mod a_dial_back_during_the_first_exchange_connects_both_ends;
 mod a_dial_over_a_live_link_is_answered;

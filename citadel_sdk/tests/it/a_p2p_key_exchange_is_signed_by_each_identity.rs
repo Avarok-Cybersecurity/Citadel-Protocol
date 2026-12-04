@@ -146,6 +146,7 @@ mod tests {
         let signed = |key: &[u8]| {
             Some(PeerKexIdentity::Signed {
                 identity_key: key.to_vec(),
+                device: None,
             })
         };
         let b_saw = match scenario {

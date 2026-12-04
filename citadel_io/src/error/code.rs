@@ -1413,6 +1413,13 @@ pub enum ErrorCode {
     /// is reported verified (peer cid, why).
     #[form = "Peer {}'s identity key could not be pinned: {}; nothing was built"]
     P2pKexPinNotSaved = 663,
+    /// A peer's key exchange is signed by a device its identity revoked (peer cid, device id).
+    #[form = "Peer {}'s device {} was revoked by its identity key; nothing was built"]
+    P2pKexDeviceRevoked = 690,
+    /// A peer's key exchange carries a revocation list its identity key did not make (peer cid,
+    /// why).
+    #[form = "Peer {}'s key exchange carries a revocation list that does not verify: {}; nothing was built"]
+    P2pKexRevocationsInvalid = 691,
 
     // --- citadel_sdk: whether a server allows transient accounts ---
     /// `NodeBuilder::with_transient_accounts` was called on a node that is not a server.
