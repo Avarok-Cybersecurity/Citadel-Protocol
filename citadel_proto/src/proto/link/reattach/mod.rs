@@ -16,6 +16,7 @@ pub(crate) mod heal;
 pub(crate) mod heal_event;
 mod holds;
 mod proof;
+pub(crate) mod replay;
 pub(crate) mod serve;
 
 use serde::{Deserialize, Serialize};
