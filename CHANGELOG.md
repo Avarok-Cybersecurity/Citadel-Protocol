@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A device certificate vouches for the device's push wake key.** `DeviceCertificate` carries
+  `wake_key_digest` (SHA3-256 of the ML-KEM-768 wake key) in its signed body; a `PairingOffer`
+  names it and the approver certifies it. A server app checks a push registration with
+  `device_cert_wake::verify_wake_key` against the identity key and list the account published
+  (`AccountManager::published_device_identity`), and hears `NodeResult::DevicesRevoked` when a
+  published list removes devices. Breaking: `DeviceCertificate::issue`, `JoiningDevice::new`
+  and `JoiningDevice::from_parts` take the wake digest explicitly.
+
 - **One identity across an account's devices.** The account's signing key is its identity: it
   certifies another device's ML-DSA-65 key (`citadel_user::device_cert::DeviceCertificate`) and
   revokes devices with a signed, epoch-numbered `RevocationList`. A certified device signs its

@@ -7,6 +7,7 @@ use crate::account_signing_key::AccountSigningKey;
 use crate::device_cert::{DeviceCertificate, RevocationList};
 
 const NOW: u64 = 1_800_000_000;
+const WAKE: [u8; 32] = [8; 32];
 
 fn identity() -> AccountSigningKey {
     AccountSigningKey::from_seed([1; 32])
@@ -14,7 +15,7 @@ fn identity() -> AccountSigningKey {
 
 fn joining(nonce: u8) -> JoiningDevice {
     let key = AccountSigningKey::from_seed([2; 32]);
-    JoiningDevice::from_parts(key, [4; 16], &[nonce; 64], [nonce; 32], NOW).unwrap()
+    JoiningDevice::from_parts(key, [4; 16], &[nonce; 64], [nonce; 32], Some(WAKE), NOW).unwrap()
 }
 
 fn approve(
@@ -50,6 +51,7 @@ fn a_confirmed_pairing_certifies_the_new_device_under_the_identity() {
         joined.device_key.public_key()
     );
     assert_eq!(joined.account, b"account");
+    assert_eq!(joined.certificate.wake_key_digest, Some(WAKE));
 }
 
 /// Control: drop `used.claim` from `ApproverPairing::begin` → the second begin succeeds.
@@ -116,10 +118,12 @@ fn a_hello_from_someone_else_shows_a_different_code() {
     assert_ne!(heard.short_code(), real.short_code());
 }
 
-/// The forger answered the offer itself, so it holds the grant key, and seals a certificate its
-/// own identity made while the hello named the victim's identity.
-#[test]
-fn a_forged_certificate_is_refused_by_the_new_device() {
+/// Answers the offer as the approver would, then seals a certificate `issuer` made for the offered
+/// device and the wake key `wake`, and returns what the new device makes of it.
+fn open_certified_by(
+    issuer: &AccountSigningKey,
+    wake: Option<[u8; 32]>,
+) -> Result<JoinedDevice, PairingError> {
     let new = joining(3);
     let (kem_ciphertext, shared) =
         citadel_pqcrypto::kem_encapsulate(PAIRING_KEM, &new.offer().kem_key).unwrap();
@@ -129,17 +133,32 @@ fn a_forged_certificate_is_refused_by_the_new_device() {
     };
     let digest = new.offer().digest();
     let keys = derive(&shared, &digest, &hello);
-    let forger = AccountSigningKey::from_seed([9; 32]);
     let offer = new.offer().clone();
     let certificate =
-        DeviceCertificate::issue(&forger, offer.device_id, offer.device_key, NOW, 0).unwrap();
+        DeviceCertificate::issue(issuer, offer.device_id, offer.device_key, NOW, 0, wake).unwrap();
     let contents = GrantContents {
         certificate,
         revocations: None,
         account: vec![],
     };
     let grant = seal_contents(&keys, &digest, &contents).unwrap();
-    let opened = new.receive_hello(&hello).unwrap().confirm().open(&grant);
+    new.receive_hello(&hello).unwrap().confirm().open(&grant)
+}
+
+/// The forger answered the offer itself, so it holds the grant key, and seals a certificate its
+/// own identity made while the hello named the victim's identity.
+#[test]
+fn a_forged_certificate_is_refused_by_the_new_device() {
+    let forger = AccountSigningKey::from_seed([9; 32]);
+    let opened = open_certified_by(&forger, Some(WAKE));
+    assert!(matches!(opened, Err(PairingError::GrantInvalid(_))));
+}
+
+/// Control: drop the wake digest comparison from `ConfirmedJoin::open` → this grant opens.
+#[test]
+fn a_grant_vouching_for_another_wake_key_is_refused() {
+    assert!(open_certified_by(&identity(), Some(WAKE)).is_ok());
+    let opened = open_certified_by(&identity(), Some([1; 32]));
     assert!(matches!(opened, Err(PairingError::GrantInvalid(_))));
 }
 
@@ -188,4 +207,23 @@ fn only_the_identity_the_hello_named_may_seal() {
 #[test]
 fn the_qr_payload_is_small() {
     assert_eq!(joining(3).code().to_bytes().len(), 33);
+}
+
+/// The QR code commits to the wake key too, so a relay that swaps the offer's wake digest is
+/// refused as an offer mismatch. Control: drop the wake digest from `PairingOffer::digest` → the
+/// swapped offer is accepted.
+#[test]
+fn an_offer_whose_wake_key_was_swapped_is_refused() {
+    let new = joining(3);
+    let code = PairingCode::from_bytes(&new.code().to_bytes()).unwrap();
+    let mut swapped = new.offer().clone();
+    swapped.wake_key_digest = Some([1; 32]);
+    let begun = ApproverPairing::begin(
+        &code,
+        swapped,
+        identity().public_key(),
+        &mut UsedOffers::none(),
+        NOW + 5,
+    );
+    assert!(matches!(begun, Err(PairingError::OfferMismatch)));
 }

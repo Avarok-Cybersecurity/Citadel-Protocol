@@ -18,6 +18,7 @@ fn cert() -> DeviceCertificate {
         device().public_key(),
         1_700_000_000,
         3,
+        Some([5; 32]),
     )
     .expect("a well-formed device key")
 }
@@ -37,8 +38,10 @@ fn a_certificate_verifies_under_its_identity_only() {
 #[test]
 fn a_forged_certificate_field_does_not_verify() {
     let identity_key = identity().public_key();
-    let forgeries: [fn(&mut DeviceCertificate); 5] = [
+    let forgeries: [fn(&mut DeviceCertificate); 7] = [
         |c| c.device_id[0] ^= 1,
+        |c| c.wake_key_digest = Some([6; 32]),
+        |c| c.wake_key_digest = None,
         |c| c.device_key = AccountSigningKey::from_seed([3; 32]).public_key(),
         |c| c.issued_at_s += 1,
         |c| c.epoch += 1,
@@ -59,7 +62,7 @@ fn a_forged_certificate_field_does_not_verify() {
 fn a_certificate_from_another_identity_names_that_identity() {
     let stranger = AccountSigningKey::from_seed([9; 32]);
     let by_stranger =
-        DeviceCertificate::issue(&stranger, [7; 16], device().public_key(), 1, 0).unwrap();
+        DeviceCertificate::issue(&stranger, [7; 16], device().public_key(), 1, 0, None).unwrap();
     assert!(by_stranger.verify(&identity().public_key()).is_err());
     assert!(by_stranger.verify(&stranger.public_key()).is_ok());
 }
@@ -67,7 +70,7 @@ fn a_certificate_from_another_identity_names_that_identity() {
 #[test]
 fn a_malformed_device_key_is_neither_issued_nor_accepted() {
     assert_eq!(
-        DeviceCertificate::issue(&identity(), [7; 16], vec![0; 10], 1, 0),
+        DeviceCertificate::issue(&identity(), [7; 16], vec![0; 10], 1, 0, None),
         Err(DeviceCertError::MalformedDeviceKey)
     );
     let mut cert = cert();

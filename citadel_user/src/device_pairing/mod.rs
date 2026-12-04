@@ -81,6 +81,8 @@ pub struct PairingOffer {
     /// Makes every offer distinct; the approver refuses one it has seen.
     pub nonce: [u8; 32],
     pub created_at_s: u64,
+    /// SHA3-256 of the new device's push wake key, for the certificate to vouch for, if it has one.
+    pub wake_key_digest: Option<[u8; 32]>,
 }
 
 impl PairingOffer {
@@ -96,6 +98,13 @@ impl PairingOffer {
         hasher.update(&self.kem_key);
         hasher.update(self.nonce);
         hasher.update(self.created_at_s.to_be_bytes());
+        match &self.wake_key_digest {
+            None => hasher.update([0u8]),
+            Some(digest) => {
+                hasher.update([1u8]);
+                hasher.update(digest);
+            }
+        }
         hasher.finalize().into()
     }
 }

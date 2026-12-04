@@ -4,6 +4,7 @@
 
 use crate::error::NetworkError;
 use crate::proto::misc::platform_ops::PlatformOps;
+use crate::proto::node_result::{DevicesRevoked, NodeResult};
 use crate::proto::session::CitadelSession;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
@@ -62,6 +63,15 @@ async fn handle<R: Ratchet, T: PlatformOps>(
                 .update_devices(cid, |cnac| cnac.devices_mut().publish(identity_key, list))
                 .await?;
             log::info!(target: "citadel", "Account {cid} published revocation list {epoch}; {} device(s) removed", removed.len());
+            if !removed.is_empty() {
+                let event = NodeResult::DevicesRevoked(DevicesRevoked {
+                    cid,
+                    devices: removed.clone(),
+                });
+                if session.kernel_tx.unbounded_send(event).is_err() {
+                    log::warn!(target: "citadel", "Server app gone before account {cid}'s revoked devices could be reported");
+                }
+            }
             Ok(DeviceReply::RevocationsPublished { removed })
         }
     }

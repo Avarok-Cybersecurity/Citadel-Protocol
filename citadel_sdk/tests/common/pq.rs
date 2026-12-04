@@ -47,12 +47,32 @@ pub fn server(
     argon: Option<ArgonDefaultServerSettings>,
     backend: Option<BackendType>,
 ) -> (impl std::future::Future<Output = ()>, SocketAddr, Slot) {
+    let (node, addr, slot, _) = server_watched(misc, argon, backend);
+    (node, addr, slot)
+}
+
+/// What the server app itself was told (`NodeResult`s the server's kernel received).
+pub type EventSlot = Arc<Mutex<Option<Events>>>;
+
+/// [`server`], also keeping what the server's kernel receives.
+pub fn server_watched(
+    misc: ServerMiscSettings,
+    argon: Option<ArgonDefaultServerSettings>,
+    backend: Option<BackendType>,
+) -> (
+    impl std::future::Future<Output = ()>,
+    SocketAddr,
+    Slot,
+    EventSlot,
+) {
     let slot: Slot = Arc::new(Mutex::new(None));
+    let events: EventSlot = Arc::new(Mutex::new(None));
     let kernel = {
-        let slot = slot.clone();
+        let (slot, events) = (slot.clone(), events.clone());
         GroupTestKernel::new(
-            move |remote: NodeRemote<StackedRatchet>, _: Events| async move {
+            move |remote: NodeRemote<StackedRatchet>, received: Events| async move {
                 *slot.lock().await = Some(remote);
+                *events.lock().await = Some(received);
                 Ok(())
             },
         )
@@ -66,7 +86,12 @@ pub fn server(
             let _ = builder.with_backend(backend);
         }
     });
-    (async move { node.await.map(|_| ()).unwrap() }, addr, slot)
+    (
+        async move { node.await.map(|_| ()).unwrap() },
+        addr,
+        slot,
+        events,
+    )
 }
 
 pub fn username(tag: &str) -> String {

@@ -15,8 +15,8 @@ pub(crate) async fn published<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
     cid: u64,
 ) -> Option<PublishedRevocations> {
-    match session.account_manager.get_client_by_cid(cid).await {
-        Ok(cnac) => cnac?.devices().revocations().cloned(),
+    match session.account_manager.published_device_identity(cid).await {
+        Ok(published) => published,
         Err(err) => {
             log::warn!(target: "citadel", "Relaying {cid}'s key exchange without its published revocations: {err}");
             None

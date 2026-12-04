@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! cert_body = "citadel-device-cert-v1" ‖ 0x00 ‖ identity_key ‖ device_id ‖ device_key
-//!           ‖ u64be(issued_at_s) ‖ u64be(epoch)
+//!           ‖ u64be(issued_at_s) ‖ u64be(epoch) ‖ (0x00 | 0x01 ‖ wake_key_digest)
 //! list_body = "citadel-device-revocations-v1" ‖ 0x00 ‖ identity_key ‖ u64be(epoch)
 //!           ‖ u32be(n) ‖ device_id × n
 //! ```
@@ -19,7 +19,8 @@
 //! bytes, so neither can be presented under another identity. A revocation list is the whole set
 //! of revoked devices at its epoch; a peer keeps the one with the highest epoch it has verified,
 //! so a list with a lower epoch (one a relay replays) never undoes a revocation. A certificate's
-//! epoch is the account's list epoch when the certificate was issued.
+//! epoch is the account's list epoch when the certificate was issued. A certificate may also vouch
+//! for the device's push wake key, by its SHA3-256 digest (`device_cert_wake`).
 
 use crate::account_signing_key::AccountSigningKey;
 use citadel_types::crypto::SigAlgorithm;
@@ -68,6 +69,8 @@ pub struct DeviceCertificate {
     pub issued_at_s: u64,
     /// The account's revocation-list epoch when this was issued.
     pub epoch: u64,
+    /// SHA3-256 of the device's ML-KEM-768 push wake key, when the identity vouches for one.
+    pub wake_key_digest: Option<[u8; 32]>,
     /// The identity key's signature over the certificate body (module docs).
     pub signature: Vec<u8>,
 }
@@ -115,34 +118,52 @@ impl DeviceCertificate {
         device_key: &[u8],
         issued_at_s: u64,
         epoch: u64,
+        wake_key_digest: Option<&[u8; 32]>,
     ) -> Vec<u8> {
         let mut body = domained(DEVICE_CERT_DOMAIN, identity_key);
         body.extend_from_slice(device_id);
         body.extend_from_slice(device_key);
         body.extend_from_slice(&issued_at_s.to_be_bytes());
         body.extend_from_slice(&epoch.to_be_bytes());
+        match wake_key_digest {
+            None => body.push(0),
+            Some(digest) => {
+                body.push(1);
+                body.extend_from_slice(digest);
+            }
+        }
         body
     }
 
-    /// `identity`'s certificate for `device_key`.
+    /// `identity`'s certificate for `device_key`, vouching for the wake key `wake_key_digest`
+    /// names when there is one.
     pub fn issue(
         identity: &AccountSigningKey,
         device_id: DeviceId,
         device_key: Vec<u8>,
         issued_at_s: u64,
         epoch: u64,
+        wake_key_digest: Option<[u8; 32]>,
     ) -> Result<Self, DeviceCertError> {
         if device_key.len() != DEVICE_KEY_LEN {
             return Err(DeviceCertError::MalformedDeviceKey);
         }
         let identity_key = identity.public_key();
-        let body = Self::body(&identity_key, &device_id, &device_key, issued_at_s, epoch);
+        let body = Self::body(
+            &identity_key,
+            &device_id,
+            &device_key,
+            issued_at_s,
+            epoch,
+            wake_key_digest.as_ref(),
+        );
         Ok(Self {
             signature: identity.sign(&body),
             device_id,
             device_key,
             issued_at_s,
             epoch,
+            wake_key_digest,
         })
     }
 
@@ -157,6 +178,7 @@ impl DeviceCertificate {
             &self.device_key,
             self.issued_at_s,
             self.epoch,
+            self.wake_key_digest.as_ref(),
         );
         verify_under(identity_key, body, &self.signature)
     }

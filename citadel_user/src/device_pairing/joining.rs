@@ -41,15 +41,27 @@ pub struct JoinedDevice {
 
 impl JoiningDevice {
     /// An offer for `device_key`, which is this device's existing account key when it has one (so
-    /// peers that pinned it accept the certified identity), or a new key.
-    pub fn new(device_key: AccountSigningKey, now_s: u64) -> Result<Self, PairingError> {
+    /// peers that pinned it accept the certified identity), or a new key; and for the push wake
+    /// key `wake_key_digest` names, when the device has one.
+    pub fn new(
+        device_key: AccountSigningKey,
+        wake_key_digest: Option<[u8; 32]>,
+        now_s: u64,
+    ) -> Result<Self, PairingError> {
         let mut rng = citadel_io::thread_rng();
         let (mut device_id, mut nonce) = (DeviceId::default(), [0u8; 32]);
         let mut kem_seed = Zeroizing::new([0u8; 64]);
         rng.fill_bytes(&mut device_id);
         rng.fill_bytes(&mut nonce);
         rng.fill_bytes(kem_seed.as_mut());
-        Self::from_parts(device_key, device_id, &kem_seed, nonce, now_s)
+        Self::from_parts(
+            device_key,
+            device_id,
+            &kem_seed,
+            nonce,
+            wake_key_digest,
+            now_s,
+        )
     }
 
     /// An offer from given parts; [`Self::new`] draws them.
@@ -58,6 +70,7 @@ impl JoiningDevice {
         device_id: DeviceId,
         kem_seed: &[u8; 64],
         nonce: [u8; 32],
+        wake_key_digest: Option<[u8; 32]>,
         now_s: u64,
     ) -> Result<Self, PairingError> {
         let (kem_key, kem_secret) = citadel_pqcrypto::kem_keypair_from_seed(PAIRING_KEM, kem_seed)
@@ -68,6 +81,7 @@ impl JoiningDevice {
             kem_key,
             nonce,
             created_at_s: now_s,
+            wake_key_digest,
         };
         Ok(Self {
             device_key,
@@ -139,6 +153,7 @@ impl ConfirmedJoin {
         }
         if contents.certificate.device_key != offer.device_key
             || contents.certificate.device_id != offer.device_id
+            || contents.certificate.wake_key_digest != offer.wake_key_digest
         {
             return invalid("the certificate is for another device".into());
         }

@@ -71,6 +71,14 @@ pub struct EnrolOkay {
     pub device: citadel_user::device_roster::DeviceSignIn,
 }
 
+/// Server side: account `cid` published a revocation list that removed `devices`. Whatever the
+/// server app keeps per device (a push target, say) for these devices should go with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicesRevoked {
+    pub cid: u64,
+    pub devices: Vec<citadel_user::device_cert::DeviceId>,
+}
+
 #[derive(Debug)]
 pub struct RegisterFailure {
     pub ticket: Ticket,
@@ -300,6 +308,9 @@ pub enum NodeResult<R: Ratchet> {
     /// One step of a client healing its C2S link: each failed attempt, then how the heal ended.
     /// Unsolicited; a kernel that does not show it can ignore it.
     LinkHeal(crate::proto::link::reattach::heal_event::LinkHealEvent),
+    /// Server side, unsolicited: a published revocation list removed some of an account's
+    /// devices.
+    DevicesRevoked(DevicesRevoked),
     /// For shutdowns
     Shutdown,
 }
@@ -458,7 +469,10 @@ impl<R: Ratchet> NodeResult<R> {
                 session_cid,
                 ..
             }) => Some(CallbackKey::new(*ticket, *session_cid)),
-            NodeResult::Shutdown | NodeResult::PeerPathOutcome(_) | NodeResult::LinkHeal(_) => None,
+            NodeResult::Shutdown
+            | NodeResult::PeerPathOutcome(_)
+            | NodeResult::LinkHeal(_)
+            | NodeResult::DevicesRevoked(_) => None,
             NodeResult::ReKeyResult(ReKeyResult {
                 ticket,
                 session_cid,

@@ -8,6 +8,7 @@ use crate::auth::pq::server::PqAuthServerSettings;
 use crate::auth::proposed_credentials::ProposedCredentials;
 use crate::auth::{DeclaredAuthenticationMode, PqAuthSide};
 use crate::client_account::ClientNetworkAccount;
+use crate::device_roster::PublishedRevocations;
 use crate::misc::{now_ms, AccountError};
 use crate::prelude::ConnectionInfo;
 use citadel_crypt::endpoint_crypto_container::PeerSessionCrypto;
@@ -103,6 +104,17 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         let out = change(&cnac);
         self.persistence_handler.save_cnac(&cnac).await?;
         out
+    }
+
+    /// Server side: the identity key account `cid` pinned with its first published revocation
+    /// list, and the newest list kept since. `None` when the account never published one, or
+    /// this node holds no such account.
+    pub async fn published_device_identity(
+        &self,
+        cid: u64,
+    ) -> Result<Option<PublishedRevocations>, AccountError> {
+        let cnac = self.persistence_handler.get_cnac_by_cid(cid).await?;
+        Ok(cnac.and_then(|cnac| cnac.devices().revocations().cloned()))
     }
 
     /// Server side: a verified login's factors get `last_used_ms`. Fails, saving nothing, if a

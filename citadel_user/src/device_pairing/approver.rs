@@ -130,6 +130,7 @@ impl ConfirmedApproval {
             pairing.offer.device_key.clone(),
             now_s,
             epoch,
+            pairing.offer.wake_key_digest,
         )
         .map_err(|err| PairingError::GrantInvalid(err.to_string()))?;
         let contents = GrantContents {

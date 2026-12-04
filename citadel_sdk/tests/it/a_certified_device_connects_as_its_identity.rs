@@ -125,7 +125,8 @@ mod tests {
         let (identity, phone) = (Key::new(1), Key::new(3));
         let (identity_key, phone_key) = (identity.public(), phone.public());
         let certificate =
-            DeviceCertificate::issue(identity.signing(), PHONE, phone_key.clone(), 1, 0).unwrap();
+            DeviceCertificate::issue(identity.signing(), PHONE, phone_key.clone(), 1, 0, None)
+                .unwrap();
         let revoking = RevocationList::issue(identity.signing(), 1, vec![PHONE]).unwrap();
         let alice = Arc::new(match scenario {
             Scenario::Uncertified => Store::new(phone),

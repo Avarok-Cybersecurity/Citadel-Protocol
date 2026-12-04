@@ -19,7 +19,15 @@ fn phone_key() -> AccountSigningKey {
 }
 
 fn cert_by(issuer: &AccountSigningKey, epoch: u64) -> DeviceCertificate {
-    DeviceCertificate::issue(issuer, PHONE, phone_key().public_key(), 1, epoch).unwrap()
+    DeviceCertificate::issue(
+        issuer,
+        PHONE,
+        phone_key().public_key(),
+        1,
+        epoch,
+        Some([5; 32]),
+    )
+    .unwrap()
 }
 
 pub(super) fn list(epoch: u64, revoked: Vec<[u8; 16]>) -> RevocationList {
