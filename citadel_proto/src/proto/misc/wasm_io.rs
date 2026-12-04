@@ -165,6 +165,27 @@ pub struct WasmP2PConfig {
 
 // ── ProtocolIO impl ─────────────────────────────────────────────────
 
+/// Opens the WebSocket to `url`, unless a stream was handed in; a connection that requires a
+/// verified certificate refuses a `ws://` URL, which has none.
+async fn dial(
+    pre_built: Option<WasmStream>,
+    url: String,
+    verification: citadel_io::CertVerification,
+) -> io::Result<WasmStream> {
+    if let Some(stream) = pre_built {
+        return Ok(stream);
+    }
+    if verification.is_required() && !url.starts_with("wss://") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            citadel_io::error!(citadel_io::ErrorCode::PlaintextOfferRefused).into_string(),
+        ));
+    }
+    WasmWebSocketStream::connect(&url)
+        .await
+        .map(WasmStream::WebSocket)
+}
+
 impl ProtocolIO for WasmIO {
     type Addr = SocketAddr;
     type Stream = WasmStream;
@@ -209,20 +230,17 @@ impl ProtocolIO for WasmIO {
             let scheme = if config.use_tls { "wss" } else { "ws" };
             format!("{scheme}://{addr}")
         });
-        SendFuture(async move {
-            if let Some(stream) = pre_built {
-                return Ok(stream);
-            }
-            if verification.is_required() && !url.starts_with("wss://") {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    citadel_io::error!(citadel_io::ErrorCode::PlaintextOfferRefused).into_string(),
-                ));
-            }
-            WasmWebSocketStream::connect(&url)
-                .await
-                .map(WasmStream::WebSocket)
-        })
+        SendFuture(dial(pre_built, url, verification))
+    }
+
+    /// An account's stored URL (`server_endpoint_store`), dialled as given.
+    fn connect_endpoint(
+        _config: &Self::ClientConfig,
+        _addr: SocketAddr,
+        endpoint: citadel_io::WebSocketEndpoint,
+        verification: citadel_io::CertVerification,
+    ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+        SendFuture(dial(None, endpoint.to_string(), verification))
     }
 
     async fn bind_unreliable(_addr: SocketAddr) -> io::Result<Self::UnreliableSocket> {

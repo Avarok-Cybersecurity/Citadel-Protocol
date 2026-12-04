@@ -1398,6 +1398,10 @@ pub enum ErrorCode {
     /// timeout ms).
     #[form = "A keep-alive interval of {} ms needs a longer timeout than {} ms, and must not be zero"]
     KeepAlivePolicyInvalid = 553,
+    /// An account a browser signs in names its server by an address the browser cannot dial
+    /// (cid, address): it was made over TCP, and its server has not told it a WebSocket URL.
+    #[form = "Account {} reaches its server at {} over TCP, which a browser cannot dial, and the server has told it no WebSocket URL; sign in once with the installed agent to a server that advertises one, or register in the browser"]
+    NoWebEndpoint = 554,
 
     // --- P2P key exchanges signed by each account's identity key ---
     /// A peer's key-exchange stage carries a signature that does not verify (peer cid, why).

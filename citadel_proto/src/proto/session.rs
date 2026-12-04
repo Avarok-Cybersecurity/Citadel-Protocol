@@ -302,6 +302,8 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     /// Server side: this server's path policy (see `proto::path_policy`). `None` on a client,
     /// and on a server built without one.
     pub(super) path_policy: Option<citadel_types::proto::PathPolicy>,
+    /// Server side: the WebSocket URL browsers reach this server at, told at connect.
+    pub(super) web_endpoint: Option<citadel_io::WebSocketEndpoint>,
     pub(super) init_time: Instant,
     /// When this login must have connected by: counted from when it began (the client's request,
     /// the server's accept), so the client's passes first.
@@ -440,6 +442,9 @@ pub struct ServerOnlySessionInitSettings {
     /// How the server learns that a client has gone. `None` only on a node built without it,
     /// such as the server role of a serverless pair, which keeps the protocol's own window.
     pub keep_alive: Option<crate::proto::keep_alive_policy::KeepAlivePolicy>,
+    /// The WebSocket URL browsers reach this server at, told to each client at connect so an
+    /// account made over TCP can be continued from a browser. `None`: no browser endpoint.
+    pub web_endpoint: Option<citadel_io::WebSocketEndpoint>,
 }
 
 /// TURN server configuration for NAT traversal relay.
@@ -567,6 +572,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .server_only_session_init_settings
             .as_ref()
             .and_then(|settings| settings.path_policy.clone());
+        let web_endpoint = session_init_params
+            .server_only_session_init_settings
+            .as_ref()
+            .and_then(|settings| settings.web_endpoint.clone());
         let keep_alive_policy = session_init_params
             .server_only_session_init_settings
             .as_ref()
@@ -629,6 +638,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             turn_servers,
             max_security_level,
             path_policy,
+            web_endpoint,
             init_time,
             login_deadline,
             file_transfer_compatible: DualLateInit::default(),

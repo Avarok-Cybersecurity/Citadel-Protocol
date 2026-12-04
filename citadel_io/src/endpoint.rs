@@ -82,6 +82,31 @@ impl WebSocketEndpoint {
 
     /// Resolves the host to one socket address, for the protocol's per-connection bookkeeping.
     /// The dial itself resolves the hostname again, so a DNS change is honoured on reconnect.
+    /// The address an IP-literal host names; `None` for a hostname, which only DNS resolves.
+    pub fn literal_addr(&self) -> Option<std::net::SocketAddr> {
+        let ip = match self.url.host()? {
+            Host::Ipv4(ip) => std::net::IpAddr::V4(ip),
+            Host::Ipv6(ip) => std::net::IpAddr::V6(ip),
+            Host::Domain(_) => return None,
+        };
+        Some(std::net::SocketAddr::new(ip, self.port()))
+    }
+
+    /// In the browser, which resolves a hostname only inside its own WebSocket dial, an endpoint
+    /// names its server by IP literal.
+    #[cfg(target_family = "wasm")]
+    pub async fn resolve(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.literal_addr().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!(
+                    "{} names its host by name; in the browser an endpoint needs an IP literal",
+                    self.url
+                ),
+            )
+        })
+    }
+
     #[cfg(all(not(target_family = "wasm"), feature = "net"))]
     pub async fn resolve(&self) -> std::io::Result<std::net::SocketAddr> {
         let host = self.host();
@@ -139,6 +164,16 @@ mod tests {
         let ep = WebSocketEndpoint::parse("ws://[::1]:9000/x").unwrap();
         assert_eq!(ep.host(), "::1");
         assert_eq!(ep.port(), 9000);
+    }
+
+    #[test]
+    fn an_ip_literal_host_is_its_address_and_a_hostname_has_none() {
+        let v4 = WebSocketEndpoint::parse("ws://127.0.0.1:25662/").unwrap();
+        assert_eq!(v4.literal_addr(), Some("127.0.0.1:25662".parse().unwrap()));
+        let v6 = WebSocketEndpoint::parse("wss://[::1]/").unwrap();
+        assert_eq!(v6.literal_addr(), Some("[::1]:443".parse().unwrap()));
+        let named = WebSocketEndpoint::parse("wss://acme.work.avarok.net/").unwrap();
+        assert_eq!(named.literal_addr(), None);
     }
 
     #[test]

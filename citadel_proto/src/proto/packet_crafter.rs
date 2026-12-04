@@ -547,6 +547,11 @@ pub(crate) mod do_connect {
         #[serde(deserialize_with = "ok_or_default")]
         #[serde(default)]
         pub code: Option<u16>,
+        /// A SUCCESS's word on where browsers reach the server (a `ws://`/`wss://` URL), so an
+        /// account made over TCP can be continued in a browser. Unreadable reads as `None`.
+        #[serde(deserialize_with = "ok_or_default")]
+        #[serde(default)]
+        pub web_endpoint: Option<String>,
     }
 
     /// What a final status says beyond its message: a SUCCESS's grant, a FAILURE's code.
@@ -554,6 +559,7 @@ pub(crate) mod do_connect {
     pub(crate) struct FinalStatusDetail {
         pub resume_grant: Option<citadel_user::auth::pq::resume::ResumeGrant>,
         pub code: Option<u16>,
+        pub web_endpoint: Option<citadel_io::WebSocketEndpoint>,
     }
 
     pub(crate) use citadel_user::wire_compat::ok_or_default;
@@ -585,6 +591,7 @@ pub(crate) mod do_connect {
             path_policy,
             resume_grant: detail.resume_grant,
             code: detail.code,
+            web_endpoint: detail.web_endpoint.map(|endpoint| endpoint.to_string()),
         };
 
         let cmd_aux = if success {

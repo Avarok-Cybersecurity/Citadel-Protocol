@@ -688,6 +688,8 @@ mod level_cap;
 mod revfs;
 #[path = "node_builder_transient.rs"]
 mod transient;
+#[path = "node_builder_web_endpoint.rs"]
+mod web_endpoint;
 use level_cap::required_max_security_level;
 use transient::{check_transient_accounts, with_transient_accounts};
 #[path = "node_builder_link_mode.rs"]

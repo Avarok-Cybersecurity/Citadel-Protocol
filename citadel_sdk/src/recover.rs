@@ -72,7 +72,6 @@ pub trait AccountRecoveryExt<R: Ratchet>: Remote<R> {
 
     /// As [`recover`](Self::recover), at a server reached by a WebSocket URL; the recovered
     /// account remembers the URL, as a registration's does.
-    #[cfg(not(target_family = "wasm"))]
     async fn recover_at_endpoint(
         &self,
         endpoint: citadel_io::WebSocketEndpoint,

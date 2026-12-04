@@ -704,11 +704,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                         .ok_or(error!(ErrorCode::SessionClientNotLoaded))?;
                                     let conn_info = cnac.get_connect_info();
                                     let peer_addr = conn_info.addr;
-                                    let endpoint = crate::proto::misc::server_endpoint_store::load(
-                                        &acc_mgr,
-                                        cnac.get_cid(),
-                                    )
-                                    .await?;
+                                    let endpoint =
+                                        crate::proto::misc::server_endpoint_store::for_dial(
+                                            &acc_mgr,
+                                            cnac.get_cid(),
+                                            peer_addr,
+                                        )
+                                        .await?;
 
                                     // Without a password (a key-only or recovery sign-in) there is
                                     // nothing to hash: the factors are proven before STAGE0.
