@@ -54,7 +54,7 @@ async fn handle<R: Ratchet, T: PlatformOps>(
                 })
                 .await?;
             log::info!(target: "citadel", "Account {cid} issued a device enrolment grant");
-            Ok(DeviceReply::Enrolment(grant))
+            Ok(DeviceReply::Enrolment(Box::new(grant)))
         }
         DeviceRequest::PublishRevocations { identity_key, list } => {
             let epoch = list.epoch;

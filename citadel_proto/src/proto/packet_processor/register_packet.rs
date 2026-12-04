@@ -273,8 +273,8 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                         "Unable to load proposed credentials"
                     );
 
-                    // A recovery goes on in its own lane instead of STAGE2.
-                    match pq_sign_in::recover::client::begin(
+                    // A recovery or an enrolment goes on in its own lane instead of STAGE2.
+                    match super::recover_packet::begin_new_device(
                         &session,
                         &new_ratchet,
                         &stage1_payload,
@@ -283,13 +283,12 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                         security_level,
                         ticket,
                     ) {
-                        Ok(Some(recover_start)) => {
+                        Ok(Some((start, stage))) => {
                             let mut state_container = inner_mut_state!(session.state_container);
                             state_container.register_state.created_ratchet = Some(new_ratchet);
-                            state_container.register_state.last_stage =
-                                packet_flags::cmd::aux::do_register::RECOVER_START;
+                            state_container.register_state.last_stage = stage;
                             state_container.register_state.on_register_packet_received();
-                            return Ok(PrimaryProcessorResult::ReplyToSender(recover_start));
+                            return Ok(PrimaryProcessorResult::ReplyToSender(start));
                         }
                         Ok(None) => {}
                         Err(err) => return super::recover_packet::fail_client(&session, err),
@@ -432,6 +431,7 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                     if state_container.register_state.last_stage
                         == packet_flags::cmd::aux::do_register::STAGE1
                         && !state_container.register_state.pq.recover.in_progress()
+                        && !state_container.register_state.pq.enrol.in_progress()
                     {
                         let algorithm = header.algorithm;
                         let ratchet = return_if_none!(
@@ -579,6 +579,7 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                     if state_container.register_state.last_stage
                         == packet_flags::cmd::aux::do_register::STAGE2
                         && !state_container.register_state.pq.recover.in_progress()
+                        && !state_container.register_state.pq.enrol.in_progress()
                     {
                         let ratchet = return_if_none!(
                             state_container.register_state.created_ratchet.clone(),

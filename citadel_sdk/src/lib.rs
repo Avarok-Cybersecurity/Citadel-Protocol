@@ -300,6 +300,7 @@ pub mod prelude {
     pub use crate::backend_kv_store::BackendHandler;
     pub use crate::builder::node_builder::*;
     pub use crate::devices::DeviceManagementExt;
+    pub use crate::enrol::{DeviceEnrolmentExt, EnrolSuccess};
     pub use crate::prefabs::client::peer_connection::PeerConnectionSetupAggregator;
     pub use crate::prefabs::client::PrefabFunctions;
     pub use crate::prefabs::client::{
@@ -336,6 +337,7 @@ pub mod prelude {
     pub use citadel_user::device_cert;
     /// Approving a new device from one in use, by QR code (`citadel_user::device_pairing`).
     pub use citadel_user::device_pairing;
+    pub use citadel_user::device_roster::DeviceSignIn;
 }
 
 /// Store data to the backend using this library
@@ -356,6 +358,7 @@ pub mod remote_ext;
 pub mod responses;
 
 pub mod devices;
+pub mod enrol;
 /// Managing a post-quantum account's sign-in factors
 pub mod recover;
 mod resume;

@@ -62,6 +62,15 @@ pub struct RecoverOkay {
     pub cid: u64,
 }
 
+/// An enrolment succeeded: this device holds its own bundle for the account, beside every other
+/// device's, and signs in with `device` (`SignInFactors::device`). Keep `device` secret.
+#[derive(Debug)]
+pub struct EnrolOkay {
+    pub ticket: Ticket,
+    pub cid: u64,
+    pub device: citadel_user::device_roster::DeviceSignIn,
+}
+
 #[derive(Debug)]
 pub struct RegisterFailure {
     pub ticket: Ticket,
@@ -253,6 +262,8 @@ pub enum NodeResult<R: Ratchet> {
     RegisterFailure(RegisterFailure),
     /// A recovery installed this device's bundle
     RecoverOkay(RecoverOkay),
+    /// An enrolment added this device's bundle
+    EnrolOkay(EnrolOkay),
     /// When de-registration occurs. Third is_personal, Fourth is true if success, false otherwise
     DeRegistration(DeRegistration),
     /// Connection succeeded for the cid self.0. bool is "is personal"
@@ -372,7 +383,8 @@ impl<R: Ratchet> NodeResult<R> {
             NodeResult::RegisterFailure(RegisterFailure { ticket: t, .. }) => {
                 Some(CallbackKey::ticket_only(*t))
             }
-            NodeResult::RecoverOkay(RecoverOkay { ticket: t, cid }) => {
+            NodeResult::RecoverOkay(RecoverOkay { ticket: t, cid })
+            | NodeResult::EnrolOkay(EnrolOkay { ticket: t, cid, .. }) => {
                 Some(CallbackKey::new(*t, *cid))
             }
             NodeResult::DeRegistration(DeRegistration {

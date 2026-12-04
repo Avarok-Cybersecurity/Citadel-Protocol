@@ -7,6 +7,7 @@ use crate::auth::pq::kem::{FactorKeypair, FactorSeed, SEED_LEN};
 use crate::device_cert::RevocationList;
 use citadel_crypt::endpoint_crypto_container::EndpointRatchetConstructor;
 use citadel_crypt::ratchets::stacked::StackedRatchet;
+use citadel_io::tokio;
 use citadel_pqcrypto::constructor_opts::ConstructorOpts;
 use citadel_types::crypto::{EncryptionAlgorithm, KemAlgorithm, SecurityLevel};
 
@@ -195,4 +196,49 @@ fn recovery_clears_every_device() {
     roster.clear_devices();
     assert!(roster.syn_candidates().is_none());
     assert!(roster.list().is_empty());
+}
+
+/// Control: return `Ok(())` for every policy in `admits_device_sign_in` → the password-and-key
+/// account admits a device.
+#[citadel_io::tokio::test]
+async fn a_policy_that_needs_two_factors_refuses_devices() {
+    let mut record = crate::auth::pq::tests::register("pw").await;
+    assert!(admits_device_sign_in(Some(&record)).is_ok());
+    record.policy = SignInPolicy::PasswordAndKey;
+    let refused = admits_device_sign_in(Some(&record)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::DeviceSignInNeedsMoreFactors);
+    assert!(admits_device_sign_in(None).is_err());
+}
+
+/// Controls: leave the channel binding or the sign-in key out of `EnrolStart::signed_body` →
+/// a signature made for one exchange or key verifies for another.
+#[test]
+fn an_enrolment_signature_binds_the_exchange_and_both_keys() {
+    use crate::auth::pq::messages::EnrolStart;
+    use crate::device_cert::verify_device_signature;
+    let key = AccountSigningKey::from_seed([2; 32]);
+    let public = key.public_key();
+    let body = |binding: [u8; 32], ek_seed: u8| {
+        EnrolStart::signed_body(7, &binding, &[1; 16], &[2; 16], &public, &ek(ek_seed))
+    };
+    let signature = key.sign(&body([5; 32], 2));
+    assert!(verify_device_signature(&public, body([5; 32], 2), &signature).is_ok());
+    assert!(verify_device_signature(&public, body([6; 32], 2), &signature).is_err());
+    assert!(verify_device_signature(&public, body([5; 32], 3), &signature).is_err());
+    let stranger = AccountSigningKey::from_seed([9; 32]).public_key();
+    assert!(verify_device_signature(&stranger, body([5; 32], 2), &signature).is_err());
+}
+
+/// Control: write the seed before the id in `DeviceSignIn::to_bytes` → the round trip changes
+/// the key.
+#[test]
+fn a_device_sign_in_key_survives_storage() {
+    let device = DeviceSignIn::generate([4; 16]);
+    let kept = DeviceSignIn::from_bytes(&device.to_bytes()).unwrap();
+    assert_eq!(kept.device_id, [4; 16]);
+    assert_eq!(
+        kept.encapsulation_key().unwrap(),
+        device.encapsulation_key().unwrap()
+    );
+    assert!(DeviceSignIn::from_bytes(&device.to_bytes()[..20]).is_err());
 }

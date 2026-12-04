@@ -33,6 +33,9 @@ mod tests {
         Revoked,
         /// Bob pinned the phone's own key from before certificates.
         Migrated,
+        /// Bob pinned Alice's identity with no list; Alice's account published one revoking the
+        /// phone, which the server attaches to the phone's own key exchange.
+        ServerRevoked,
     }
 
     impl Scenario {
@@ -40,7 +43,9 @@ mod tests {
         fn refusal(self) -> Option<&'static str> {
             match self {
                 Scenario::Uncertified => Some("identity key changed"),
-                Scenario::Revoked => Some("was revoked by its identity key"),
+                Scenario::Revoked | Scenario::ServerRevoked => {
+                    Some("was revoked by its identity key")
+                }
                 Scenario::Certified | Scenario::Migrated => None,
             }
         }
@@ -53,10 +58,15 @@ mod tests {
         addr: std::net::SocketAddr,
         me: String,
         peer: String,
+        published: Option<(Vec<u8>, RevocationList)>,
     ) -> Result<Option<PeerKexIdentity>, NetworkError> {
         let conn = register_connect_and_befriend(&remote, addr, &me, &peer).await?;
-        let target = conn.find_target(conn.cid, peer.clone()).await?;
         let is_alice = me.starts_with("a_");
+        if let (true, Some((identity_key, list))) = (is_alice, published) {
+            let removed = conn.publish_revocations(identity_key, list).await?;
+            assert!(removed.is_empty(), "this account enrolled no devices");
+        }
+        let target = conn.find_target(conn.cid, peer.clone()).await?;
         let dial = || {
             target.connect_to_peer_custom(
                 settings(SecurityLevel::Standard),
@@ -126,11 +136,15 @@ mod tests {
                 Store::new(Key::new(2)).pinning(identity_key.clone(), None)
             }
             Scenario::Revoked => {
-                Store::new(Key::new(2)).pinning(identity_key.clone(), Some(revoking))
+                Store::new(Key::new(2)).pinning(identity_key.clone(), Some(revoking.clone()))
             }
+            Scenario::ServerRevoked => Store::new(Key::new(2)).pinning(identity_key.clone(), None),
             Scenario::Migrated => Store::new(Key::new(2)).pinning(phone_key.clone(), None),
         });
+        let published =
+            (scenario == Scenario::ServerRevoked).then(|| (identity_key.clone(), revoking.clone()));
         let node = |me: String, peer: String, store: Arc<Store>| {
+            let published = published.clone();
             let port: P2pKexIdentities = store.clone();
             citadel_sdk::test_common::node_builder()
                 .with_link_manager(LinkManagerMode::Legacy)
@@ -138,7 +152,7 @@ mod tests {
                 .with_max_security_level(localhost_max_security_level())
                 .with_p2p_kex_identity(port)
                 .build(GroupTestKernel::new(move |remote, events| async move {
-                    let identity = one_end(scenario, remote, events, addr, me, peer);
+                    let identity = one_end(scenario, remote, events, addr, me, peer, published);
                     store.record_channel(identity.await?);
                     Ok(())
                 }))
@@ -182,7 +196,7 @@ mod tests {
                     "the phone is flagged as a change"
                 );
             }
-            Scenario::Revoked => {
+            Scenario::Revoked | Scenario::ServerRevoked => {
                 assert_eq!(bob.channel(), None);
                 assert!(
                     bob.changes().is_empty(),
@@ -211,6 +225,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn a_revoked_device_builds_no_link() {
         run(Scenario::Revoked).await;
+    }
+
+    /// Control: return `auth` unchanged from `kex_revocations::attach` → the phone's exchange
+    /// carries no list, and Bob builds the link.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn a_device_revoked_on_the_server_builds_no_link() {
+        run(Scenario::ServerRevoked).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

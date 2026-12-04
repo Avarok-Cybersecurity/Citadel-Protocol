@@ -20,6 +20,23 @@
   `P2pKexIdentity::pin_first_key` is replaced by `save_pin(&PinUpdate)` and `revocations`;
   `PeerKexIdentity::Signed` gains `device`. New error codes 690 (`P2pKexDeviceRevoked`) and 691
   (`P2pKexRevocationsInvalid`).
+- **One bundle per device.** The server's account record keeps each enrolled device's bundle
+  (at most 16), and a SYN is tried against each, so devices no longer share one. A signed-in,
+  full-scope session asks for a one-time enrolment grant (`DeviceManagementExt::
+  issue_device_enrolment`): ten minutes, spent on first presentation, kept by the server only as
+  a hash and bound to the new device's id and ML-DSA key. The new device enrols with it
+  (`DeviceEnrolmentExt::enrol_device`, register-shaped `ENROL_START`/`ENROL_DONE`), signing the
+  exchange's channel binding with that key, and gets its own bundle and a `DeviceSignIn` key;
+  it signs in with `SignInFactors::device`, with no password and no phrase (`AUTH_DEVICE_START`).
+  Other devices stay enrolled; the account's first bundle becomes device #1. An account whose
+  policy needs a password and a security key refuses devices (694). Recovery clears every
+  enrolled device. `publish_revocations` stores the identity-signed list (identity pinned on
+  first publish, never older) and removes revoked devices; the server attaches it to the
+  sender's relayed key-exchange stages when it is newer than the one sent. Records from before
+  load with one bundle. A device signing in while another device of the account is connected
+  follows the existing one-session-per-account rules. **Breaking:** `HdpSessionInitMode::Recover`
+  is `NewDevice(.., NewDeviceAsk)`; `ManagementMessage` gains `Devices`/`DevicesDone`. New error
+  codes 692-696.
 - **A managed C2S session outlives its link (protocol 0.12.9).** On a node built with
   `LinkManagerMode::Managed`, a connected session whose stream ends is held rather than ended:
   the server keeps it for `reattach_grace`, and the client dials a fresh path on the heal schedule

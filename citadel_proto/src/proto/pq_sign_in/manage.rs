@@ -55,6 +55,11 @@ async fn handle<R: Ratchet, T: PlatformOps>(
         .session_cid
         .get()
         .ok_or_else(|| error!(ErrorCode::StateImplicatedCidNotLoaded))?;
+    // Device changes need no post-quantum settings: a list is published by any account.
+    if let ManagementMessage::Devices(request) = message {
+        let reply = super::devices::on_request(session, cid, request).await;
+        return Ok(ManagementMessage::DevicesDone(reply));
+    }
     let account_manager = &session.account_manager;
     let settings = account_manager.pq_settings().ok_or_else(|| {
         error!(
@@ -108,9 +113,6 @@ async fn handle<R: Ratchet, T: PlatformOps>(
             }
             _ => Err(out_of_order()),
         },
-        ManagementMessage::Devices(request) => Ok(ManagementMessage::DevicesDone(
-            super::devices::on_request(session, cid, request).await,
-        )),
         ManagementMessage::EnrolProof(proof) => match take(session) {
             Some(ServerManagement::Enrolling(enrolling, held)) => {
                 apply(session, cid, enrolling.finish(&proof)?, held).await

@@ -37,6 +37,7 @@ use std::sync::Arc;
 use crate::proto::link::{until_aborted, InFlightConnects};
 use crate::proto::misc::local_rebind::LocalRebinder;
 use crate::proto::misc::platform_ops::PlatformOps;
+use crate::proto::node_request_device::NewDevice;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::Mutex;
 use citadel_io::{error, ErrorCode};
@@ -58,7 +59,7 @@ use crate::prelude::ActiveSessions;
 use crate::prelude::{DeleteObject, PullObject};
 use crate::proto::node_request::{
     ConnectToHypernode, DeregisterFromHypernode, DisconnectFromHypernode, GroupBroadcastCommand,
-    NodeRequest, PeerCommand, ReKey, RecoverAccount, RegisterToHypernode, SendObject,
+    NodeRequest, PeerCommand, ReKey, RegisterToHypernode, SendObject,
 };
 use crate::proto::node_result::{InternalServerError, NodeResult, SessionList};
 use crate::proto::outbound_sender::{BoundedReceiver, BoundedSender, UnboundedSender};
@@ -613,14 +614,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     });
                 }
 
-                NodeRequest::RecoverAccount(RecoverAccount {
-                    remote_addr: peer_addr,
-                    endpoint,
-                    static_security_settings: security_settings,
-                    session_password,
-                    cert_verification,
-                    recovery,
-                }) => {
+                request @ (NodeRequest::RecoverAccount(_) | NodeRequest::EnrolDevice(_)) => {
+                    let Some(NewDevice {
+                        remote_addr: peer_addr,
+                        endpoint,
+                        static_security_settings: security_settings,
+                        session_password,
+                        cert_verification,
+                        ask,
+                    }) = request.into_new_device()
+                    else {
+                        unreachable!("matched as a new device's request")
+                    };
                     let (session_manager, local_nat_type, listener_underlying_proto) = (
                         session_manager.clone(),
                         local_nat_type.clone(),
@@ -628,13 +633,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     );
                     let (default_client_config, to_kernel_tx) =
                         (default_client_config.clone(), to_kernel_tx.clone());
-                    // As a registration: a recovery whose caller stopped waiting is aborted.
+                    // As a registration: a new device whose caller stopped waiting is aborted.
                     let mut in_flight = in_flight_connects.register(ticket_id);
                     spawn!(async move {
                         let initiate = session_manager.initiate_connection(
                             local_node_type,
                             local_nat_type,
-                            HdpSessionInitMode::Recover(peer_addr, endpoint, recovery),
+                            HdpSessionInitMode::NewDevice(peer_addr, endpoint, ask),
                             ticket_id,
                             None,
                             listener_underlying_proto,

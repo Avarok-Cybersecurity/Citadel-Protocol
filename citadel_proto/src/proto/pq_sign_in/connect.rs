@@ -21,8 +21,9 @@ use citadel_user::auth::pq::messages::{LoginProof, LoginStart};
 use citadel_user::auth::pq::throttle::Attempt;
 use citadel_user::client_account::ClientNetworkAccount;
 use citadel_user::misc::now_ms;
+use packet_flags::cmd::aux::do_connect::{AUTH_DEVICE_START, AUTH_START};
 
-fn kind(aux: u8) -> Kind {
+pub(super) fn kind(aux: u8) -> Kind {
     Kind {
         primary: packet_flags::cmd::primary::DO_CONNECT,
         aux,
@@ -50,28 +51,23 @@ pub(crate) fn begin<R: Ratchet>(
         .map(|creds| creds.username().to_string())
         .ok_or_else(|| NetworkError::msg("Proposed credentials not loaded at AUTH_START"))?;
     let recovery = offered.recovery_phrase.as_ref();
-    let (mut start, client) = match &offered.resume {
-        Some(credential) => ClientLogin::start_resume(&username, credential, now_ms())?,
-        None => ClientLogin::start(&username, offered.password.as_ref(), recovery)?,
+    let (mut start, client) = match (&offered.device, &offered.resume) {
+        (Some(device), _) => ClientLogin::start_device(&username, device)?,
+        (None, Some(credential)) => ClientLogin::start_resume(&username, credential, now_ms())?,
+        (None, None) => ClientLogin::start(&username, offered.password.as_ref(), recovery)?,
     };
-    state.connect_state.pq.resume.wanted_s = match offered.resume {
-        Some(_) => None,
-        None => offered.resume_lifetime_s,
+    state.connect_state.pq.resume.wanted_s = match (&offered.device, &offered.resume) {
+        (None, None) => offered.resume_lifetime_s,
+        _ => None,
     };
     start.admission = offered.admission.clone();
     start.resume = resume.map(ResumeToken::to_bytes);
     if recovery.is_some() {
         state.connect_state.pq.scope = SessionScope::Recovery;
     }
-    let aux = packet_flags::cmd::aux::do_connect::AUTH_START;
-    let packet = packets::craft(
-        ratchet,
-        kind(aux),
-        &start,
-        timestamp,
-        security_level,
-        ticket,
-    )?;
+    let device = offered.device.as_ref();
+    let (aux, packet) =
+        super::device::craft_start(ratchet, &start, device, timestamp, security_level, ticket)?;
     state.connect_state.pq.client = Some((start, client, offered.security_key));
     state.connect_state.last_stage = aux;
     Ok(Some(packet))
@@ -86,14 +82,8 @@ pub(crate) async fn on_auth_start<R: Ratchet, T: PlatformOps>(
     security_level: SecurityLevel,
     ticket: Ticket,
 ) -> Result<PrimaryProcessorResult, NetworkError> {
-    {
-        let state = inner_state!(session.state_container);
-        if state.connect_state.pq.server.is_some()
-            || state.connect_state.last_stage == packet_flags::cmd::aux::do_connect::SUCCESS
-        {
-            log::warn!(target: "citadel", "Dropping a second AUTH_START for one session");
-            return Ok(PrimaryProcessorResult::Void);
-        }
+    if super::answer::already_started(session) {
+        return Ok(PrimaryProcessorResult::Void);
     }
     let now = session.time_tracker.get_global_time_ns();
     let issued = match packets::read::<LoginStart>(payload) {
@@ -124,20 +114,10 @@ pub(crate) async fn on_auth_start<R: Ratchet, T: PlatformOps>(
         }
         Err(err) => Err(err),
     };
-    let (challenge, pending) = match issued {
-        Ok(issued) => issued,
-        Err(err) => return refuse(session, ratchet, err, now, security_level, ticket),
-    };
-    let aux = packet_flags::cmd::aux::do_connect::AUTH_CHALLENGE;
-    let packet = packets::craft(ratchet, kind(aux), &challenge, now, security_level, ticket)?;
-    inner_mut_state!(session.state_container)
-        .connect_state
-        .pq
-        .server = Some(pending);
-    Ok(PrimaryProcessorResult::ReplyToSender(packet))
+    super::answer::answer(session, ratchet, issued, now, security_level, ticket)
 }
 
-fn refuse<R: Ratchet, T: PlatformOps>(
+pub(super) fn refuse<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
     ratchet: &R,
     err: NetworkError,
@@ -164,7 +144,7 @@ pub(crate) async fn on_auth_challenge<R: Ratchet, T: PlatformOps>(
 ) -> Result<PrimaryProcessorResult, NetworkError> {
     let (pending, credentials) = {
         let mut state = inner_mut_state!(session.state_container);
-        if state.connect_state.last_stage != packet_flags::cmd::aux::do_connect::AUTH_START {
+        if ![AUTH_START, AUTH_DEVICE_START].contains(&state.connect_state.last_stage) {
             log::warn!(target: "citadel", "Dropping an AUTH_CHALLENGE that was not asked for");
             return Ok(PrimaryProcessorResult::Void);
         }

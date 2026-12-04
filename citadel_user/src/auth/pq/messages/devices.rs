@@ -25,7 +25,7 @@ pub enum DeviceRequest {
 /// S→C.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum DeviceReply {
-    Enrolment(DeviceEnrolmentGrant),
+    Enrolment(Box<DeviceEnrolmentGrant>),
     Devices(Vec<EnrolledDevice>),
     /// The enrolled devices the list removed.
     RevocationsPublished {

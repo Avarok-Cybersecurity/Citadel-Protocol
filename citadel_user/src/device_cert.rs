@@ -89,6 +89,15 @@ fn domained(domain: &[u8], identity_key: &[u8]) -> Vec<u8> {
     body
 }
 
+/// Whether `device_key` signed `body`: what an enrolling device proves it holds its key with.
+pub fn verify_device_signature(
+    device_key: &[u8],
+    body: Vec<u8>,
+    signature: &[u8],
+) -> Result<(), DeviceCertError> {
+    verify_under(device_key, body, signature)
+}
+
 fn verify_under(
     identity_key: &[u8],
     body: Vec<u8>,

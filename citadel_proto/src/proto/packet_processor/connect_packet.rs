@@ -352,6 +352,18 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                 .await
             }
 
+            packet_flags::cmd::aux::do_connect::AUTH_DEVICE_START if session.is_server => {
+                pq_sign_in::device::on_start(
+                    session,
+                    &cnac,
+                    &ratchet,
+                    &payload,
+                    security_level,
+                    ticket,
+                )
+                .await
+            }
+
             packet_flags::cmd::aux::do_connect::AUTH_CHALLENGE if !session.is_server => {
                 pq_sign_in::connect::on_auth_challenge(
                     session,

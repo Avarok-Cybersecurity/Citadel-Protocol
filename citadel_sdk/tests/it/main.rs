@@ -160,6 +160,7 @@ mod p2p_path_outcome;
 mod p2p_path_policy;
 mod p2p_path_rearm;
 mod path_policy_at_connect;
+mod pq_device_enrolment;
 mod pq_recovery;
 mod pq_recovery_manage;
 mod pq_resume_credential;

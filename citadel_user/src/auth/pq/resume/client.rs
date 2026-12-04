@@ -23,6 +23,11 @@ impl DeviceKey {
         Self(Box::new(Zeroizing::new(seed)))
     }
 
+    /// The seed, for a device that keeps this key beyond one credential.
+    pub fn seed(&self) -> &[u8; SEED_LEN] {
+        &self.0
+    }
+
     pub(crate) fn keypair(&self) -> Result<FactorKeypair, AccountError> {
         FactorKeypair::derive(&FactorSeed::new(**self.0))
     }

@@ -52,6 +52,7 @@ pub(crate) mod misc;
 /// Used at each HyperNode
 pub mod node;
 pub mod node_request;
+mod node_request_device;
 pub mod node_result;
 /// A cloneable handle for sending data through UDP ports
 pub(crate) mod outbound_budget;

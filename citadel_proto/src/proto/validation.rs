@@ -253,7 +253,9 @@ pub(crate) mod pre_connect {
             .into_iter()
             .find_map(|(device, ratchet)| {
                 ratchet.reset_ara();
-                let opened = super::aead::validate_custom(&ratchet, &header, payload.clone())?;
+                let level = log::Level::Debug;
+                let opened =
+                    super::aead::validate_custom_trying(&ratchet, &header, payload.clone(), level)?;
                 Some((device, ratchet, opened))
             })
             .ok_or(error!(ErrorCode::ValidationInitialPacketFailed))?;
@@ -448,7 +450,18 @@ pub(crate) mod aead {
     pub(crate) fn validate_custom<'a, 'b: 'a, H: AsRef<[u8]> + 'b, R: Ratchet>(
         ratchet: &R,
         header: &'b H,
+        payload: BytesMut,
+    ) -> Option<(Ref<&'a [u8], HdpHeader>, BytesMut)> {
+        validate_custom_trying(ratchet, header, payload, log::Level::Error)
+    }
+
+    /// As [`validate_custom`], reporting a failure at `level`: a SYN tried against each of an
+    /// account's devices fails against all but one in the ordinary course.
+    pub(crate) fn validate_custom_trying<'a, 'b: 'a, H: AsRef<[u8]> + 'b, R: Ratchet>(
+        ratchet: &R,
+        header: &'b H,
         mut payload: BytesMut,
+        level: log::Level,
     ) -> Option<(Ref<&'a [u8], HdpHeader>, BytesMut)> {
         let header_bytes = header.as_ref();
         let header = Ref::new(header_bytes)? as Ref<&[u8], HdpHeader>;
@@ -457,7 +470,7 @@ pub(crate) mod aead {
             header_bytes,
             &mut payload,
         ) {
-            log::error!(target: "citadel", "AES-GCM stage failed: {:?}. Supplied Ratchet Version: {} | Expected Ratchet Version: {} | Header CID: {} | Target CID: {}\nPacket: {:?}\nPayload len: {}", err, ratchet.version(), header.entropy_bank_version.get(), header.session_cid.get(), header.target_cid.get(), header, payload.len());
+            log::log!(target: "citadel", level, "AES-GCM stage failed: {:?}. Supplied Ratchet Version: {} | Expected Ratchet Version: {} | Header CID: {} | Target CID: {}\nPacket: {:?}\nPayload len: {}", err, ratchet.version(), header.entropy_bank_version.get(), header.session_cid.get(), header.target_cid.get(), header, payload.len());
             return None;
         }
 

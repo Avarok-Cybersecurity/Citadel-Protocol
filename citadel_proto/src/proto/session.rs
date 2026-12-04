@@ -366,12 +366,12 @@ pub enum HdpSessionInitMode {
         Option<citadel_user::auth::pq::admission::AdmissionToken>,
         Option<String>,
     ),
-    /// A new device's recovery of an account (see `pq_sign_in::recover`), with the server's
-    /// WebSocket URL when it is reached through one.
-    Recover(
+    /// A new device's recovery of an account (`pq_sign_in::recover`) or enrolment in one
+    /// (`pq_sign_in::enrol`), with the server's WebSocket URL when it is reached through one.
+    NewDevice(
         SocketAddr,
         Option<citadel_io::WebSocketEndpoint>,
-        crate::proto::node_request::AccountRecovery,
+        crate::proto::node_request::NewDeviceAsk,
     ),
 }
 
@@ -478,7 +478,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .map(|r| &r.init_mode)
         {
             Some(HdpSessionInitMode::Register(_, _, endpoint, _, _, _))
-            | Some(HdpSessionInitMode::Recover(_, endpoint, _)) => endpoint.clone(),
+            | Some(HdpSessionInitMode::NewDevice(_, endpoint, _)) => endpoint.clone(),
             _ => None,
         };
 
@@ -504,7 +504,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         }
                     }
 
-                    HdpSessionInitMode::Register(..) | HdpSessionInitMode::Recover(..) => {
+                    HdpSessionInitMode::Register(..) | HdpSessionInitMode::NewDevice(..) => {
                         (None, SessionState::NeedsRegister, None)
                     }
                 }

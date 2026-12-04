@@ -4,7 +4,7 @@
 
 use super::login::{AccountAuth, Expected, VerifiedLogin};
 use super::PqAuthServerSettings;
-use crate::auth::pq::kem::encapsulate;
+use crate::auth::pq::kem::{encapsulate, EncapsulationKey, KemCiphertext};
 use crate::auth::pq::messages::{
     ChallengeBody, FactorChallenge, FactorChallenges, LoginChallenge, LoginStart,
 };
@@ -13,6 +13,7 @@ use crate::auth::pq::record::PqAuthRecord;
 use crate::auth::pq::resume::{
     PresentedResume, ResumeGrant, ResumeGrantBody, ResumeRequest, GRANT_VERSION, RESUME_FACTOR_ID,
 };
+use crate::device_roster::admits_device_sign_in;
 use crate::misc::AccountError;
 use citadel_io::{error, ErrorCode};
 use citadel_types::auth::{FactorKind, SessionScope};
@@ -114,7 +115,34 @@ pub fn build_resume_challenge(
         return Err(error!(ErrorCode::ResumeCredentialRevoked));
     }
     let (ct, secret) = encapsulate(&presented.device_ek)?;
-    let challenge = LoginChallenge {
+    Ok((key_challenge(record, ct), Expected::resume(secret)))
+}
+
+/// The challenge for an enrolled device's sign-in: one fresh encapsulation to the sign-in key the
+/// device enrolled with, answered and verified as a resume credential's key is. Refused, as
+/// `DeviceSignInNeedsMoreFactors`, for an account whose policy asks for more than possession.
+pub fn build_device_challenge(
+    account: AccountAuth<'_>,
+    sign_in_ek: Option<&EncapsulationKey>,
+    start: &LoginStart,
+) -> Result<(LoginChallenge, Expected), AccountError> {
+    if start.oprf_blinded.is_some() || start.recovery.is_some() || start.resume_credential.is_some()
+    {
+        return Err(error!(
+            ErrorCode::PqSignInMalformed,
+            "a device sign-in start"
+        ));
+    }
+    let AccountAuth::PostQuantum(record) = account else {
+        return Err(failed());
+    };
+    admits_device_sign_in(Some(record))?;
+    let (ct, secret) = encapsulate(sign_in_ek.ok_or_else(failed)?)?;
+    Ok((key_challenge(record, ct), Expected::resume(secret)))
+}
+
+fn key_challenge(record: &PqAuthRecord, ct: KemCiphertext) -> LoginChallenge {
+    LoginChallenge {
         server_nonce: random_32(),
         body: ChallengeBody::Factors(FactorChallenges {
             oprf_evaluated: None,
@@ -128,8 +156,7 @@ pub fn build_resume_challenge(
                 ct,
             }],
         }),
-    };
-    Ok((challenge, Expected::resume(secret)))
+    }
 }
 
 /// After a session changed its own account's sign-in: the grant it held, bound to the account as

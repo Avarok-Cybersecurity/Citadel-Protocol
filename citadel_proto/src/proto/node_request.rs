@@ -62,6 +62,8 @@ pub struct RegisterToHypernode {
     pub recovery_domain: Option<String>,
 }
 
+pub use super::node_request_device::{DeviceEnrolment, EnrolDevice, NewDeviceAsk};
+
 /// Recovers an account on this device, which holds no bundle for it, with the account's recovery
 /// phrase (see `pq_sign_in::recover`). The server installs the new device's bundle in place of
 /// every other device's. Answered with `NodeResult::RecoverOkay`, or a `RegisterFailure` that
@@ -185,6 +187,8 @@ pub enum NodeRequest {
     RegisterToHypernode(RegisterToHypernode),
     /// Recovers an account on a device that holds no bundle for it
     RecoverAccount(RecoverAccount),
+    /// Enrols this device in an account with a grant from one of its signed-in devices
+    EnrolDevice(EnrolDevice),
     /// A high-level peer command. Can be used to facilitate communications between nodes in the HyperLAN
     PeerCommand(PeerCommand),
     /// For submitting a de-register request
@@ -220,7 +224,9 @@ pub enum NodeRequest {
 impl NodeRequest {
     pub fn session_cid(&self) -> Option<u64> {
         match self {
-            NodeRequest::RegisterToHypernode(_) | NodeRequest::RecoverAccount(_) => None,
+            NodeRequest::RegisterToHypernode(_)
+            | NodeRequest::RecoverAccount(_)
+            | NodeRequest::EnrolDevice(_) => None,
             NodeRequest::PeerCommand(PeerCommand { session_cid, .. }) => Some(*session_cid),
             NodeRequest::DeregisterFromHypernode(DeregisterFromHypernode {
                 session_cid, ..

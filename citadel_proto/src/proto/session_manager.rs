@@ -660,12 +660,12 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                 endpoint.clone(),
                             ),
 
-                            // The device holds no account yet; the name is the one recovered.
-                            HdpSessionInitMode::Recover(peer_addr, endpoint, recovery) => (
+                            // The device holds no account yet; the name is the one it joins.
+                            HdpSessionInitMode::NewDevice(peer_addr, endpoint, ask) => (
                                 *peer_addr,
                                 None,
                                 ProposedCredentials::post_quantum(
-                                    recovery.username.clone(),
+                                    ask.username().to_string(),
                                     String::new(),
                                 ),
                                 endpoint.clone(),

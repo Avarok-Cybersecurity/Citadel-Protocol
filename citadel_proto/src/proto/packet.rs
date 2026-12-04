@@ -89,6 +89,8 @@ pub(crate) mod packet_flags {
                 pub(crate) const AUTH_START: u8 = 6;
                 /// Server → client: the `LoginChallenge` STAGE0 then answers.
                 pub(crate) const AUTH_CHALLENGE: u8 = 7;
+                /// Client → server, in place of `AUTH_START`: an enrolled device's sign-in.
+                pub(crate) const AUTH_DEVICE_START: u8 = 8;
             }
 
             pub(crate) mod do_register {
@@ -109,6 +111,10 @@ pub(crate) mod packet_flags {
                 pub(crate) const RECOVER_PROOF: u8 = 9;
                 /// Server → client: the exchange's ratchet is now the account's bundle.
                 pub(crate) const RECOVER_DONE: u8 = 10;
+                /// Client → server, after STAGE1, in place of STAGE2: an `EnrolStart`.
+                pub(crate) const ENROL_START: u8 = 11;
+                /// Server → client: the exchange's ratchet is now this device's bundle.
+                pub(crate) const ENROL_DONE: u8 = 12;
             }
 
             pub(crate) mod do_disconnect {

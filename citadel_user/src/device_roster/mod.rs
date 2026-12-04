@@ -12,10 +12,14 @@
 
 mod grant;
 mod revocations;
+mod sign_in;
 mod slot;
 
-pub use grant::{DeviceEnrolmentGrant, EnrolmentClaim, EnrolmentRequest, PendingEnrolment};
+pub use grant::{
+    device_key_digest, DeviceEnrolmentGrant, EnrolmentClaim, EnrolmentRequest, PendingEnrolment,
+};
 pub use revocations::PublishedRevocations;
+pub use sign_in::DeviceSignIn;
 pub(crate) use slot::RosterSlot;
 
 use crate::auth::pq::kem::EncapsulationKey;

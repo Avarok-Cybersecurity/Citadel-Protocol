@@ -1647,6 +1647,10 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             path,
             auth,
         } => {
+            // The sender's identity's newest published revocations ride with its stage.
+            use super::server::kex_revocations;
+            let published = kex_revocations::published(session, authenticated_cid).await;
+            let auth = kex_revocations::attach(auth, published.as_ref());
             // before just routing the signals, we also need to add socket information into intercepted stage1 and stage2 signals
             // to allow for STUN-like NAT traversal
             // this gives peer A the socket of peer B and vice versa

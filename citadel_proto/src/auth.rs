@@ -58,6 +58,7 @@ use citadel_types::user::UserIdentifier;
 pub use citadel_user::auth::pq::client::{SecurityKeyCeremony, SecurityKeyRequest};
 use citadel_user::auth::pq::phrase::RecoveryPhrase;
 use citadel_user::auth::pq::resume::ResumeCredential;
+use citadel_user::device_roster::DeviceSignIn;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use uuid::Uuid;
@@ -147,9 +148,20 @@ pub struct SignInFactors {
     /// Asks a full sign-in for a resume credential living this many seconds. The server grants
     /// no more than its own maximum; `None` asks for none.
     pub resume_lifetime_s: Option<u64>,
+    /// An enrolled device's sign-in key, offered in place of every factor above: no password and
+    /// no phrase. The device's account entry must hold the bundle it enrolled with.
+    pub device: Option<DeviceSignIn>,
 }
 
 impl SignInFactors {
+    /// Signs in as an enrolled device, and with nothing else.
+    pub fn device(device: DeviceSignIn) -> Self {
+        Self {
+            device: Some(device),
+            ..Default::default()
+        }
+    }
+
     /// Signs in again with `credential`, and nothing else.
     pub fn resume(credential: ResumeCredential) -> Self {
         Self {
@@ -201,6 +213,7 @@ impl std::fmt::Debug for SignInFactors {
             .field("admission", &self.admission.as_ref().map(|_| "***"))
             .field("resume", &self.resume)
             .field("resume_lifetime_s", &self.resume_lifetime_s)
+            .field("device", &self.device)
             .finish()
     }
 }

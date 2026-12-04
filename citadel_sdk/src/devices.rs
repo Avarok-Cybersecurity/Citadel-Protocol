@@ -38,7 +38,7 @@ impl<R: Ratchet> DeviceManagementExt for CitadelClientServerConnection<R> {
         issuer: (DeviceId, String),
     ) -> Result<DeviceEnrolmentGrant, NetworkError> {
         match ask(self, DeviceRequest::IssueEnrolment { request, issuer }).await? {
-            DeviceReply::Enrolment(grant) => Ok(grant),
+            DeviceReply::Enrolment(grant) => Ok(*grant),
             _ => Err(unexpected()),
         }
     }
