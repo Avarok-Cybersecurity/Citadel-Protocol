@@ -43,6 +43,13 @@ use citadel_io::{error, ErrorCode};
 
 #[allow(private_interfaces)]
 impl PlatformOps for NativeIO {
+    fn with_direct_path(
+        config: Self::ClientConfig,
+        policy: crate::proto::peer::direct_probe::DirectPathPolicy,
+    ) -> std::io::Result<Self::ClientConfig> {
+        config.with_direct_path(policy)
+    }
+
     fn identify_nat_type(
         stun_servers: citadel_wire::stun_servers::StunServers,
     ) -> impl std::future::Future<Output = std::io::Result<NatType>> + ContextRequirements {

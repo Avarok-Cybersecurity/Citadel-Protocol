@@ -11,7 +11,7 @@ use citadel_io::tokio::io::AsyncRead;
 use citadel_io::{CertVerification, ProtocolUpgrade, ServerMode};
 use citadel_wire::exports::tokio_rustls::rustls::{pki_types, ClientConfig};
 use citadel_wire::quic::{
-    QuicClient, QuicEndpointConnector, QuicPath, QuicServer, SELF_SIGNED_DOMAIN,
+    PathLiveness, QuicClient, QuicEndpointConnector, QuicServer, SELF_SIGNED_DOMAIN,
 };
 use citadel_wire::tls::client_config_to_tls_connector;
 
@@ -138,6 +138,15 @@ async fn read_first_packet<Read: AsyncRead + Unpin>(
     Ok(ret)
 }
 
+/// The kind of path a P2P QUIC connection runs over, and what tunes its transport.
+#[derive(Copy, Clone, Debug)]
+pub enum P2pQuicPath {
+    /// Hole-punched UDP, held (and given up) by the node's direct-path policy.
+    Direct(PathLiveness),
+    /// Through a TURN relay.
+    Relayed,
+}
+
 /// Connect to a QUIC peer using an existing endpoint.
 ///
 /// Shared helper used by both the C2S connect path (via
@@ -149,7 +158,7 @@ pub async fn quic_p2p_connect(
     remote: SocketAddr,
     secure_client_config: Arc<ClientConfig>,
     require_cert_verification: bool,
-    path: QuicPath,
+    path: P2pQuicPath,
 ) -> io::Result<GenericNetworkStream> {
     log::trace!(target: "citadel", "Connecting to QUIC node {remote:?} over {path:?} path");
     let cfg = if domain.is_some() {
@@ -165,8 +174,8 @@ pub async fn quic_p2p_connect(
     };
 
     let cfg = match path {
-        QuicPath::Direct => cfg,
-        QuicPath::Relayed => citadel_wire::quic::relayed_client_config(cfg),
+        P2pQuicPath::Direct(liveness) => citadel_wire::quic::direct_client_config(cfg, liveness),
+        P2pQuicPath::Relayed => citadel_wire::quic::relayed_client_config(cfg),
     };
     log::trace!(target: "citadel", "Using cfg={cfg:?} to connect to {remote:?}");
 
@@ -189,30 +198,30 @@ pub async fn quic_p2p_connect(
     ))
 }
 
-/// Create a QUIC listener from a hole-punched UDP socket (non-initiator).
+/// Create a QUIC listener from a hole-punched UDP socket (non-initiator), holding the path with
+/// `liveness`.
 pub fn p2p_listener_from_socket(
     socket: citadel_io::tokio::net::UdpSocket,
-    quic_node: Option<citadel_wire::quic::QuicNode>,
+    liveness: PathLiveness,
     local_addr: SocketAddr,
 ) -> io::Result<(GenericNetworkListener, SocketAddr)> {
+    let node = QuicServer::new_self_signed_direct(socket, liveness).map_err(generic_error)?;
     super::native_bind::create_listener(
         ServerMode::P2P(NativeP2PConfig::self_signed()),
         None,
-        quic_node.or_else(|| {
-            QuicServer::new_self_signed(socket)
-                .map_err(generic_error)
-                .ok()
-        }),
+        Some(node),
         local_addr,
     )
 }
 
-/// Connect to a peer via QUIC using a hole-punched UDP socket (initiator).
+/// Connect to a peer via QUIC using a hole-punched UDP socket (initiator), holding the path with
+/// `liveness`.
 pub async fn p2p_connect_from_socket(
     socket: citadel_io::tokio::net::UdpSocket,
     remote_addr: SocketAddr,
     domain: TlsDomain,
     client_config: Arc<ClientConfig>,
+    liveness: PathLiveness,
     timeout: Option<Duration>,
 ) -> io::Result<GenericNetworkStream> {
     let quic_endpoint =
@@ -226,7 +235,7 @@ pub async fn p2p_connect_from_socket(
         // P2P hole-punched peers use ephemeral self-signed certs (no CA exists for them); the
         // ratchet layer authenticates the peer, so cert verification is not applicable here.
         false,
-        QuicPath::Direct,
+        P2pQuicPath::Direct(liveness),
     )
     .await
 }
@@ -282,7 +291,7 @@ pub async fn p2p_connect_relayed(
         // Same as the hole-punched path: the peer's certificate is ephemeral and self-signed; the
         // ratchet layer authenticates the peer.
         false,
-        QuicPath::Relayed,
+        P2pQuicPath::Relayed,
     )
     .await
 }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use citadel_io::time::Instant;
 use citadel_io::tokio_stream::StreamExt;
 use citadel_wire::exports::tokio_rustls::rustls;
+use citadel_wire::quic::PathLiveness;
 use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
 use citadel_wire::udp_traversal::linear::encrypted_config_container::HolePunchConfigContainer;
 use citadel_wire::udp_traversal::udp_hole_puncher::{
@@ -28,6 +29,8 @@ pub(crate) struct DirectStage {
     pub(crate) cipher: HolePunchConfigContainer,
     pub(crate) stun_servers: citadel_wire::stun_servers::StunServers,
     pub(crate) tls: Arc<rustls::ClientConfig>,
+    /// How the direct path is held once open (the node's direct-path policy).
+    pub(crate) liveness: PathLiveness,
     pub(crate) peer_nat_info: PeerNatInfo,
     pub(crate) budget: PunchBudget,
 }
@@ -49,6 +52,7 @@ pub(crate) async fn open_direct_path(stage: DirectStage) -> Result<DirectPath, S
         cipher,
         stun_servers,
         tls,
+        liveness,
         peer_nat_info,
         budget,
     } = stage;
@@ -78,6 +82,7 @@ pub(crate) async fn open_direct_path(stage: DirectStage) -> Result<DirectPath, S
             remote_connect_addr,
             peer_nat_info.tls_domain,
             tls,
+            liveness,
             None,
         )
         .await
@@ -93,7 +98,7 @@ pub(crate) async fn open_direct_path(stage: DirectStage) -> Result<DirectPath, S
 
     log::trace!(target: "citadel", "Non-initiator: creating listener before signaling ready");
     let (listener, _) =
-        p2p_listener_from_socket(socket, None, local_addr).at(StageFailure::LocalSocket)?;
+        p2p_listener_from_socket(socket, liveness, local_addr).at(StageFailure::LocalSocket)?;
     log::trace!(target: "citadel", "Non-initiator: listener created (socket reused) on {:?}, signaling ready", local_addr);
     direct_ready.sync().await.at(StageFailure::Signalling)?;
     let stream = accept_one(listener).await?;

@@ -153,6 +153,7 @@ mod legacy_registration_follows_the_server_limits;
 mod mail_is_released_once_its_login_is_confirmed;
 mod media_fixtures;
 mod media_transport_agreement;
+mod p2p_blackholed_direct_route_loses_nothing;
 mod p2p_class_gating;
 mod p2p_path_bytes;
 mod p2p_path_outcome;

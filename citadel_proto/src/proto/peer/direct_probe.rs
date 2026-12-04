@@ -49,9 +49,9 @@ impl DirectPathPolicy {
         if probe_interval.is_zero() || probe_timeout.is_zero() || ack_timeout.is_zero() {
             return Err("every direct-path threshold must be above zero".into());
         }
-        if probe_interval >= probe_timeout {
+        if probe_interval >= probe_timeout.min(ack_timeout) {
             return Err(format!(
-                "the probe interval ({probe_interval:?}) must be below the probe timeout ({probe_timeout:?})"
+                "the probe interval ({probe_interval:?}) must be below the probe timeout ({probe_timeout:?}) and the ack timeout ({ack_timeout:?})"
             ));
         }
         Ok(Self {
@@ -59,6 +59,19 @@ impl DirectPathPolicy {
             probe_timeout,
             ack_timeout,
         })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl DirectPathPolicy {
+    /// The policy as a native direct path's QUIC liveness: a keep-alive every probe interval
+    /// (each one answered by the peer's ack), and the connection given up, so the route demoted,
+    /// once nothing has come back for the shorter of the two timeouts.
+    pub fn liveness(&self) -> Result<citadel_wire::quic::PathLiveness, anyhow::Error> {
+        citadel_wire::quic::PathLiveness::new(
+            self.probe_interval,
+            self.probe_timeout.min(self.ack_timeout),
+        )
     }
 }
 

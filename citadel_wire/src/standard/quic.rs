@@ -68,6 +68,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use super::quic_liveness::PathLiveness;
+
 /// Used in the protocol especially to receive bidirectional connections
 pub struct QuicServer;
 
@@ -278,7 +280,7 @@ impl QuicServer {
         socket: UdpSocket,
         crypt: Option<(Vec<Certificate<'static>>, PrivateKey<'static>)>,
     ) -> Result<QuicNode, anyhow::Error> {
-        let endpoint = make_server_endpoint(socket, crypt)?;
+        let endpoint = make_server_endpoint(socket, crypt, None)?;
         Ok(QuicNode {
             endpoint,
             tls_domain_opt: None,
@@ -287,6 +289,18 @@ impl QuicServer {
 
     pub fn new_self_signed(socket: UdpSocket) -> Result<QuicNode, anyhow::Error> {
         Self::create(socket, None)
+    }
+
+    /// A self-signed listener on a direct (hole-punched) P2P path, holding it with `liveness`.
+    pub fn new_self_signed_direct(
+        socket: UdpSocket,
+        liveness: PathLiveness,
+    ) -> Result<QuicNode, anyhow::Error> {
+        let endpoint = make_server_endpoint(socket, None, Some(liveness))?;
+        Ok(QuicNode {
+            endpoint,
+            tls_domain_opt: None,
+        })
     }
 
     /// A self-signed listener over a relayed socket (e.g. a TURN allocation), with the transport
@@ -298,6 +312,7 @@ impl QuicServer {
         load_hole_punch_friendly_quic_transport_config(
             Either::Left(&mut server_cfg),
             QuicPath::Relayed,
+            None,
         );
         let endpoint = Endpoint::new_with_abstract_socket(
             EndpointConfig::default(),
@@ -333,13 +348,18 @@ impl QuicServer {
 fn make_server_endpoint(
     socket: UdpSocket,
     crypt: Option<(Vec<Certificate<'static>>, PrivateKey<'static>)>,
+    liveness: Option<PathLiveness>,
 ) -> Result<Endpoint, anyhow::Error> {
     let mut server_cfg = match crypt {
         Some((certs, key)) => secure::server_config(certs, key)?,
         None => configure_server_self_signed()?.0,
     };
 
-    load_hole_punch_friendly_quic_transport_config(Either::Left(&mut server_cfg), QuicPath::Direct);
+    load_hole_punch_friendly_quic_transport_config(
+        Either::Left(&mut server_cfg),
+        QuicPath::Direct,
+        liveness,
+    );
     let endpoint_config = EndpointConfig::default();
     let socket = socket.into_std()?; // Quinn sets nonblocking to true
     let endpoint = Endpoint::new(
@@ -361,6 +381,7 @@ fn make_client_endpoint(
     load_hole_punch_friendly_quic_transport_config(
         Either::Right(&mut client_cfg),
         QuicPath::Direct,
+        None,
     );
     let mut endpoint = Endpoint::new(
         EndpointConfig::default(),
@@ -399,16 +420,40 @@ pub enum QuicPath {
 /// Returns `cfg` with the transport tuned for a relayed path. Both ends of a relayed connection
 /// need it: packets in either direction cross the ChannelData leg.
 pub fn relayed_client_config(mut cfg: ClientConfig) -> ClientConfig {
-    load_hole_punch_friendly_quic_transport_config(Either::Right(&mut cfg), QuicPath::Relayed);
+    load_hole_punch_friendly_quic_transport_config(
+        Either::Right(&mut cfg),
+        QuicPath::Relayed,
+        None,
+    );
     cfg
 }
+
+/// Returns `cfg` with the transport tuned for a direct P2P path held with `liveness`. The dialer
+/// connects with its own config, so the listener's transport settings do not reach it.
+pub fn direct_client_config(mut cfg: ClientConfig, liveness: PathLiveness) -> ClientConfig {
+    load_hole_punch_friendly_quic_transport_config(
+        Either::Right(&mut cfg),
+        QuicPath::Direct,
+        Some(liveness),
+    );
+    cfg
+}
+
+/// The keep-alive of a connection no direct-path policy governs (C2S, relayed).
+const DEFAULT_KEEP_ALIVE: Duration = Duration::from_millis(8000);
 
 fn load_hole_punch_friendly_quic_transport_config<'a>(
     cfg: Either<&'a mut ServerConfig, &'a mut ClientConfig>,
     path: QuicPath,
+    liveness: Option<PathLiveness>,
 ) {
     let mut transport_cfg = TransportConfig::default();
-    transport_cfg.keep_alive_interval(Some(Duration::from_millis(8000)));
+    match liveness {
+        Some(liveness) => liveness.apply(&mut transport_cfg),
+        None => {
+            transport_cfg.keep_alive_interval(Some(DEFAULT_KEEP_ALIVE));
+        }
+    }
     transport_cfg.max_concurrent_uni_streams(0u8.into());
 
     // Throughput tuning for high bandwidth-delay-product (WAN) links. quinn's per-stream receive

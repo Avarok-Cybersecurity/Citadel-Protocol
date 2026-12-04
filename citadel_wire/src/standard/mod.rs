@@ -9,6 +9,8 @@ pub mod nat_class;
 pub mod nat_identification;
 #[cfg(not(target_family = "wasm"))]
 pub mod quic;
+#[cfg(not(target_family = "wasm"))]
+pub mod quic_liveness;
 pub mod quic_rebind;
 #[cfg(not(target_family = "wasm"))]
 pub mod socket_helpers;

@@ -13,7 +13,6 @@ use citadel_link::{
     TimedStage, Unpathed,
 };
 use citadel_types::crypto::{SecBuffer, SecurityLevel};
-use citadel_wire::exports::tokio_rustls::rustls;
 use citadel_wire::udp_traversal::udp_hole_puncher::PunchBudget;
 
 use super::context::{P2pLinkContext, WeakSession};
@@ -21,6 +20,7 @@ use super::direct::{open_direct_path, DirectStage};
 use super::failure::link_failure;
 use super::handles::{OpenedRoute, P2pChannel, P2pPath, P2pSeal, P2pTarget};
 use super::wrap::wrap_p2p_stream;
+use crate::proto::misc::native_io::{native_client_config, NativeClientConfig};
 use crate::proto::misc::native_io_platform::generate_hole_punch_crypt_container;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::peer::coordination::RETRY_RENDEZVOUS;
@@ -43,10 +43,8 @@ impl<R: Ratchet, T: PlatformOps> P2pEstablisher<R, T> {
         upgrade(&self.ctx.session).ok_or(failed(stage, StageFailure::SessionGone))
     }
 
-    fn tls(&self, session: &CitadelSession<R, T>) -> Option<Arc<rustls::ClientConfig>> {
-        T::client_config_to_any(&session.client_config)
-            .and_then(|c| c.downcast::<Arc<rustls::ClientConfig>>().ok())
-            .map(|c| *c)
+    fn tls(&self, session: &CitadelSession<R, T>) -> Option<NativeClientConfig> {
+        native_client_config(T::client_config_to_any(&session.client_config))
     }
 
     /// Every attempt but the first meets the peer on the coordination endpoint before its stage,
@@ -91,7 +89,8 @@ impl<R: Ratchet, T: PlatformOps> P2pEstablisher<R, T> {
                         ctx.peer_cid,
                     ),
                     stun_servers: session.stun_servers.clone(),
-                    tls,
+                    liveness: tls.direct_path(),
+                    tls: tls.config,
                     peer_nat_info: ctx.peer_nat_info.clone(),
                     budget: PunchBudget::within_stage(stage.timeout),
                 };
@@ -117,7 +116,7 @@ impl<R: Ratchet, T: PlatformOps> P2pEstablisher<R, T> {
                     ctx.local_cid,
                     ctx.peer_cid,
                     &ctx.peer_nat_info,
-                    tls,
+                    tls.config,
                 )
                 .await
                 .map(OpenedRoute::Turn)

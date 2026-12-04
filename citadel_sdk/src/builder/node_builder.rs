@@ -68,6 +68,7 @@ pub struct NodeBuilder<R: Ratchet = StackedRatchet, T: PlatformOps = DefaultTran
     turn_servers: Option<Vec<TurnServerConfig>>,
     local_only_server_settings: Option<ServerOnlySessionInitSettings>,
     path_policy: Option<PathPolicy>,
+    direct_path: Option<citadel_proto::prelude::DirectPathPolicy>,
     server_limits: Option<ServerLimits>,
     group_mail_limits: Option<citadel_proto::prelude::GroupMailLimits>,
     group_log_limits: Option<citadel_proto::prelude::GroupLogLimits>,
@@ -106,6 +107,7 @@ impl<R: Ratchet, T: PlatformOps> Default for NodeBuilder<R, T> {
             turn_servers: None,
             local_only_server_settings: None,
             path_policy: None,
+            direct_path: None,
             server_limits: None,
             group_mail_limits: None,
             group_log_limits: None,
@@ -188,7 +190,13 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
         let server_services_cfg = None;
         let server_misc_settings =
             with_transient_accounts(self.server_misc_settings.take(), self.transient_accounts)?;
-        let client_config = self.client_tls_config.take();
+        let client_config = match (self.client_tls_config.take(), self.direct_path.take()) {
+            (config, None) => config,
+            (Some(config), Some(policy)) => Some(T::with_direct_path(config, policy)?),
+            (None, Some(_)) => anyhow::bail!(
+                "a direct-path policy is applied to the client's TLS config: set the TLS roots too"
+            ),
+        };
         let kernel_executor_settings = self.kernel_executor_settings.take().unwrap_or_default();
         let stun_servers = StunServers::required(self.stun_servers.take())?;
         let turn_servers = self.turn_servers.take();
@@ -388,6 +396,18 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
             self.services = Some(cfg);
             self.services.as_mut().unwrap()
         }
+    }
+
+    /// When this node trusts a direct P2P path and when it demotes one to the server relay (see
+    /// [`DirectPathPolicy`](citadel_proto::prelude::DirectPathPolicy)). Applied to the client's
+    /// TLS config, so a node that sets it also sets its TLS roots; without it the SDK uses
+    /// `DirectPathPolicy::CONSERVATIVE`.
+    pub fn with_direct_path(
+        &mut self,
+        policy: citadel_proto::prelude::DirectPathPolicy,
+    ) -> &mut Self {
+        self.direct_path = Some(policy);
+        self
     }
 
     /// The STUN servers this node learns its NAT mapping from: required, for every node type.

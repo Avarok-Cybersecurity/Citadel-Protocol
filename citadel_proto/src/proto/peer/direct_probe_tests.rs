@@ -115,3 +115,20 @@ fn a_policy_needs_every_threshold_and_an_interval_below_the_timeout() {
         DirectPathPolicy::CONSERVATIVE
     );
 }
+
+#[test]
+fn a_probe_interval_that_no_ack_timeout_can_outlast_is_refused() {
+    assert!(DirectPathPolicy::new(s(2), s(10), s(2)).is_err());
+    assert!(DirectPathPolicy::new(s(2), s(10), s(3)).is_ok());
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn natively_the_policy_keeps_alive_each_interval_and_gives_up_at_the_shorter_timeout() {
+    let liveness = POLICY.liveness().unwrap();
+    assert_eq!(liveness.keep_alive(), s(2));
+    assert_eq!(liveness.idle_timeout(), s(8));
+    let conservative = DirectPathPolicy::CONSERVATIVE.liveness().unwrap();
+    assert_eq!(conservative.keep_alive(), s(2));
+    assert_eq!(conservative.idle_timeout(), s(10));
+}

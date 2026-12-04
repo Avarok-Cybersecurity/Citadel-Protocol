@@ -15,6 +15,14 @@ use crate::proto::peer::peer_crypt::WebRtcSignalingPayload;
 
 #[allow(private_interfaces)]
 impl super::platform_ops::PlatformOps for WasmIO {
+    fn with_direct_path(
+        mut config: Self::ClientConfig,
+        policy: crate::proto::peer::direct_probe::DirectPathPolicy,
+    ) -> std::io::Result<Self::ClientConfig> {
+        config.direct_path = policy;
+        Ok(config)
+    }
+
     /// A browser's transports belong to the browser, which follows address changes itself.
     fn track_client_transport(
         stream: &Self::Stream,
