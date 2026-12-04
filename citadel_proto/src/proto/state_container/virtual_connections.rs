@@ -134,12 +134,13 @@ impl<R: Ratchet> StateContainerInner<R> {
     }
 
     /// The unacknowledged-message journal of `peer_cid`'s direct route, when its traffic runs over
-    /// one. `None` on the server relay and for the C2S connection, neither of which needs one.
+    /// one. `None` on the server relay, which needs none, and for the C2S connection of a node
+    /// whose sessions do not outlive their stream ([`Self::c2s_journaled`]).
     pub(crate) fn direct_journal_for(
         &self,
         peer_cid: u64,
     ) -> Option<&citadel_io::Mutex<DirectJournal>> {
-        if peer_cid == C2S_IDENTITY_CID {
+        if peer_cid == C2S_IDENTITY_CID && !self.c2s_journaled {
             return None;
         }
         let endpoint = self

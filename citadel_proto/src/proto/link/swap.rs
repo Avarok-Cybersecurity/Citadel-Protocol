@@ -8,6 +8,7 @@
 //! does the session end, as it always did when its stream ended.
 
 use super::reattach::heal::{client_heal, HealDial};
+use super::reattach::replay::replay_unacknowledged;
 use crate::constants::{protocol_version_at_least, LINK_REATTACH_SINCE};
 use crate::proto::link::ManagedLinks;
 use crate::proto::misc;
@@ -154,6 +155,7 @@ pub(crate) async fn run_links<R: Ratchet, T: PlatformOps>(
             Ended::Finished => return Ok(SessionEnd::Stream),
             Ended::Displaced(stream) => {
                 log::info!(target: "citadel", "C2S session {:?} moved to a reattached stream", session.session_cid.get());
+                let _ = replay_unacknowledged(&session);
                 next = (stream, None);
                 continue;
             }
@@ -177,7 +179,10 @@ pub(crate) async fn run_links<R: Ratchet, T: PlatformOps>(
             None => None,
         };
         match healed {
-            Some(stream) => next = (stream, None),
+            Some(stream) => {
+                let _ = replay_unacknowledged(&session);
+                next = (stream, None);
+            }
             None => return res.map(|_| SessionEnd::Stream),
         }
     }

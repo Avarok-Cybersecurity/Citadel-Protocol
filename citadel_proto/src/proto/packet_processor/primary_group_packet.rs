@@ -334,6 +334,12 @@ pub fn process_primary_packet<R: Ratchet, T: PlatformOps>(
                                                 endpoint.direct_journal.lock().ack(group_id);
                                             }
                                         }
+                                    } else if fast_msg {
+                                        if let Some(journal) =
+                                            state_container.direct_journal_for(C2S_IDENTITY_CID)
+                                        {
+                                            journal.lock().ack(group_id);
+                                        }
                                     }
 
                                     // TODO: make the below function return a result, not bools

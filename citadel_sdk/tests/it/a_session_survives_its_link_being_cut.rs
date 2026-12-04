@@ -70,9 +70,9 @@ mod tests {
                         before_cut = rekeyed(&conn).await?;
                         links_before_cut = cutter.count();
                         cutter.cut();
-                        // Frames written into the dying stream before the client sees it end
-                        // are not journaled on this route; wait for the reattach dial so
-                        // what follows is queued behind the swap, not written into the old link.
+                        // Frames written into the dying stream are sent again over the new one
+                        // (`reattach::replay`); waiting for the reattach dial keeps the link
+                        // count below exact.
                         cutter.accepted(links_before_cut + 1).await;
                     }
                     let msg = format!("message {n}");
