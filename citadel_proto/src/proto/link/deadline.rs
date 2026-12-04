@@ -47,6 +47,11 @@ impl LoginDeadline {
         self.clock.now() >= self.at
     }
 
+    /// Resolves once the clock passes the deadline.
+    pub(crate) async fn reached(&self) {
+        self.clock.sleep_until(self.at).await
+    }
+
     /// Runs `check` on the session's queue once the clock passes the deadline, unless the session
     /// stops first.
     pub(crate) fn arm<R: Ratchet>(

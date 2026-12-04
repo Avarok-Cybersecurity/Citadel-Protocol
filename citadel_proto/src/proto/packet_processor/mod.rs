@@ -107,6 +107,7 @@ pub mod includes {
     pub use super::PrimaryProcessorResult;
 }
 
+pub(crate) mod connect_concluded;
 pub mod connect_packet;
 pub mod deregister_packet;
 pub mod disconnect_packet;

@@ -1,28 +1,28 @@
-//! The server's held sessions, and the admission rule a reattach must pass. Pure: the caller
-//! supplies the time and the proof check, so every refusal is reachable from a test.
+//! The server's reattach bookkeeping, and the admission rule a reattach must pass. Pure: the
+//! caller supplies the time, the session's resume token and the proof check, so every refusal is
+//! reachable from a test.
 
 use super::{Reattach, ReattachRefusal};
 use crate::proto::link::{ManagedLinks, Millis};
-use crate::proto::remote::Ticket;
 use crate::proto::session_resume::ResumeToken;
 use std::collections::HashMap;
 use std::time::Duration;
 
 struct Held {
-    cid: u64,
+    /// The token of the session this entry describes: another token is another session.
     token: ResumeToken,
-    incarnation: u64,
     /// When the path dropped; `None` while a path is attached.
     dropped_at: Option<Millis>,
-    /// The highest attempt admitted for this connection. Kept across drops, so a frame admitted
+    /// The highest attempt admitted for this session. Kept across drops, so a frame admitted
     /// once can never be admitted again.
     last_attempt: Option<u64>,
 }
 
-/// Sessions whose path dropped, kept for `reattach_grace` (§5.2, Q2).
+/// Each session's reattach state, by CID (§5.2, Q2). An entry exists from the session's first
+/// drop or reattach until it ends.
 pub(crate) struct ReattachHolds {
     grace: Duration,
-    held: HashMap<Ticket, Held>,
+    held: HashMap<u64, Held>,
 }
 
 impl ReattachHolds {
@@ -34,68 +34,56 @@ impl ReattachHolds {
         }
     }
 
-    /// The session's path dropped at `now`; keep it for the grace.
-    pub(crate) fn hold(
-        &mut self,
-        connection_id: Ticket,
-        cid: u64,
-        token: ResumeToken,
-        incarnation: u64,
-        now: Millis,
-    ) {
-        let entry = self.held.entry(connection_id).or_insert(Held {
-            cid,
+    fn entry(&mut self, cid: u64, token: ResumeToken) -> &mut Held {
+        let held = self.held.entry(cid).or_insert(Held {
             token,
-            incarnation,
             dropped_at: None,
             last_attempt: None,
         });
-        if entry.incarnation != incarnation {
-            entry.last_attempt = None;
+        if !held.token.same_as(&token) {
+            *held = Held {
+                token,
+                dropped_at: None,
+                last_attempt: None,
+            };
         }
-        (entry.cid, entry.token, entry.incarnation) = (cid, token, incarnation);
-        entry.dropped_at = Some(now);
+        held
     }
 
-    /// The session ended for good (a disconnect, or a fresh seal replaced it).
-    pub(crate) fn release(&mut self, connection_id: Ticket) {
-        let _ = self.held.remove(&connection_id);
+    /// The path of `cid`'s session, issued `token`, dropped at `now`: hold it for the grace.
+    pub(crate) fn dropped(&mut self, cid: u64, token: ResumeToken, now: Millis) {
+        self.entry(cid, token).dropped_at = Some(now);
     }
 
-    /// Ends every hold older than the grace at `now`; returns their CIDs, for the caller to end
-    /// the sessions they held.
-    pub(crate) fn expire(&mut self, now: Millis) -> Vec<u64> {
-        let grace = self.grace;
-        let mut ended = Vec::new();
-        self.held.retain(|_, held| match held.dropped_at {
-            Some(at) if now >= at.after(grace) => {
-                ended.push(held.cid);
-                false
-            }
-            _ => true,
-        });
-        ended
+    /// `cid`'s session, issued `token`, ended for good. A newer session of the CID keeps its own.
+    pub(crate) fn release(&mut self, cid: u64, token: &ResumeToken) {
+        if self
+            .held
+            .get(&cid)
+            .is_some_and(|held| held.token.same_as(token))
+        {
+            let _ = self.held.remove(&cid);
+        }
     }
 
-    /// Admits `frame` at `now`, returning the held session's CID, or says why not. `proof_opens`
-    /// opens the proof under that session's ratchet; it is asked only once the claim names a
-    /// held session, inside its grace, with a fresh attempt.
+    /// Admits `frame` at `now` for the session the server holds for its CID, issued `token`
+    /// (`None`: no session, or one never admitted). `proof_opens` opens the proof under that
+    /// session's ratchet and token; it is asked only once the claim is inside the grace with a
+    /// fresh attempt. A session whose path is still attached is admitted too: its client proves it
+    /// holds the keys, so the old path is a half-open one the server had not yet seen end.
     pub(crate) fn admit(
         &mut self,
         frame: &Reattach,
+        token: Option<ResumeToken>,
         now: Millis,
-        proof_opens: impl FnOnce(u64) -> bool,
-    ) -> Result<u64, ReattachRefusal> {
+        proof_opens: impl FnOnce(&ResumeToken) -> bool,
+    ) -> Result<(), ReattachRefusal> {
         let binding = frame.binding;
-        let held = self
-            .held
-            .get_mut(&binding.connection_id)
-            .filter(|held| held.incarnation == binding.incarnation)
-            .filter(|held| held.token.same_as(&frame.resume_token))
-            .ok_or(ReattachRefusal::NotHeld)?;
-        let dropped_at = held.dropped_at.ok_or(ReattachRefusal::NotHeld)?;
-        if now >= dropped_at.after(self.grace) {
-            let _ = self.held.remove(&binding.connection_id);
+        let token = token.ok_or(ReattachRefusal::NotHeld)?;
+        let grace = self.grace;
+        let held = self.entry(binding.cid, token);
+        if held.dropped_at.is_some_and(|at| now >= at.after(grace)) {
+            let _ = self.held.remove(&binding.cid);
             return Err(ReattachRefusal::GraceExpired);
         }
         if held
@@ -104,11 +92,11 @@ impl ReattachHolds {
         {
             return Err(ReattachRefusal::StaleAttempt);
         }
-        if !proof_opens(held.cid) {
+        if !proof_opens(&held.token) {
             return Err(ReattachRefusal::ProofInvalid);
         }
         held.last_attempt = Some(binding.attempt);
         held.dropped_at = None;
-        Ok(held.cid)
+        Ok(())
     }
 }
