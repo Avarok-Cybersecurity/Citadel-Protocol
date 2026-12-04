@@ -17,7 +17,7 @@ use netbeam::sync::network_endpoint::NetworkEndpoint;
 use super::context::{P2pLinkContext, WeakSession};
 use super::establisher::P2pEstablisher;
 use super::handles::P2pChannel;
-use super::managed::{run_managed, P2pPorts};
+use super::managed::{run_managed, OutcomeSink, P2pPorts};
 use crate::proto::misc::dual_rwlock::DualRwLock;
 use crate::proto::misc::local_rebind::LocalRebinder;
 use crate::proto::misc::platform_ops::PlatformOps;
@@ -26,6 +26,7 @@ use crate::proto::peer::p2p_plan::{P2pPlan, PlanStep};
 use crate::proto::peer::peer_crypt::PeerNatInfo;
 use crate::proto::peer::peer_layer::PeerConnectionType;
 use crate::proto::remote::Ticket;
+use crate::proto::session::CitadelSession;
 use citadel_types::proto::timing::P2P_STAGE_TIMEOUT;
 
 /// One pair's facts, for the manager.
@@ -111,8 +112,21 @@ impl<R: Ratchet, T: PlatformOps> ManagedPair<R, T> {
                 return;
             }
         };
+        let Some(kernel_tx) =
+            CitadelSession::upgrade_weak(&self.session).map(|session| session.kernel_tx.clone())
+        else {
+            log::trace!(target: "citadel", "P2P link to {peer_cid}: the session ended before its manager started");
+            return;
+        };
+        let sink = OutcomeSink {
+            cell: self.cell.clone(),
+            kernel_tx,
+            session_cid: self.session_cid.get(),
+            connection_id: Ticket(self.connection.0),
+            peer_nat,
+        };
         let plan = link_plan(&self.plan, self.direct_impossible);
-        let ports = P2pPorts::new(app.clone(), plan, peer_cid, self.rebinder);
+        let ports = P2pPorts::new(app.clone(), plan, peer_cid, self.rebinder, sink);
         let ctx = P2pLinkContext {
             session: self.session,
             session_cid: self.session_cid,
@@ -129,6 +143,7 @@ impl<R: Ratchet, T: PlatformOps> ManagedPair<R, T> {
             endpoint_ratchet: self.endpoint_ratchet,
             turn: self.turn,
             sync_time: self.sync_time,
+            cell: self.cell.clone(),
         };
         let clock = self.clock;
         let establisher = P2pEstablisher {

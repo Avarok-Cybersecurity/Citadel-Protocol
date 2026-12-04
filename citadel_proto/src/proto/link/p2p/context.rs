@@ -10,6 +10,7 @@ use netbeam::sync::network_endpoint::NetworkEndpoint;
 
 use crate::proto::misc::dual_rwlock::DualRwLock;
 use crate::proto::misc::platform_ops::PlatformOps;
+use crate::proto::peer::p2p_path::P2pPathCell;
 use crate::proto::peer::peer_crypt::PeerNatInfo;
 use crate::proto::peer::peer_layer::PeerConnectionType;
 use crate::proto::remote::Ticket;
@@ -42,4 +43,6 @@ pub(crate) struct P2pLinkContext<R: Ratchet, T: PlatformOps> {
     pub(crate) turn: Option<TurnRelayConfig>,
     /// When both ends begin the first punch (from the key exchange).
     pub(crate) sync_time: Instant,
+    /// The connection's path cell: a P2P stage running shows on it as `upgrading`.
+    pub(crate) cell: P2pPathCell,
 }

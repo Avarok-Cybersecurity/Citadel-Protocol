@@ -14,6 +14,7 @@ mod deadline;
 pub(crate) mod manager;
 mod mode;
 pub(crate) mod p2p;
+mod production;
 pub(crate) mod reattach;
 pub(crate) mod swap;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub(crate) use c2s_establisher::{C2sEstablisher, C2sPath};
 pub use clock::RuntimeClock;
 pub(crate) use deadline::{is_login_deadline, login_deadline, login_deadline_error, LoginDeadline};
 pub use mode::{LinkManagerMode, ManagedLinks, ManagedLinksError};
+pub use production::PRODUCTION_LINK_POLICY;
 
 /// The port a managed node's deadlines read, and the time it speaks in.
 pub use citadel_link::{Clock, Millis};

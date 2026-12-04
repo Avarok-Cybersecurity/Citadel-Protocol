@@ -14,7 +14,7 @@ mod tests {
     use citadel_io::tokio;
     use citadel_sdk::prelude::*;
     use citadel_sdk::remote_ext::results::PeerConnectSuccess;
-    use citadel_sdk::test_common::wait_for_peers;
+    use citadel_sdk::test_common::{managed, server_info, wait_for_peers, ManualClock};
     use futures::StreamExt;
     use std::sync::Arc;
 
@@ -66,6 +66,42 @@ mod tests {
                     wait_for_peers().await;
                 })
             }),
+        )
+        .await;
+    }
+
+    /// Under managed links, one end's upgrade retries the plan on both ends at once rather than
+    /// at a re-arm wake: both peers run on a clock nobody moves, so no wake ever comes, and only
+    /// the request (carried to the other end on the coordination endpoint) can start a retry.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_managed_ends_upgrade_retries_on_both_ends_with_no_rearm_wake() {
+        let clock = ManualClock::new();
+        run_pair_with(
+            server_info::<StackedRatchet>(),
+            Some(refusing_relay()),
+            UdpMode::Disabled,
+            Arc::new(|me, conn: PeerConnectSuccess<StackedRatchet>| {
+                Box::pin(async move {
+                    let cell = conn.channel.p2p_path_cell();
+                    assert!(cell.ensure_direct().await.is_err(), "peer {me}");
+                    let control = conn.channel.path_control();
+                    let mut changes = conn.channel.path_changes();
+                    for round in 0..2 {
+                        wait_for_peers().await;
+                        changes.borrow_and_update();
+                        if me == 0 {
+                            control
+                                .upgrade(false)
+                                .unwrap_or_else(|err| panic!("round {round}: {err:?}"));
+                        }
+                        sees_a_retry_run_and_stop(&mut changes).await;
+                        assert_eq!(cell.status().path, P2pPath::ServerRelay, "peer {me}");
+                    }
+                    wait_for_peers().await;
+                })
+            }),
+            Arc::new(|_, _| {}),
+            move || managed(clock.clone()),
         )
         .await;
     }

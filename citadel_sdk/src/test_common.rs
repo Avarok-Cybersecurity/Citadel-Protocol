@@ -144,39 +144,10 @@ pub fn localhost_group_mail_limits() -> GroupMailLimits {
     }
 }
 
-/// The link policy of managed nodes under test. `LinkPolicy` has no defaults, so every bound is
-/// explicit. The values are the campaign's own (2 s first retry, 60 s cap, 5 s rearm floor), so
-/// the two modes are timed alike, and the reattach grace is the owner's 5 minutes (Q2).
+/// The link policy of managed nodes under test: production's own, so the suite runs the bounds
+/// that ship. Its reattach grace (the owner's 5 minutes) is longer than any test.
 pub fn localhost_link_policy() -> LinkPolicy {
-    let s = Duration::from_secs;
-    LinkPolicy {
-        heal: HealPolicy {
-            backoff: Backoff {
-                first_wait: s(2),
-                factor: 2,
-                max_wait: s(60),
-            },
-            max_attempts: Some(6),
-            give_up_after: None,
-        },
-        reattach_grace: s(300),
-        flap: FlapPolicy {
-            window: s(60),
-            max_transitions: 5,
-            hold: s(20),
-        },
-        direct_rendezvous_budget: s(5),
-        rendezvous_deadline: s(30),
-        seal_deadline: s(30),
-        probe_interval: None,
-        settings_deadline: s(30),
-        loser_redial_wait: s(2),
-        rearm: Backoff {
-            first_wait: s(5),
-            factor: 2,
-            max_wait: s(300),
-        },
-    }
+    crate::prelude::PRODUCTION_LINK_POLICY
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -241,7 +212,7 @@ mod native {
         enable_websocket: bool,
     ) -> ((NodeFuture<'a, K>, SocketAddr), SocketAddr) {
         let mut builder = node_builder_for::<R>();
-        let _ = builder.with_link_manager(LinkManagerMode::Legacy);
+        let _ = builder.with_link_manager(super::link_mode());
         // A `ServerMode::P2P` override rebinds this explicit port in TCP and UDP, so the port is
         // drawn by the server's own rule for a pair (a port drawn for TCP alone can sit in a range
         // reserved for UDP), and the UDP half is released for that rebind.
@@ -327,8 +298,11 @@ pub use native::*;
 #[cfg(all(feature = "localhost-testing", not(target_family = "wasm")))]
 #[path = "test_common_clock.rs"]
 mod clock;
+#[path = "test_common_link_mode.rs"]
+mod link_mode;
 #[cfg(all(feature = "localhost-testing", not(target_family = "wasm")))]
 pub use clock::{managed, server_on, ManualClock};
+pub use link_mode::{link_mode, LINK_MODE_ENV};
 
 #[cfg(feature = "localhost-testing")]
 pub async fn wait_for_peers() {
