@@ -489,7 +489,10 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         let metadata: VirtualObjectMetadata =
             VirtualObjectMetadata::deserialize_from_owned_vector(raw_metadata)?;
 
-        Ok((Box::new(file_path), metadata))
+        Ok((
+            stored_object(file_path, self.file_io.as_ref()).await?,
+            metadata,
+        ))
     }
 
     async fn revfs_delete(
@@ -582,6 +585,27 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
             ))
         }
     }
+}
+
+/// A stored RE-VFS object as a source to send: the file itself where the SDK can open paths, its
+/// bytes read through the store where it cannot (a browser's OPFS or IndexedDB).
+#[cfg(not(target_family = "wasm"))]
+async fn stored_object(
+    path: PathBuf,
+    _file_io: &dyn FileIO,
+) -> Result<Box<dyn ObjectSource>, AccountError> {
+    Ok(Box::new(path))
+}
+
+#[cfg(target_family = "wasm")]
+async fn stored_object(
+    path: PathBuf,
+    file_io: &dyn FileIO,
+) -> Result<Box<dyn ObjectSource>, AccountError> {
+    let bytes = file_io.read_file(&path.to_string_lossy()).await?;
+    Ok(Box::new(
+        citadel_crypt::scramble::streaming_crypt_scrambler::BytesSource::from(bytes),
+    ))
 }
 
 /// Ensures a sender-supplied file-transfer name cannot be used for path traversal.
