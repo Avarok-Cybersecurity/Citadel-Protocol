@@ -98,6 +98,34 @@ impl WebSocketEndpoint {
     }
 }
 
+impl WebSocketEndpoint {
+    /// The address the protocol records for this server (its per-connection bookkeeping; the
+    /// dial itself always uses the URL). Natively the host is resolved, as [`Self::resolve`].
+    #[cfg(all(not(target_family = "wasm"), feature = "net"))]
+    pub async fn recorded_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.resolve().await
+    }
+
+    /// The address the protocol records for this server. A browser cannot resolve a name
+    /// itself: the browser resolves it when it dials the URL, so the record is
+    /// [`Self::unresolved_addr`].
+    #[cfg(target_family = "wasm")]
+    pub async fn recorded_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        Ok(self.unresolved_addr())
+    }
+
+    /// The host as an address when it is an IP literal; otherwise the unspecified address. The
+    /// URL's port either way. Never used to dial: only where no lookup can be made.
+    pub fn unresolved_addr(&self) -> std::net::SocketAddr {
+        let ip = match self.url.host() {
+            Some(Host::Ipv4(ip)) => std::net::IpAddr::V4(ip),
+            Some(Host::Ipv6(ip)) => std::net::IpAddr::V6(ip),
+            _ => std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+        };
+        std::net::SocketAddr::new(ip, self.port())
+    }
+}
+
 impl FromStr for WebSocketEndpoint {
     type Err = NetworkError;
 
@@ -132,6 +160,16 @@ mod tests {
         assert_eq!(ep.host(), "localhost");
         assert_eq!(ep.port(), 8787);
         assert_eq!(ep.as_str(), "ws://localhost:8787/acme");
+    }
+
+    #[test]
+    fn an_unresolved_address_is_the_literal_or_unspecified_with_the_port() {
+        let named = WebSocketEndpoint::parse("wss://citadel-e2e.test:25643/x").unwrap();
+        assert_eq!(named.unresolved_addr().to_string(), "0.0.0.0:25643");
+        let v4 = WebSocketEndpoint::parse("ws://127.0.0.1:9000/").unwrap();
+        assert_eq!(v4.unresolved_addr().to_string(), "127.0.0.1:9000");
+        let v6 = WebSocketEndpoint::parse("wss://[::1]/").unwrap();
+        assert_eq!(v6.unresolved_addr().to_string(), "[::1]:443");
     }
 
     #[test]

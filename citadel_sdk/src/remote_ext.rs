@@ -383,7 +383,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
     /// `ws://host:port/path`) rather than at an address of its own: a server behind an HTTP edge,
     /// which is told apart from the edge's other servers by hostname and path. The account
     /// remembers the URL, so a later [`connect`](Self::connect) with credentials dials it too.
-    #[cfg(not(target_family = "wasm"))]
+    /// In a browser the browser resolves the hostname and verifies the certificate.
     #[allow(clippy::too_many_arguments)]
     async fn register_to_endpoint<
         P: Into<String> + Send,
@@ -415,7 +415,6 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
 
     /// As [`register_to_endpoint`](Self::register_to_endpoint), carrying an admission token and
     /// the recovery phrase's domain (see [`register_admitted`](Self::register_admitted)).
-    #[cfg(not(target_family = "wasm"))]
     #[allow(clippy::too_many_arguments)]
     async fn register_to_endpoint_admitted<
         P: Into<String> + Send,
@@ -433,7 +432,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
         recovery_domain: Option<String>,
         cert_verification: CertVerification,
     ) -> Result<RegisterSuccess, NetworkError> {
-        let remote_addr = endpoint.resolve().await?;
+        let remote_addr = endpoint.recorded_addr().await?;
         let (creds, password) =
             registration_credentials(full_name, username, proposed_password).await?;
         let register_request = NodeRequest::RegisterToHypernode(RegisterToHypernode {

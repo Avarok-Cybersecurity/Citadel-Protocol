@@ -1,4 +1,6 @@
-//! WebRTC connection helpers for WASM P2P.
+//! WebRTC connection helpers for WASM P2P, over this realm's `RtcPeerConnection`. Only the page
+//! host (`wasm_rtc_page.rs`) and the serverless flow call them; the hole punch goes through an
+//! `RtcHost` (`wasm_rtc_host.rs`).
 //!
 //! Provides functions to create `RtcPeerConnection`s with ICE configuration,
 //! manage SDP offer/answer exchange, and wait for DataChannel readiness.
@@ -16,8 +18,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use web_sys::{
     RtcConfiguration, RtcDataChannel, RtcDataChannelInit, RtcIceCandidate, RtcIceCandidateInit,
-    RtcIceServer, RtcPeerConnection, RtcPeerConnectionIceEvent, RtcSdpType,
-    RtcSessionDescriptionInit,
+    RtcIceServer, RtcPeerConnection, RtcPeerConnectionIceEvent, RtcSessionDescriptionInit,
 };
 
 use super::wasm_io::IceServerConfig;
@@ -27,11 +28,11 @@ use crate::proto::peer::peer_crypt::IceCandidateData;
 // ── Helpers ─────────────────────────────────────────────────────────
 
 /// Await a JS `Promise`, its rejection as an `io::Error`.
-async fn await_js_promise(promise: js_sys::Promise) -> io::Result<JsValue> {
+pub(super) async fn await_js_promise(promise: js_sys::Promise) -> io::Result<JsValue> {
     settle(promise).await.map_err(js_err)
 }
 
-fn js_err(e: JsValue) -> io::Error {
+pub(super) fn js_err(e: JsValue) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 
@@ -88,7 +89,9 @@ pub fn create_unreliable_data_channel(pc: &RtcPeerConnection) -> RtcDataChannel 
 }
 
 /// Wait until ICE gathering is complete, collecting all candidates.
-async fn gather_ice_candidates(pc: &RtcPeerConnection) -> io::Result<Vec<IceCandidateData>> {
+pub(super) async fn gather_ice_candidates(
+    pc: &RtcPeerConnection,
+) -> io::Result<Vec<IceCandidateData>> {
     let candidates = Arc::new(std::sync::Mutex::new(Vec::<IceCandidateData>::new()));
     let (done_tx, done_rx) = oneshot::channel::<()>();
     let done_tx = Arc::new(std::sync::Mutex::new(Some(done_tx)));
@@ -120,7 +123,7 @@ async fn gather_ice_candidates(pc: &RtcPeerConnection) -> io::Result<Vec<IceCand
 }
 
 /// Set local description on the peer connection.
-async fn set_local_description(
+pub(super) async fn set_local_description(
     pc: &RtcPeerConnection,
     desc: &RtcSessionDescriptionInit,
 ) -> io::Result<()> {
@@ -129,7 +132,7 @@ async fn set_local_description(
 }
 
 /// Set remote description on the peer connection.
-async fn set_remote_description(
+pub(super) async fn set_remote_description(
     pc: &RtcPeerConnection,
     desc: &RtcSessionDescriptionInit,
 ) -> io::Result<()> {
@@ -138,7 +141,7 @@ async fn set_remote_description(
 }
 
 /// Add remote ICE candidates to the peer connection.
-async fn add_ice_candidates(
+pub(super) async fn add_ice_candidates(
     pc: &RtcPeerConnection,
     candidates: &[IceCandidateData],
 ) -> io::Result<()> {
@@ -153,71 +156,6 @@ async fn add_ice_candidates(
         let ice = RtcIceCandidate::new(&init).map_err(js_err)?;
         await_js_promise(pc.add_ice_candidate_with_opt_rtc_ice_candidate(Some(&ice))).await?;
     }
-    Ok(())
-}
-
-// ── Offer / Answer ──────────────────────────────────────────────────
-
-/// Create an SDP offer and gather all ICE candidates.
-///
-/// Returns `(sdp_offer, ice_candidates)`.
-pub async fn create_offer_with_candidates(
-    pc: &RtcPeerConnection,
-) -> io::Result<(String, Vec<IceCandidateData>)> {
-    let offer_js = await_js_promise(pc.create_offer()).await?;
-
-    let offer_sdp = js_sys::Reflect::get(&offer_js, &JsValue::from_str("sdp"))
-        .map_err(js_err)?
-        .as_string()
-        .ok_or_else(|| io::Error::other("SDP offer not a string"))?;
-
-    let desc = RtcSessionDescriptionInit::new(RtcSdpType::Offer);
-    desc.set_sdp(&offer_sdp);
-    set_local_description(pc, &desc).await?;
-
-    let candidates = gather_ice_candidates(pc).await?;
-    Ok((offer_sdp, candidates))
-}
-
-/// Accept a remote SDP offer, create an answer, and gather ICE candidates.
-///
-/// Returns `(sdp_answer, ice_candidates)`.
-pub async fn accept_offer_with_candidates(
-    pc: &RtcPeerConnection,
-    remote_sdp: &str,
-    remote_candidates: &[IceCandidateData],
-) -> io::Result<(String, Vec<IceCandidateData>)> {
-    let offer_desc = RtcSessionDescriptionInit::new(RtcSdpType::Offer);
-    offer_desc.set_sdp(remote_sdp);
-    set_remote_description(pc, &offer_desc).await?;
-
-    add_ice_candidates(pc, remote_candidates).await?;
-
-    let answer_js = await_js_promise(pc.create_answer()).await?;
-
-    let answer_sdp = js_sys::Reflect::get(&answer_js, &JsValue::from_str("sdp"))
-        .map_err(js_err)?
-        .as_string()
-        .ok_or_else(|| io::Error::other("SDP answer not a string"))?;
-
-    let desc = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-    desc.set_sdp(&answer_sdp);
-    set_local_description(pc, &desc).await?;
-
-    let candidates = gather_ice_candidates(pc).await?;
-    Ok((answer_sdp, candidates))
-}
-
-/// Apply a remote SDP answer and ICE candidates.
-pub async fn apply_answer(
-    pc: &RtcPeerConnection,
-    remote_sdp: &str,
-    remote_candidates: &[IceCandidateData],
-) -> io::Result<()> {
-    let desc = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-    desc.set_sdp(remote_sdp);
-    set_remote_description(pc, &desc).await?;
-    add_ice_candidates(pc, remote_candidates).await?;
     Ok(())
 }
 
@@ -258,27 +196,4 @@ pub async fn wait_for_datachannel_open(dc: &RtcDataChannel) -> io::Result<()> {
     drop(onerror);
 
     result
-}
-
-/// Wait for the remote peer to create a DataChannel (responder side).
-pub async fn wait_for_remote_datachannel(pc: &RtcPeerConnection) -> io::Result<RtcDataChannel> {
-    let (tx, rx) = oneshot::channel::<RtcDataChannel>();
-    let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
-
-    let cb = Closure::wrap(Box::new(move |event: web_sys::RtcDataChannelEvent| {
-        if let Some(tx) = tx.lock().unwrap().take() {
-            let _ = tx.send(event.channel());
-        }
-    }) as Box<dyn FnMut(web_sys::RtcDataChannelEvent)>);
-
-    pc.set_ondatachannel(Some(cb.as_ref().unchecked_ref()));
-
-    let dc = rx
-        .await
-        .map_err(|_| io::Error::other("ondatachannel dropped"))?;
-
-    pc.set_ondatachannel(None);
-    drop(cb);
-
-    Ok(dc)
 }
