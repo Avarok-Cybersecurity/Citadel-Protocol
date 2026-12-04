@@ -36,6 +36,9 @@ impl DeviceKey {
     }
 }
 
+mod stored;
+pub use stored::{STORED_LEN, STORED_VERSION};
+
 /// `server` less `local`, both Unix milliseconds.
 fn ahead(server: u64, local: u64) -> i64 {
     let diff = i128::from(server) - i128::from(local);

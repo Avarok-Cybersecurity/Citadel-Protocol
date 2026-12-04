@@ -16,7 +16,7 @@ mod client;
 mod grant;
 mod policy;
 
-pub use client::{DeviceKey, ResumeCredential};
+pub use client::{DeviceKey, ResumeCredential, STORED_LEN, STORED_VERSION};
 pub use grant::{ResumeGrant, ResumeGrantBody, GRANT_VERSION};
 pub use policy::ResumePolicy;
 
