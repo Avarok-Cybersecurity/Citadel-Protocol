@@ -5,9 +5,6 @@ use std::sync::Arc;
 use citadel_io::tokio::net::UdpSocket;
 use citadel_io::{ProtocolIO, ProtocolUpgrade, ServerMode, ThreadRng, UnreliableDatagram};
 use citadel_wire::exports::ClientConfig;
-use citadel_wire::quic::PathLiveness;
-
-use crate::proto::peer::direct_probe::DirectPathPolicy;
 
 use crate::proto::misc::native_config::{
     NativeOrderedReliableConfig, NativeP2PConfig, NativeSecureConfig, NativeServerModeExt,
@@ -23,8 +20,6 @@ pub struct NativeClientConfig {
     /// The rustls client configuration (verifier, roots, ALPN, etc.).
     pub config: Arc<ClientConfig>,
     accepts_any_certificate: bool,
-    /// How a direct P2P path is held, from the node's [`DirectPathPolicy`].
-    direct_path: PathLiveness,
 }
 
 impl NativeClientConfig {
@@ -33,7 +28,6 @@ impl NativeClientConfig {
         Self {
             config,
             accepts_any_certificate: false,
-            direct_path: conservative_direct_path(),
         }
     }
 
@@ -44,19 +38,7 @@ impl NativeClientConfig {
         Self {
             config: Arc::new(citadel_wire::quic::insecure::rustls_client_config()),
             accepts_any_certificate: true,
-            direct_path: conservative_direct_path(),
         }
-    }
-
-    /// Direct P2P paths held by `policy`: a QUIC keep-alive every probe interval, and demotion
-    /// to the relay once nothing (probe answer or ack) has come back for the shorter timeout.
-    pub fn with_direct_path(mut self, policy: DirectPathPolicy) -> io::Result<Self> {
-        self.direct_path = policy.liveness().map_err(io::Error::other)?;
-        Ok(self)
-    }
-
-    pub(crate) fn direct_path(&self) -> PathLiveness {
-        self.direct_path
     }
 
     /// Whether a connection demanding `verification` can be made with this configuration.
@@ -70,21 +52,6 @@ impl NativeClientConfig {
         }
         Ok(())
     }
-}
-
-/// [`DirectPathPolicy::CONSERVATIVE`], which the browser node also uses where none is configured.
-fn conservative_direct_path() -> PathLiveness {
-    DirectPathPolicy::CONSERVATIVE
-        .liveness()
-        .expect("the conservative policy holds a path")
-}
-
-/// The native client config behind `T::client_config_to_any`.
-pub(crate) fn native_client_config(
-    any: Option<Box<dyn std::any::Any + Send>>,
-) -> Option<NativeClientConfig> {
-    any.and_then(|c| c.downcast::<NativeClientConfig>().ok())
-        .map(|c| *c)
 }
 
 /// Default [`ProtocolIO`] implementation for native platforms.
@@ -195,7 +162,7 @@ impl ProtocolIO for NativeIO {
     }
 
     fn client_config_to_any(config: &NativeClientConfig) -> Option<Box<dyn std::any::Any + Send>> {
-        Some(Box::new(config.clone()))
+        Some(Box::new(config.config.clone()))
     }
 
     async fn bind_with_websocket(

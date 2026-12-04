@@ -154,10 +154,12 @@ pub(crate) mod native_p2p {
     use crate::proto::session::{CitadelSession, SessionAliveTracker};
     use crate::proto::state_container::VirtualConnectionType;
     use citadel_types::prelude::{SessionSecuritySettings, UdpMode};
+    use citadel_wire::exports::tokio_rustls::rustls;
     use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
     use citadel_wire::udp_traversal::linear::encrypted_config_container::HolePunchConfigContainer;
     use citadel_wire::udp_traversal::udp_hole_puncher::PunchBudget;
     use netbeam::sync::network_endpoint::NetworkEndpoint;
+    use std::sync::Arc;
 
     /// Seals and delivers a P2P QUIC stream as its connection's route: [`wrap_p2p_stream`]
     /// then [`attach_p2p_stream`] (`link::p2p`), the two steps the manager runs apart.
@@ -219,9 +221,10 @@ pub(crate) mod native_p2p {
         session_alive: SessionAliveTracker<R, T>,
         steps: Vec<crate::proto::peer::p2p_plan::TimedStep>,
     ) -> AttemptReport {
-        let Some(native) = crate::proto::misc::native_io::native_client_config(
-            T::client_config_to_any(&client_config),
-        ) else {
+        let Some(client_config) = T::client_config_to_any(&client_config)
+            .and_then(|c| c.downcast::<Arc<rustls::ClientConfig>>().ok())
+            .map(|c| *c)
+        else {
             log::warn!(target: "citadel", "P2P hole-punch requires native rustls client config");
             let unsupported = tried(
                 PathStage::Direct,
@@ -230,14 +233,24 @@ pub(crate) mod native_p2p {
             );
             return AttemptReport::nothing_attached(vec![unsupported]);
         };
+        let liveness = match session.direct_path.liveness() {
+            Ok(liveness) => liveness,
+            Err(err) => {
+                log::warn!(target: "citadel", "The node's direct-path policy cannot hold a QUIC path: {err}");
+                let unsupported = tried(
+                    PathStage::Direct,
+                    Err(StageFailure::Unsupported),
+                    Duration::ZERO,
+                );
+                return AttemptReport::nothing_attached(vec![unsupported]);
+            }
+        };
         let kernel_tx = &kernel_tx;
         let v_conn = peer_connection_type.as_virtual_connection();
         let relay_app = app.clone();
         let relay_session = session.clone();
         let relay_session_cid = session_cid.clone();
         let relay_nat_info = peer_nat_info.clone();
-        let liveness = native.direct_path();
-        let client_config = native.config;
         let relay_tls = client_config.clone();
 
         let process = move |punch_budget: PunchBudget| async move {

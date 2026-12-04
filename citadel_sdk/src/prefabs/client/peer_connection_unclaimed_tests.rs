@@ -67,6 +67,7 @@ async fn an_offer_to_a_connection_that_gave_up_its_receiver_is_declined() {
         let client = crate::test_common::node_builder()
             .with_link_manager(LinkManagerMode::Legacy)
             .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .build(kernel)
             .unwrap();

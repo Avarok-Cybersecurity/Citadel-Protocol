@@ -70,8 +70,6 @@ pub struct WasmClientConfig {
     /// [`PageRtcHost`]: super::wasm_rtc_page::PageRtcHost
     /// [`NoRtcHost`]: super::wasm_rtc_host::NoRtcHost
     pub rtc_host: std::sync::Arc<dyn super::wasm_rtc_host::RtcHost>,
-    /// When a direct P2P route earns traffic and when it is demoted (`peer::direct_probe`).
-    pub direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
 }
 
 #[derive(Clone, Debug)]
@@ -200,7 +198,6 @@ impl ProtocolIO for WasmIO {
             // The SDK's browser default has always held WebRTC in the node's own realm. A node
             // in a Worker has no RtcPeerConnection and must configure its host explicitly.
             rtc_host: std::sync::Arc::new(super::wasm_rtc_page::PageRtcHost),
-            direct_path: crate::proto::peer::direct_probe::DirectPathPolicy::CONSERVATIVE,
         })
     }
 

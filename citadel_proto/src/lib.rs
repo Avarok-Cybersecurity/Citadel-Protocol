@@ -599,7 +599,7 @@ pub mod prelude {
     pub use crate::proto::misc::wasm_rtc_page::PageRtcHost;
     #[cfg(target_family = "wasm")]
     pub use crate::proto::misc::wasm_stream::{WasmStream, WasmWebSocketStream};
-    pub use crate::proto::peer::direct_probe::DirectPathPolicy;
+    pub use crate::proto::peer::direct_probe::{DirectPathPolicy, PRODUCTION_DIRECT_PATH_POLICY};
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 

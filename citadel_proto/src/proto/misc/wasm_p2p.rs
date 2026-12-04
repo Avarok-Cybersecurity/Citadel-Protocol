@@ -15,14 +15,6 @@ use crate::proto::peer::peer_crypt::WebRtcSignalingPayload;
 
 #[allow(private_interfaces)]
 impl super::platform_ops::PlatformOps for WasmIO {
-    fn with_direct_path(
-        mut config: Self::ClientConfig,
-        policy: crate::proto::peer::direct_probe::DirectPathPolicy,
-    ) -> std::io::Result<Self::ClientConfig> {
-        config.direct_path = policy;
-        Ok(config)
-    }
-
     /// A browser's transports belong to the browser, which follows address changes itself.
     fn track_client_transport(
         stream: &Self::Stream,
@@ -73,7 +65,7 @@ impl super::platform_ops::PlatformOps for WasmIO {
             // Who holds the RTCPeerConnection: this realm, a page reached from a Worker, or
             // nobody (the relay stays). The node's configuration says which.
             let rtc_host = session.client_config.rtc_host.clone();
-            let direct_path = session.client_config.direct_path;
+            let direct_path = session.direct_path;
 
             // Register signaling channel for this peer
             let (sig_tx, mut sig_rx) = citadel_io::tokio::sync::mpsc::unbounded_channel();
@@ -197,17 +189,12 @@ impl super::platform_ops::PlatformOps for WasmIO {
             )
         } else {
             let stream_holder = std::sync::Arc::new(std::sync::Mutex::new(Some(stream)));
-            let direct_path = existing_client_config.as_ref().map_or(
-                crate::proto::peer::direct_probe::DirectPathPolicy::CONSERVATIVE,
-                |config| config.direct_path,
-            );
             let cfg = super::wasm_io::WasmClientConfig {
                 use_tls: false,
                 endpoint: None,
                 pre_built_stream: Some(stream_holder),
                 // A serverless node was handed its one stream by the page that built it.
                 rtc_host: std::sync::Arc::new(super::wasm_rtc_page::PageRtcHost),
-                direct_path,
             };
             (None, Some(cfg), crate::prelude::NodeType::Peer)
         }

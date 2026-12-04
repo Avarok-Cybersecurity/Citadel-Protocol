@@ -23,7 +23,7 @@
 //! let builder = DefaultNodeBuilder::default()
 //!     .with_link_manager(LinkManagerMode::Legacy)
 //!     .with_node_type(NodeType::Server(SocketAddr::from_str("0.0.0.0:25021").unwrap()))
-//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //!     .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //!     .with_backend(BackendType::InMemory);
 //! ```
@@ -190,15 +190,10 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
         let server_services_cfg = None;
         let server_misc_settings =
             with_transient_accounts(self.server_misc_settings.take(), self.transient_accounts)?;
-        let client_config = match (self.client_tls_config.take(), self.direct_path.take()) {
-            (config, None) => config,
-            (Some(config), Some(policy)) => Some(T::with_direct_path(config, policy)?),
-            (None, Some(_)) => anyhow::bail!(
-                "a direct-path policy is applied to the client's TLS config: set the TLS roots too"
-            ),
-        };
+        let client_config = self.client_tls_config.take();
         let kernel_executor_settings = self.kernel_executor_settings.take().unwrap_or_default();
         let stun_servers = StunServers::required(self.stun_servers.take())?;
+        let direct_path = required_direct_path(self.direct_path)?;
         let turn_servers = self.turn_servers.take();
         let underlying_proto = self.underlying_protocol.take();
         let server_only_session_init_settings = with_keep_alive(
@@ -287,6 +282,7 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
                     kernel_executor_settings,
                     stun_servers,
                     turn_servers,
+                    direct_path,
                     max_security_level,
                     revfs_keys,
                     p2p_kex_identity,
@@ -396,18 +392,6 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
             self.services = Some(cfg);
             self.services.as_mut().unwrap()
         }
-    }
-
-    /// When this node trusts a direct P2P path and when it demotes one to the server relay (see
-    /// [`DirectPathPolicy`](citadel_proto::prelude::DirectPathPolicy)). Applied to the client's
-    /// TLS config, so a node that sets it also sets its TLS roots; without it the SDK uses
-    /// `DirectPathPolicy::CONSERVATIVE`.
-    pub fn with_direct_path(
-        &mut self,
-        policy: citadel_proto::prelude::DirectPathPolicy,
-    ) -> &mut Self {
-        self.direct_path = Some(policy);
-        self
     }
 
     /// The STUN servers this node learns its NAT mapping from: required, for every node type.
@@ -659,6 +643,7 @@ mod tests {
             .with_kernel_executor_settings(kernel_settings.clone())
             .with_insecure_skip_cert_verification()
             .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .with_native_certs()
             .await
@@ -690,8 +675,11 @@ mod stun_tests;
 #[path = "node_builder_link_manager_tests.rs"]
 mod link_manager_tests;
 
+#[path = "node_builder_direct_path.rs"]
+mod direct_path;
 #[path = "node_builder_path_policy.rs"]
 mod path_policy;
+use direct_path::required_direct_path;
 #[path = "node_builder_server_limits.rs"]
 mod server_limits;
 use path_policy::{check_path_policy, server_settings};

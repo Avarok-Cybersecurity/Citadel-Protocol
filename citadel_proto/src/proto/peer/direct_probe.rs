@@ -75,6 +75,11 @@ impl DirectPathPolicy {
     }
 }
 
+/// The direct-path policy every production node is built with: the agent (desktop and in-page),
+/// the native workspace server and the hosted tenant server. The conservative values, named for
+/// the role so production code states which policy it runs.
+pub const PRODUCTION_DIRECT_PATH_POLICY: DirectPathPolicy = DirectPathPolicy::CONSERVATIVE;
+
 /// Why a promoted direct route was demoted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoteReason {

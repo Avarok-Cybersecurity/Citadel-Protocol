@@ -189,13 +189,6 @@ pub trait PlatformOps: ProtocolIO {
     /// Moves the pre-established stream into either a listener (server role)
     /// or a client config with a pre-built stream (client role), returning
     /// the correct associated types for the generic `build()` pipeline.
-    /// `config` with its direct P2P paths held by `policy` (probe-gated in a browser, QUIC
-    /// keep-alive and idle timeout natively). Refused when the platform cannot hold a path so.
-    fn with_direct_path(
-        config: Self::ClientConfig,
-        policy: crate::proto::peer::direct_probe::DirectPathPolicy,
-    ) -> std::io::Result<Self::ClientConfig>;
-
     #[cfg(target_family = "wasm")]
     fn setup_serverless_transport(
         stream: super::wasm_stream::WasmStream,
