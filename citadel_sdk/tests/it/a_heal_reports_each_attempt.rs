@@ -7,9 +7,10 @@
 
 #[cfg(all(test, feature = "localhost-testing"))]
 mod tests {
+    use crate::common::heal_steps::Observed;
     use crate::common::link_kill::KillableProxy;
     use citadel_io::tokio;
-    use citadel_io::tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+    use citadel_io::tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
     use citadel_io::tokio::sync::Notify;
     use citadel_sdk::prefabs::client::single_connection::SingleClientServerConnectionKernel;
     use citadel_sdk::prefabs::client::ServerConnectionSettingsBuilder;
@@ -19,39 +20,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use uuid::Uuid;
-
-    /// A kernel that shows its heal steps to the test and hands everything to `inner`.
-    struct Observed<K> {
-        inner: K,
-        steps: UnboundedSender<LinkHealEvent>,
-    }
-
-    #[async_trait]
-    impl<K: NetKernel<StackedRatchet>> NetKernel<StackedRatchet> for Observed<K> {
-        fn load_remote(&mut self, remote: NodeRemote<StackedRatchet>) -> Result<(), NetworkError> {
-            self.inner.load_remote(remote)
-        }
-
-        async fn on_start(&self) -> Result<(), NetworkError> {
-            self.inner.on_start().await
-        }
-
-        async fn on_node_event_received(
-            &self,
-            message: NodeResult<StackedRatchet>,
-        ) -> Result<(), NetworkError> {
-            if let NodeResult::LinkHeal(event) = &message {
-                self.steps
-                    .send(event.clone())
-                    .expect("the test stopped listening");
-            }
-            self.inner.on_node_event_received(message).await
-        }
-
-        async fn on_stop(&mut self) -> Result<(), NetworkError> {
-            self.inner.on_stop().await
-        }
-    }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Script {
@@ -80,13 +48,16 @@ mod tests {
         citadel_logging::setup_log();
         let server_clock = ManualClock::new();
         let client_clock = ManualClock::new();
-        let server_ended = Arc::new(Notify::new());
-        let ended = server_ended.clone();
+        // `server_told`: the cut lands on a login both ends concluded (one whose end was lost is
+        // `a_reattach_completes_a_login_whose_ack_was_lost`).
+        let (server_ended, server_told) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (ended, told) = (server_ended.clone(), server_told.clone());
         let server_links = citadel_sdk::test_common::managed(server_clock.clone());
         let (server, server_addr) = server_info_reactive::<_, _, StackedRatchet>(
             move |mut connection| {
-                let ended = ended.clone();
+                let (ended, told) = (ended.clone(), told.clone());
                 async move {
+                    told.notify_one();
                     let (mut tx, mut rx) = connection.take_channel().unwrap().split();
                     while let Some(msg) = rx.next().await {
                         tx.send(msg).await?;
@@ -122,6 +93,9 @@ mod tests {
             .unwrap(),
             move |mut conn| async move {
                 let (mut tx, mut rx) = conn.take_channel().unwrap().split();
+                let told = tokio::time::timeout(Duration::from_secs(30), server_told.notified());
+                told.await
+                    .expect("the server's application never had the session");
                 proxy_c.refuse(true);
                 proxy_c.cut();
                 let seen = play(

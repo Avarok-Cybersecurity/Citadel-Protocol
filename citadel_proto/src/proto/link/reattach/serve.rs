@@ -9,6 +9,7 @@ use crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor;
 use crate::proto::link::{login_deadline, ManagedLinks};
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
+use crate::proto::packet_processor::connect_concluded::conclude_on_reattach;
 use crate::proto::session::CitadelSession;
 use crate::proto::session_manager::CitadelSessionManager;
 use crate::proto::session_resume::ResumeToken;
@@ -63,7 +64,9 @@ pub(crate) async fn serve<R: Ratchet, T: PlatformOps>(
         (ReattachAnswer::Reattached(_), Some(session)) => {
             if !session.link.offer(stream) {
                 log::warn!(target: "citadel", "C2S session {} ended before its reattached stream reached it", frame.binding.cid);
+                return Ok(());
             }
+            conclude_on_reattach(&session).await;
         }
         (answer, _) => {
             log::info!(target: "citadel", "Reattach for {} answered {answer:?}", frame.binding.cid)

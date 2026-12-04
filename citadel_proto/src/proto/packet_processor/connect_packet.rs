@@ -32,13 +32,13 @@
 //! - `SessionSecuritySettings`: Configures connection security
 //!
 
+use super::connect_concluded::conclude_login;
 use super::includes::*;
 use crate::error::NetworkError;
 use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::{ConnectFail, ConnectSuccess, MailboxDelivery};
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
-use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
 use crate::proto::packet_processor::primary_group_packet::get_orientation_safe_ratchet;
 use crate::proto::peer::peer_layer::MailboxTransfer;
 use crate::proto::pq_sign_in;
@@ -594,34 +594,8 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
             packet_flags::cmd::aux::do_connect::SUCCESS_ACK => {
                 log::trace!(target: "citadel", "RECV SUCCESS_ACK");
                 if session.is_server {
-                    let signal = inner_mut_state!(session.state_container)
-                        .get_endpoint_container_mut(C2S_IDENTITY_CID)?
-                        .channel_signal
-                        .take()
-                        .ok_or(error!(ErrorCode::ConnectChannelSignalMissing))?;
-                    // The client has the mail its login carried: it is no longer held.
-                    let mail = std::mem::take(
-                        &mut inner_mut_state!(session.state_container)
-                            .connect_state
-                            .mail_awaiting_ack,
-                    );
-                    if !mail.is_empty() {
-                        let cid = session
-                            .session_cid
-                            .get()
-                            .ok_or_else(|| error!(ErrorCode::StateImplicatedCidNotLoaded))?;
-                        if let Err(err) = session
-                            .hypernode_peer_layer
-                            .acknowledge_mail(cid, &mail)
-                            .await
-                        {
-                            log::error!(target: "citadel", "Confirmed mail for {cid} stays held and will be delivered again: {err}");
-                        }
-                    }
-                    // The server's application never hears of a recovery session.
-                    if !pq_sign_in::restrict::is_recovery(session) {
-                        session.send_to_kernel(signal)?;
-                        prompt_member_to_restore_groups(session, &ratchet, security_level).await?;
+                    if !conclude_login(session, &ratchet, security_level).await? {
+                        return Err(error!(ErrorCode::ConnectChannelSignalMissing));
                     }
                     Ok(PrimaryProcessorResult::Void)
                 } else {
@@ -637,80 +611,6 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
     };
 
     to_concurrent_processor!(task)
-}
-
-/// Server side, once the client has acknowledged its connect (so it is ready to process group
-/// packets): ask it to rejoin every group that still lists it as a member.
-///
-/// Group keys live only in the member's session state, so a re-established session has none, while
-/// the membership recorded here outlives the old session and the relay keeps forwarding the group's
-/// ciphertext to it. Without this prompt every such message is undecryptable, and the owner is told
-/// the send succeeded. The member answers with a fresh KeyPackage and the owner re-adds it, so the
-/// relay sees nothing it does not see on an ordinary join.
-///
-/// Each prompt carries a ticket of its own, never the connect request's. The member opens the
-/// restored group channel on the prompt's ticket, and its kernel delivers a result to whichever
-/// listener holds that ticket: on the connect ticket, that is the connect request's listener,
-/// which has already read its result and discards the channel when it is dropped.
-async fn prompt_member_to_restore_groups<R: Ratchet, T: PlatformOps>(
-    session: &CitadelSession<R, T>,
-    ratchet: &R,
-    security_level: SecurityLevel,
-) -> Result<(), NetworkError> {
-    let cid = session
-        .session_cid
-        .get()
-        .ok_or_else(|| error!(ErrorCode::StateImplicatedCidNotLoaded))?;
-    let peer_layer = &session.hypernode_peer_layer;
-    // Groups this cid owns now (created, or succeeded to while it was away): the owner resumes or
-    // re-founds each one first, and the members are prompted once it has (see `RestoreOwnership`).
-    let owned = peer_layer.list_message_groups_for(cid).await;
-    for key in owned {
-        let Some(tree) = peer_layer.group_tree(key).await else {
-            continue;
-        };
-        log::info!(target: "citadel", "Asking {cid} to restore its ownership of {key:?} after (re)connecting");
-        let ticket = Ticket::default();
-        let packet = packet_crafter::peer_cmd::craft_group_message_packet(
-            ratchet,
-            &GroupBroadcast::RestoreOwnership { key, tree },
-            ticket,
-            C2S_IDENTITY_CID,
-            session.time_tracker.get_global_time_ns(),
-            security_level,
-        );
-        // One group's packet failing to craft must not stop the others, or the connect.
-        match packet {
-            Ok(packet) => session.send_to_primary_stream(Some(ticket), packet)?,
-            Err(err) => {
-                log::warn!(target: "citadel", "Unable to ask {cid} to RestoreOwnership {key:?}: {err}")
-            }
-        }
-    }
-    let groups = peer_layer.list_message_groups_with_member(cid).await;
-    for key in groups {
-        let Some((tree, owner)) = peer_layer.group_tree_and_owner(key).await else {
-            continue;
-        };
-        log::info!(target: "citadel", "Asking {cid} to restore its membership of {key:?} after (re)connecting");
-        let ticket = Ticket::default();
-        let packet = packet_crafter::peer_cmd::craft_group_message_packet(
-            ratchet,
-            &GroupBroadcast::RestoreMembership { key, tree, owner },
-            ticket,
-            C2S_IDENTITY_CID,
-            session.time_tracker.get_global_time_ns(),
-            security_level,
-        );
-        // One group's packet failing to craft must not stop the others, or the connect.
-        match packet {
-            Ok(packet) => session.send_to_primary_stream(Some(ticket), packet)?,
-            Err(err) => {
-                log::warn!(target: "citadel", "Unable to ask {cid} to RestoreMembership {key:?}: {err}")
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Admits a login that has just passed connect STAGE0 — the static device key at SYN, the fresh
