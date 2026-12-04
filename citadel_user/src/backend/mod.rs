@@ -60,6 +60,9 @@ use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user;
 use citadel_types::user::MutualPeer;
 
+/// One write of an account's file at a time
+#[cfg(any(feature = "filesystem", feature = "opfs"))]
+mod account_write_order;
 /// Async file I/O abstraction trait
 pub mod file_io;
 /// File I/O backend implementation (supports filesystem and OPFS)

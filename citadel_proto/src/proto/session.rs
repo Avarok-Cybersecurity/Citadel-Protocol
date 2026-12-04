@@ -664,11 +664,11 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         feature = "localhost-testing",
         tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Debug))
     )]
-    pub async fn execute(
+    pub(crate) async fn execute(
         &self,
         primary_stream: T::Stream,
         peer_addr: SocketAddr,
-        preface: Option<BytesMut>,
+        preface: Option<crate::proto::link::reattach::frame::Preface>,
     ) -> Result<Option<u64>, (NetworkError, Option<u64>)> {
         log::trace!(target: "citadel", "HdpSession is executing ...");
         let this = self.clone();
