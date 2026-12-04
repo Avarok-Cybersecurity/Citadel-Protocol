@@ -150,6 +150,15 @@ on both ends.
   a fresh sign-in at once instead of waiting on an answer it cannot read
   (`frame_v1_tests.rs`).
 - A legacy node (`LinkManagerMode::Legacy`) has no ledger and journals nothing.
+- In practice a 0.12.9 agent never runs against the journal. Each patch release raises
+  `version_gate::OLDEST_PEER_PROTOCOL_VERSION` to itself, so a 0.12.10 server refuses a 0.12.9
+  node by name (`ProtocolVersionUnsupported`) at its first handshake. The workspace UI tells
+  that agent's user to update it rather than report an outage: 0.12.10 is on its
+  `PROTOCOL_STEPS_WITH_AN_UPDATE_NOTICE`, and the workspace server's
+  `a_protocol_step_ships_with_its_update_notice` holds a server build to that list. The v1
+  reattach answer covers only the window before that refusal: a 0.12.9 client whose session
+  was held by a server that has since been upgraded, and which tries to reattach rather than
+  sign in.
 
 ## What it does not cover
 
