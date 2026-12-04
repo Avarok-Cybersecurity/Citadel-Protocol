@@ -58,6 +58,7 @@ mod sqlite_host;
 mod steps;
 
 mod a_cleanly_closed_link_frees_its_session;
+mod a_dead_path_is_healed_on_request;
 mod a_dial_back_during_the_first_exchange_connects_both_ends;
 mod a_dial_over_a_live_link_is_answered;
 mod a_disconnect_reason_crosses_the_server;

@@ -20,8 +20,8 @@ use crate::proto::session_resume::ResumeToken;
 use crate::proto::traffic::meter::StreamMeter;
 use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
-use citadel_io::tokio::sync::broadcast;
 use citadel_io::tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use citadel_io::tokio::sync::{broadcast, Notify};
 use citadel_io::NetworkError;
 use citadel_wire::exports::Connection;
 use futures::StreamExt;
@@ -35,6 +35,8 @@ pub(crate) struct SessionLink<T: PlatformOps> {
     attempts: AtomicU64,
     /// Client side: how the server was dialled, to dial it again the same way.
     dial: Option<HealDial>,
+    /// Ends the stream the session runs on as though it dropped ([`SessionLink::repath`]).
+    repath: Notify,
 }
 
 impl<T: PlatformOps> SessionLink<T> {
@@ -45,6 +47,7 @@ impl<T: PlatformOps> SessionLink<T> {
             incoming: DualRwLock::from(Some(incoming)),
             attempts: AtomicU64::new(0),
             dial,
+            repath: Notify::new(),
         }
     }
 
@@ -57,6 +60,12 @@ impl<T: PlatformOps> SessionLink<T> {
     /// The next attempt number a reattach proof binds: strictly increasing for the session.
     pub(crate) fn next_attempt(&self) -> u64 {
         self.attempts.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Ends the stream the session runs on now, as a dropped one ends: for a path found dead that
+    /// neither end has heard end. A session between streams (healing) has none to end.
+    pub(crate) fn repath(&self) {
+        self.repath.notify_waiters();
     }
 
     pub(crate) fn dial(&self) -> Option<&HealDial> {
@@ -201,6 +210,7 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         obfuscator,
         meter.clone(),
     );
+    let repath = session.link.repath.notified();
     let displaced = async {
         match incoming.as_mut() {
             Some(incoming) => incoming.recv().await,
@@ -219,6 +229,7 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
             Err(err) => Ended::Stream(Err(err)),
         },
         res = stopper.recv() => Ended::Deliberate(res.map(|_| ()).map_err(|err| NetworkError::generic(err.to_string()))),
+        () = repath => Ended::Stream(Err(NetworkError::msg("the path was found dead"))),
         Some(stream) = displaced => Ended::Displaced(stream),
         res = reader => Ended::Stream(res),
     }

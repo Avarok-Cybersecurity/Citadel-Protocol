@@ -643,6 +643,7 @@ pub mod prelude {
     pub use crate::proto::remote::Ticket;
     pub use crate::proto::server_probe::{ServerProbeOutcome, ServerProbeResult};
     pub use crate::proto::session_ledger::SessionFootprint;
+    pub use crate::proto::session_repath::RepathResult;
     pub use crate::proto::state_container::VirtualTargetType;
     pub use crate::proto::traffic::{ByteCount, NodeTrafficSnapshot, PathBytesSnapshot};
     /// The oldest protocol version this build takes part with: a node on an older one is refused
