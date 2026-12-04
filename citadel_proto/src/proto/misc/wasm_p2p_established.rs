@@ -21,11 +21,10 @@ pub(super) fn on_datachannel_established<
     session_security_settings: citadel_types::proto::SessionSecuritySettings,
 ) -> Result<(), crate::error::NetworkError> {
     let EstablishedChannels {
-        reliable: dc,
-        unreliable: udp_dc,
-        pc,
+        reliable,
+        unreliable: udp_channel,
     } = channels;
-    let stream = super::wasm_stream::WasmStream::DataChannel(WasmDataChannelStream::new(dc, pc));
+    let stream = super::wasm_stream::WasmStream::DataChannel(WasmDataChannelStream::new(reliable));
     let (sink, source) = super::safe_split_stream(stream);
     let (p2p_tx, p2p_rx) = crate::proto::outbound_sender::unbounded();
     let p2p_tx = crate::proto::outbound_sender::OutboundPrimaryStreamSender::from(p2p_tx);
@@ -118,13 +117,15 @@ pub(super) fn on_datachannel_established<
         let _ = state.end_virtual_connection(peer_cid);
     });
 
-    if let Some(udp_dc) = udp_dc {
+    if let Some(udp_channel) = udp_channel {
         use super::udp_internal_interface::{UdpSplittableTypes, WebRtcDataChannelConnector};
         use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
         let sentinel = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
         let peer_addr = TargettedSocketAddr::new_invariant(sentinel);
         let conn = UdpSplittableTypes::WebRtc(WebRtcDataChannelConnector::new(
-            udp_dc, sentinel, peer_addr,
+            udp_channel,
+            sentinel,
+            peer_addr,
         ));
         let v_target = crate::proto::state_container::VirtualConnectionType::LocalGroupPeer {
             session_cid: session_cid_val,

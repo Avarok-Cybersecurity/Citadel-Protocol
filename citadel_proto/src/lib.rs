@@ -594,6 +594,10 @@ pub mod prelude {
     #[cfg(target_family = "wasm")]
     pub use crate::proto::misc::wasm_io::*;
     #[cfg(target_family = "wasm")]
+    pub use crate::proto::misc::wasm_rtc_host::*;
+    #[cfg(target_family = "wasm")]
+    pub use crate::proto::misc::wasm_rtc_page::PageRtcHost;
+    #[cfg(target_family = "wasm")]
     pub use crate::proto::misc::wasm_stream::{WasmStream, WasmWebSocketStream};
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
