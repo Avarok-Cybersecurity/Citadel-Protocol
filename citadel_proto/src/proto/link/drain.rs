@@ -96,6 +96,50 @@ mod tests {
         assert!(settled.await.unwrap());
     }
 
+    #[tokio::test]
+    async fn a_stop_with_no_stream_is_flushed_once_its_senders_drain() {
+        let drain = OutboundDrain::new();
+        let sender = drain.sender();
+        let flushed = citadel_io::spawn({
+            let drain = drain.clone();
+            async move { drain.flushed(None).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !flushed.is_finished(),
+            "flushed with a sender still draining"
+        );
+        drop(sender);
+        assert!(flushed.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_stop_waits_for_the_writer_to_flush_what_was_queued() {
+        use crate::proto::outbound_sender::{
+            unbounded, OutboundPacket, OutboundPrimaryStreamSender,
+        };
+        use futures::StreamExt;
+        let (tx, rx) = unbounded();
+        let stream = OutboundPrimaryStreamSender::from(tx);
+        let mut writer = crate::proto::outbound_sender::OutboundPrimaryStreamReceiver::from(rx);
+        let drain = OutboundDrain::new();
+        let flushed = citadel_io::spawn(async move { drain.flushed(Some(stream)).await });
+        let Some(OutboundPacket::Flush(ack)) = writer.0.next().await else {
+            panic!("the stop did not ask the writer to flush");
+        };
+        assert!(!flushed.is_finished(), "flushed before the writer did");
+        ack.send(()).unwrap();
+        assert!(flushed.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_stop_whose_writer_is_gone_is_not_flushed() {
+        let (tx, rx) = crate::proto::outbound_sender::unbounded();
+        drop(rx);
+        let stream = crate::proto::outbound_primary::OutboundPrimaryStreamSender::from(tx);
+        assert!(!OutboundDrain::new().flushed(Some(stream)).await);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_sender_that_never_drains_ends_the_wait_at_the_deadline() {
         let drain = OutboundDrain::new();
