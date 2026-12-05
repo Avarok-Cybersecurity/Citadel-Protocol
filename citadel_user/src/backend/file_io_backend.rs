@@ -5,6 +5,7 @@
 //! filesystem and OPFS persistence through the same code path.
 
 use crate::account_loader::load_cnac_files;
+use crate::backend::account_write_order::AccountWriteOrder;
 use crate::backend::file_io::FileIO;
 use crate::backend::memory::MemoryBackend;
 use crate::backend::BackendConnection;
@@ -46,6 +47,8 @@ pub struct FileIOBackend<R: Ratchet, Fcm: Ratchet> {
     /// A CID is marked when its save fails and cleared when one succeeds, so the
     /// skips are disabled for exactly as long as the file may be stale.
     stale_on_disk: Arc<parking_lot::RwLock<std::collections::HashSet<u64>>>,
+    /// Each account's turn to write its file, so the file is always the latest snapshot.
+    write_order: Arc<AccountWriteOrder>,
 }
 
 impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
@@ -57,6 +60,7 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
             directory_store: None,
             file_io,
             stale_on_disk: Arc::new(parking_lot::RwLock::new(std::collections::HashSet::new())),
+            write_order: Arc::new(AccountWriteOrder::default()),
         }
     }
 }
@@ -79,8 +83,10 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
 
     #[allow(unused_results)]
     async fn save_cnac(&self, cnac: &ClientNetworkAccount<R, Fcm>) -> Result<(), AccountError> {
-        let bytes = cnac.generate_proper_bytes()?;
         let cid = cnac.get_cid();
+        // The snapshot is taken in the account's turn, so the write that lands last took it last.
+        let _turn = self.write_order.turn(cid).await;
+        let bytes = cnac.generate_proper_bytes()?;
         let path = self.generate_cnac_local_save_path(cid, cnac.is_personal());
         let path_str = path.to_string_lossy();
         self.file_io.write_file(&path_str, &bytes).await?;
@@ -117,10 +123,15 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
                 cnac.get_hyperlan_peer_list().unwrap_or_default(),
             )
         };
-        self.memory_backend.delete_cnac_by_cid(cid).await?;
-        let path = self.generate_cnac_local_save_path(cid, is_personal);
-        let path_str = path.to_string_lossy();
-        self.file_io.remove_file(&path_str).await?;
+        {
+            // In the account's turn, so no write already under way puts the file back.
+            let _turn = self.write_order.turn(cid).await;
+            self.memory_backend.delete_cnac_by_cid(cid).await?;
+            let path = self.generate_cnac_local_save_path(cid, is_personal);
+            let path_str = path.to_string_lossy();
+            self.file_io.remove_file(&path_str).await?;
+        }
+        self.write_order.forget(cid);
         // The memory backend removed the account from its peers' accounts; their files still
         // list it until they are written again, and would bring it back at the next load.
         for peer in peers {
