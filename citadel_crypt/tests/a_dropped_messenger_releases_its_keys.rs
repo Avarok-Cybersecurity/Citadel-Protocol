@@ -37,6 +37,20 @@ const RELEASED_WITHIN: Duration = Duration::from_secs(10);
 
 /// Two connected managers, plus a `Weak` to each side's toolset.
 fn managers() -> (Mgr, Mgr, Vec<Weak<impl Sized>>) {
+    let (ca, cb, weaks) = cryptos();
+    let (tx_a, rx_b) = unbounded();
+    let (tx_b, rx_a) = unbounded();
+    let ma: Mgr = RatchetManager::new(Box::new(tx_a), Box::new(rx_a), ca, PSKS);
+    let mb: Mgr = RatchetManager::new(Box::new(tx_b), Box::new(rx_b), cb, PSKS);
+    (ma, mb, weaks)
+}
+
+/// Both sides' session crypto, plus a `Weak` to each side's toolset.
+fn cryptos() -> (
+    PeerSessionCrypto<R>,
+    PeerSessionCrypto<R>,
+    Vec<Weak<impl Sized>>,
+) {
     let opts = ConstructorOpts::new_vec_init(
         EncryptionAlgorithm::AES_GCM_256 + KemAlgorithm::MlKem768Fips203,
         SecurityLevel::Standard,
@@ -48,11 +62,7 @@ fn managers() -> (Mgr, Mgr, Vec<Weak<impl Sized>>) {
     let ca = PeerSessionCrypto::new(Toolset::new(10, a.finish().unwrap()), true);
     let cb = PeerSessionCrypto::new(Toolset::new(20, b.finish().unwrap()), false);
     let weaks = vec![Arc::downgrade(ca.toolset()), Arc::downgrade(cb.toolset())];
-    let (tx_a, rx_b) = unbounded();
-    let (tx_b, rx_a) = unbounded();
-    let ma: Mgr = RatchetManager::new(Box::new(tx_a), Box::new(rx_a), ca, PSKS);
-    let mb: Mgr = RatchetManager::new(Box::new(tx_b), Box::new(rx_b), cb, PSKS);
-    (ma, mb, weaks)
+    (ca, cb, weaks)
 }
 
 /// Waits until no toolset can be upgraded, failing at the deadline.
@@ -88,6 +98,7 @@ async fn messenger_teardown(secrecy_mode: SecrecyMode) {
             secrecy_mode,
             None,
             Arc::new(AtomicBool::new(true)),
+            tokio::sync::mpsc::unbounded_channel().0,
         )
     };
     let (la, lb) = (messenger(ma), messenger(mb));
@@ -120,6 +131,7 @@ async fn a_held_messenger_ends_with_its_connection() {
         SecrecyMode::BestEffort,
         None,
         Arc::new(AtomicBool::new(true)),
+        tokio::sync::mpsc::unbounded_channel().0,
     )
     .split();
     let _b = RatchetManagerMessengerLayer::new(
@@ -127,6 +139,7 @@ async fn a_held_messenger_ends_with_its_connection() {
         SecrecyMode::BestEffort,
         None,
         Arc::new(AtomicBool::new(true)),
+        tokio::sync::mpsc::unbounded_channel().0,
     );
     let _ = ka.shutdown();
     let _ = kb.shutdown();
@@ -134,5 +147,34 @@ async fn a_held_messenger_ends_with_its_connection() {
     assert!(
         matches!(ended, Ok(None)),
         "a held messenger still runs {RELEASED_WITHIN:?} after its connection ended"
+    );
+}
+
+/// A Perfect-mode message queued behind a rekey the peer never answers was accepted by its send.
+/// When the connection ends it is handed back to the messenger's owner, not dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_queued_at_teardown_is_handed_back() {
+    // A peer that is there but answers nothing: the first send's rekey stays pending.
+    let (ca, _cb, _weaks) = cryptos();
+    let (tx_a, _unread) = unbounded();
+    let (_silent, rx_a) = unbounded();
+    let ma: Mgr = RatchetManager::new(Box::new(tx_a), Box::new(rx_a), ca, PSKS);
+    let ka = ma.clone();
+    let (unsent_tx, mut unsent) = tokio::sync::mpsc::unbounded_channel();
+    let (mut tx, _rx) = RatchetManagerMessengerLayer::new(
+        ma,
+        SecrecyMode::Perfect,
+        None,
+        Arc::new(AtomicBool::new(true)),
+        unsent_tx,
+    )
+    .split();
+    tx.send("rides the rekey".to_string()).await.unwrap();
+    tx.send("queued behind it".to_string()).await.unwrap();
+    let _ = ka.shutdown();
+    let handed_back = tokio::time::timeout(RELEASED_WITHIN, unsent.recv()).await;
+    assert_eq!(
+        handed_back.expect("nothing was handed back").as_deref(),
+        Some("queued behind it")
     );
 }

@@ -229,27 +229,18 @@ impl<R: Ratchet> StateContainerInner<R> {
         p2p_connection_id: Ticket,
         peer_protocol_version: Option<u32>,
     ) -> Result<PeerChannel<R>, NetworkError> {
-        let (tx_ratchet_manager_to_outbound, mut rx_from_ratchet_manager_to_outbound) = unbounded();
+        let (tx_ratchet_manager_to_outbound, rx_from_ratchet_manager_to_outbound) = unbounded();
         let (tx_to_outbound, rx_for_outbound) =
             crate::proto::outbound_sender::channel(MAX_OUTGOING_UNPROCESSED_REQUESTS); // Put backpressure on requests
         let (rekey_tx, mut rekey_rx) = tokio::sync::mpsc::unbounded_channel::<R>();
-        // Take messages from the ratchet manager , forward it to the dedicated outbound sender
-        let task_outbound = async move {
-            while let Some(ratchet_layer_message) = rx_from_ratchet_manager_to_outbound.recv().await
-            {
-                // TODO: Streamline and just send the message here, copying the logic from session.rs where the corresponding
-                // SessionRequest is handled in the spawn_message_sender_function near line
-                if let Err(err) = tx_to_outbound
-                    .send(SessionRequest::SendMessage(ratchet_layer_message))
-                    .await
-                {
-                    citadel_logging::error!(target: "citadel", "Failed to send secure protocol packet for {virtual_connection_type}: {err:?}");
-                    break;
-                }
-            }
-
-            citadel_logging::warn!(target: "citadel", "Outbound ratchet task for {virtual_connection_type} ended");
-        };
+        // Ratchet manager's messages, to the outbound sender
+        let task_outbound = crate::proto::session_unsent::forward_to_sender(
+            rx_from_ratchet_manager_to_outbound,
+            tx_to_outbound,
+            inner!(sess.stopper_tx).subscribe(),
+            self.kernel_tx.clone(),
+            virtual_connection_type,
+        );
 
         let kernel_tx = self.kernel_tx.clone();
         let session_cid = virtual_connection_type.get_session_cid();
@@ -308,6 +299,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             default_security_settings.secrecy_mode,
             Some(rekey_tx),
             is_active.clone(),
+            crate::proto::session_unsent::report_handed_back(self.kernel_tx.clone()),
         );
 
         // This will automatically take inbound messages, order them, and forward them to the ratchet manager for processing
@@ -384,6 +376,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             sess.clone(),
             virtual_connection_type,
             rx_for_outbound,
+            crate::proto::session_unsent::Feed::HandsOverOnStop,
         );
 
         let endpoint_container = Some(EndpointChannelContainer {
