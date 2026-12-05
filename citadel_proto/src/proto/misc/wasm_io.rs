@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 
 use citadel_io::{ProtocolIO, ServerMode, UnreliableDatagram};
 
-use super::wasm_stream::{SendFuture, WasmStream, WasmWebSocketStream};
+use super::wasm_stream::{SendFuture, WasmStream};
 
 /// ProtocolIO for WebAssembly targets: browser WebSockets for C2S, WebRTC DataChannels for P2P.
 #[derive(Clone)]
@@ -48,52 +48,7 @@ impl UnreliableDatagram for WasmUnreliableSocket {
     }
 }
 
-// ── Configuration types ─────────────────────────────────────────────
-
-/// Client configuration for WASM WebSocket transport.
-#[derive(Clone)]
-pub struct WasmClientConfig {
-    /// Use `wss://` (true) or `ws://` (false). Ignored when `endpoint` is set.
-    pub use_tls: bool,
-    /// The full WebSocket URL to dial (`wss://org.example.net/citadel`), for a server reached by
-    /// hostname and path rather than by the `SocketAddr` the connection settings carry — a server
-    /// behind an HTTP edge has no address of its own to dial. When set it wins over `use_tls` and
-    /// the address.
-    pub endpoint: Option<String>,
-    /// Pre-established stream for serverless client mode.
-    /// First `connect()` call takes it; subsequent calls use normal WebSocket.
-    pub pre_built_stream: Option<std::sync::Arc<std::sync::Mutex<Option<WasmStream>>>>,
-    /// Who holds this node's WebRTC objects for a direct P2P path: [`PageRtcHost`] where the
-    /// node runs in a realm with `RtcPeerConnection` (a page), a host that reaches a page from a
-    /// Worker, or [`NoRtcHost`] for none (peers stay on the server relay). See `wasm_rtc_host.rs`.
-    ///
-    /// [`PageRtcHost`]: super::wasm_rtc_page::PageRtcHost
-    /// [`NoRtcHost`]: super::wasm_rtc_host::NoRtcHost
-    pub rtc_host: std::sync::Arc<dyn super::wasm_rtc_host::RtcHost>,
-}
-
-#[derive(Clone, Debug)]
-pub struct WasmOrderedReliableConfig;
-
-#[derive(Clone, Debug)]
-pub struct WasmSecureConfig;
-
-/// ICE server configuration for WebRTC connections (STUN and/or TURN).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct IceServerConfig {
-    /// URLs, e.g. `["stun:stun.l.google.com:19302"]` or `["turn:turn.example.com:3478"]`
-    pub urls: Vec<String>,
-    /// Username (required for TURN, absent for STUN).
-    pub username: Option<String>,
-    /// Credential (required for TURN, absent for STUN).
-    pub credential: Option<String>,
-}
-
-/// P2P configuration for WASM — carries ICE servers for WebRTC.
-#[derive(Clone, Debug)]
-pub struct WasmP2PConfig {
-    pub ice_servers: Vec<IceServerConfig>,
-}
+pub use super::wasm_config::*;
 
 // ── ProtocolIO impl ─────────────────────────────────────────────────
 
@@ -152,31 +107,39 @@ impl ProtocolIO for WasmIO {
             let scheme = if config.use_tls { "wss" } else { "ws" };
             format!("{scheme}://{addr}")
         });
+        let routes = config.webtransport.clone();
         SendFuture(async move {
             if let Some(stream) = pre_built {
                 return Ok(stream);
             }
             refuse_plaintext(&url, verification)?;
-            WasmWebSocketStream::connect(&url)
-                .await
-                .map(WasmStream::WebSocket)
+            let endpoint = citadel_io::WebSocketEndpoint::parse(&url)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.into_string()))?;
+            super::wasm_stream_wt::connect_web(routes, &endpoint).await
         })
     }
 
     /// The browser resolves the URL's hostname and verifies its `wss://` certificate itself; a
     /// connection that requires a verified certificate refuses a `ws://` URL, which has none.
     fn connect_endpoint(
-        _config: &Self::ClientConfig,
+        config: &Self::ClientConfig,
         _addr: SocketAddr,
         endpoint: citadel_io::WebSocketEndpoint,
         verification: citadel_io::CertVerification,
     ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+        let routes = config.webtransport.clone();
         SendFuture(async move {
             refuse_plaintext(endpoint.as_str(), verification)?;
-            WasmWebSocketStream::connect(endpoint.as_str())
-                .await
-                .map(WasmStream::WebSocket)
+            super::wasm_stream_wt::connect_web(routes, &endpoint).await
         })
+    }
+
+    fn with_webtransport_routes(
+        mut config: Self::ClientConfig,
+        routes: citadel_io::WebTransportRoutes,
+    ) -> io::Result<Self::ClientConfig> {
+        config.webtransport = Some(routes);
+        Ok(config)
     }
 
     async fn bind_unreliable(_addr: SocketAddr) -> io::Result<Self::UnreliableSocket> {
@@ -198,6 +161,8 @@ impl ProtocolIO for WasmIO {
             // The SDK's browser default has always held WebRTC in the node's own realm. A node
             // in a Worker has no RtcPeerConnection and must configure its host explicitly.
             rtc_host: std::sync::Arc::new(super::wasm_rtc_page::PageRtcHost),
+            // WebTransport routes come only from `with_webtransport_routes`.
+            webtransport: None,
         })
     }
 

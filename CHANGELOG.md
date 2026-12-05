@@ -12,8 +12,12 @@
   `with_webtransport_routes(WebTransportRoutes)` dials a server's WebTransport route (an
   `https://` `WebTransportEndpoint`) first and its WebSocket after the routes' head start, or at
   once if WebTransport fails, keeping whichever connects first; the server stays keyed by its
-  `WebSocketEndpoint`. Browsers refuse routes (`Unsupported`) until their dial lands. New
-  dependency: `wtransport` 0.7 (native only, ring).
+  `WebSocketEndpoint`. New dependency: `wtransport` 0.7 (native only, ring).
+- **Browsers dial the WebTransport route too.** A wasm client given routes races the page's
+  `WebTransport` against its WebSocket the same way, where the page has WebTransport, and dials
+  the WebSocket alone where it has not. The browser verifies the TLS as it does for `wss://`.
+  `cargo make test-wasm-webtransport` proves a browser session over WebTransport with the
+  WebSocket closed.
 - **A WebTransport edge (`WebEdge`).** Takes WebTransport sessions and relays each one's bytes to
   the WebSocket of the server its authority maps to (for example a tenant Durable Object, which
   has no QUIC). It holds no keys and parses nothing, relays only the authorities its `upstream`

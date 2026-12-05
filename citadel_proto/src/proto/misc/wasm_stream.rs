@@ -90,10 +90,11 @@ fn s_lock(
 
 // ── WasmStream enum ─────────────────────────────────────────────────
 
-/// Async byte stream for WASM — dispatches to WebSocket or DataChannel.
+/// Async byte stream for WASM — dispatches to WebSocket, DataChannel or WebTransport.
 pub enum WasmStream {
     WebSocket(WasmWebSocketStream),
     DataChannel(WasmDataChannelStream),
+    WebTransport(super::wasm_stream_wt::WasmWebTransportStream),
 }
 
 // SAFETY: WASM is single-threaded. web_sys types are !Send/!Sync but there is
@@ -102,45 +103,8 @@ unsafe impl Send for WasmStream {}
 unsafe impl Sync for WasmStream {}
 impl Unpin for WasmStream {}
 
-impl AsyncRead for WasmStream {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            Self::WebSocket(ws) => Pin::new(ws).poll_read(cx, buf),
-            Self::DataChannel(dc) => Pin::new(dc).poll_read(cx, buf),
-        }
-    }
-}
-
-impl AsyncWrite for WasmStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        match self.get_mut() {
-            Self::WebSocket(ws) => Pin::new(ws).poll_write(cx, buf),
-            Self::DataChannel(dc) => Pin::new(dc).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            Self::WebSocket(ws) => Pin::new(ws).poll_flush(cx),
-            Self::DataChannel(dc) => Pin::new(dc).poll_flush(cx),
-        }
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            Self::WebSocket(ws) => Pin::new(ws).poll_shutdown(cx),
-            Self::DataChannel(dc) => Pin::new(dc).poll_shutdown(cx),
-        }
-    }
-}
+#[path = "wasm_stream_io.rs"]
+mod stream_io;
 
 // ── WebSocket stream ────────────────────────────────────────────────
 

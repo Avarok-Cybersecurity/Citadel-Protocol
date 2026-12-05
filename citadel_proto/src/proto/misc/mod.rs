@@ -98,8 +98,6 @@ pub mod native_wt_connect;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub(crate) mod platform_ops;
-// Native only until the browser dials WebTransport (R6 plan, S4); the race itself is pure.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod route_race;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod route_race_tests;
@@ -130,6 +128,8 @@ pub mod signaling;
 #[cfg(target_family = "wasm")]
 pub mod signaling_firebase;
 #[cfg(target_family = "wasm")]
+pub(crate) mod wasm_config;
+#[cfg(target_family = "wasm")]
 pub(crate) mod wasm_direct_probe;
 #[cfg(target_family = "wasm")]
 pub mod wasm_io;
@@ -155,6 +155,8 @@ pub mod wasm_rtc_page;
 pub mod wasm_stream;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_stream_dc;
+#[cfg(target_family = "wasm")]
+pub mod wasm_stream_wt;
 
 /// The copy-free writer half of a split primary stream (see [`DirectFrameWriter`]).
 pub type PrimaryStreamWriter<S> = DirectFrameWriter<WriteHalf<S>>;

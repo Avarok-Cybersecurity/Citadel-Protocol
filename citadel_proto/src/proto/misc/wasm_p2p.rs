@@ -195,6 +195,8 @@ impl super::platform_ops::PlatformOps for WasmIO {
                 pre_built_stream: Some(stream_holder),
                 // A serverless node was handed its one stream by the page that built it.
                 rtc_host: std::sync::Arc::new(super::wasm_rtc_page::PageRtcHost),
+                // A serverless node dials no server, so it has no routes.
+                webtransport: None,
             };
             (None, Some(cfg), crate::prelude::NodeType::Peer)
         }
