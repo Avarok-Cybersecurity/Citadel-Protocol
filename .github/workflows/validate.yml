@@ -2,19 +2,24 @@ name: Validate PR
 on:
   workflow_call:
 
-# Tier 0 gates everything: tiers 1 and 2 each need only the tier-0 jobs, so they start together
-# once tier 0 passes (owner, 2026-11-18), and a formatting slip or a wasm-only warning costs
-# minutes, not the hours the OS matrix and coverage take. A job skipped because an earlier tier failed shows as skipped and
-# the run as failed; `All checks` at the end fails unless every job it lists succeeded, so it is
-# the one name branch protection needs.
+# Two tiers, and as few jobs as the work allows. GitHub Free runs 20 jobs at once across the
+# organisation (5 of them macOS), and this workflow once asked for 55 per run: a run spent most of
+# its wall time queued, and macOS jobs GitHub could not place were cancelled, failing runs whose
+# tests had all passed. Jobs that share a runner OS now share one job and one build, and run their
+# suites as consecutive steps.
 #
-#   tier 0, lint and static gates (Linux, all parallel): fmt and the CI gates, native clippy,
-#     wasm32 clippy and the wasm graph gates, cargo deny + cargo audit, the lockfile age gate,
-#     docs, TypeScript types
-#   tier 1, core tests (Linux): the crates below citadel_proto, doc tests, the wasm32 tests and the
-#     ratchet stability loop
-#   tier 2, heavy: citadel_proto, citadel_link and citadel_sdk on every OS, the core crates on macOS and
-#     Windows, the release-semantics SDK run, coverage, io_uring, security keys, docker NAT
+#   tier 0, lint and static gates (Linux): the formatting, CI, supply-chain, lockfile-age, docs and
+#     TypeScript-types gates in one job; native and wasm32 clippy and the wasm graph gates in another
+#   tier 1, every test suite, once tier 0 passes: one `core` job per OS (the crates below
+#     citadel_sdk, citadel_proto in both thread models, citadel_link, the security-key backend;
+#     doc tests on Linux; macOS's single-threaded citadel_sdk run), one `citadel_sdk` job per
+#     (Linux or Windows, thread model) (Linux adds the ratchet stability loop and the wasm32 tests to
+#     single-threaded, io_uring to multi-threaded), the release-semantics SDK run, coverage, and the
+#     docker NAT and wasm P2P compositions
+#
+# Every test step after setup runs `if: !cancelled()`, so one failing suite neither skips the
+# suites after it nor turns the job green: a step's failure still fails its job. `All checks` at
+# the end fails unless every job it lists succeeded, so it is the one name branch protection needs.
 #
 # A pull request's newer push cancels its older run; a run on any other event is never cancelled.
 concurrency:
@@ -36,108 +41,62 @@ defaults:
 jobs:
   # ---------------------------------------------------------------- tier 0: lint and static gates
 
-  fmt:
-    name: fmt and CI gates
+  static_gates:
+    name: fmt, CI, supply-chain, lockfile, docs and types gates
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # the tracking-identifier gate reads every commit since the merge base
+          fetch-depth: 0 # the tracking-identifier and types-version gates read history since the merge base
+      # No build cache: docs is the only build here (1.4 cold / 0.7 cached min for 0.20 GB, runs
+      # 44912599709 / 45000163171). Every key is saved per pull request, and one pull request's 24
+      # keys filled the 10 GB Actions cache (10.56 GB on 2026-11-22, #397).
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: none
           cache-on-failure: "false"
           targets: ""
           components: rustfmt
-          tools: ""
+          tools: deny,audit,make
       - run: cargo fmt --check
+        if: ${{ !cancelled() }}
       - name: Every CI cargo invocation uses the committed lockfile
+        if: ${{ !cancelled() }}
         run: python3 ci/cargo_locked_gate.py .
       - name: Every build uses the toolchain rust-toolchain.toml pins
+        if: ${{ !cancelled() }}
         run: python3 ci/toolchain_pin_gate.py .
       - name: Every workspace dependency is used by a member
+        if: ${{ !cancelled() }}
         run: python3 ci/workspace_deps_gate.py .
       - name: No job checks out over a local action it ran
+        if: ${{ !cancelled() }}
         run: python3 ci/checkout_over_local_action_gate.py .
       - name: The types' tests run on the Node the publish job uses
+        if: ${{ !cancelled() }}
         run: python3 ci/types_node_gate.py .
       - name: Every check branch protection requires is one a pull request reports
+        if: ${{ !cancelled() }}
         run: python3 ci/required_checks_gate.py .
       - name: No internal tracking identifier enters public history
+        if: ${{ !cancelled() }}
         env:
           BASE_REF: ${{ github.base_ref || 'master' }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 ci/tracking_id_gate.py . "origin/$BASE_REF"
       - name: The supply-chain gates' own tests
+        if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s ci/tests -v
-
-  clippy:
-    name: clippy (native)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t0-clippy-linux
-          cache-on-failure: "false"
-          targets: ""
-          components: clippy
-          tools: ""
-      - run: cargo clippy --locked --features=webrtc,sql,redis,multi-threaded -- -D warnings
-      - run: cargo clippy --locked --features=webrtc,sql,redis,multi-threaded --release -- -D warnings
-      - run: cargo clippy --locked --features=webrtc,sql,redis -- -D warnings
-      - run: cargo clippy --locked --features=webrtc,sql,redis --release -- -D warnings
-      - run: cargo clippy --locked --tests --examples -- -D warnings
-      # Benches are built by no other job; check them in both threading modes so one that compiles
-      # only under multi-threaded cannot go unnoticed.
-      - run: cargo check --locked --workspace --benches --features=citadel_sdk/localhost-testing,citadel_sdk/multi-threaded
-      - run: cargo check --locked --workspace --benches --features=citadel_sdk/localhost-testing
-
-  wasm_lint:
-    name: wasm32 clippy and graph gates
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t0-wasm-lint
-          cache-on-failure: "false"
-          targets: wasm32-unknown-unknown
-          components: clippy
-          tools: ""
-      # Clippy is a superset of `cargo check`, so the wasm32 build checks this job once ran
-      # (citadel_pqcrypto without default features, citadel_sdk, citadel_media, the browser
-      # security-key backend) are the configurations the script lints.
-      - name: Clippy for wasm32, warnings denied, every browser feature set
-        run: ci/wasm-clippy.sh
-      - name: No classical signature crate in the wasm32 server graph
-        run: ci/no-classical-signatures.sh
-      - name: No WASI crate, fork or cfg; one crates.io tokio on wasm32
-        run: ci/no-wasi.sh
-
-  supply_chain:
-    name: cargo deny + cargo audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: none
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: deny,audit
       # Both tools fetch the RustSec database before they judge; the cache only spares the clone.
       - name: Date for the advisory database cache
+        if: ${{ !cancelled() }}
         id: day
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       # cargo deny's checkouts (deny.toml db-path) and cargo audit's are separate directories.
       - uses: actions/cache@v5
+        if: ${{ !cancelled() }}
         with:
           path: |
             ~/.cargo/advisory-dbs
@@ -145,27 +104,26 @@ jobs:
           key: advisory-dbs-${{ steps.day.outputs.day }}
           restore-keys: advisory-dbs-
       - run: cargo deny --locked check all
+        if: ${{ !cancelled() }}
       - name: cargo audit (exceptions from deny.toml)
+        if: ${{ !cancelled() }}
         run: ci/cargo-audit.sh
-
-  lockfile_age:
-    name: Lockfile age gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      # A pull request is judged against its base; a run started by hand, against master.
-      BASE: ${{ github.event.pull_request.base.sha || 'master' }}
-    steps:
-      - uses: actions/checkout@v5
+      # The lockfile age gate: a pull request is judged against its base; a run started by hand,
+      # against master.
       - name: Fetch the base commit
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'master' }}
         run: git fetch --no-tags --depth=1 origin "$BASE"
       # Publish dates never change; the cache spares crates.io a request per entry already seen.
       - uses: actions/cache@v5
+        if: ${{ !cancelled() }}
         with:
           path: ~/crates-io-published.json
           key: crates-io-published-${{ github.run_id }}
           restore-keys: crates-io-published-
-      - run: >-
+      - if: ${{ !cancelled() }}
+        run: >-
           python3 ci/lockfile_age_gate.py
           --base-ref FETCH_HEAD
           --allowlist ci/lockfile-age-allowlist.toml
@@ -173,69 +131,102 @@ jobs:
           --cache ~/crates-io-published.json
           --lockfile Cargo.lock
           --lockfile fuzz/Cargo.lock
-
-  docs:
-    name: docs
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      # No build cache where it saves under a minute. Every key is saved per pull request, and one
-      # pull request's 24 keys filled the 10 GB Actions cache (10.56 GB on 2026-11-22, #397), so
-      # each cache pays for its size by evicting another. Cold against cached, runs 44912599709 /
-      # 45000163171: docs 1.4 / 0.7 min for 0.20 GB.
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: none
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: make
       - run: cargo make docs
+        if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: "-D warnings"
-
-  typescript_types:
-    name: TypeScript Types
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
       - name: A change to the types bumps the npm package version
+        if: ${{ !cancelled() }}
         env:
           BASE_REF: ${{ github.base_ref || 'master' }}
         run: python3 ci/types_version_gate.py . "origin/$BASE_REF"
       - uses: actions/setup-node@v5
+        if: ${{ !cancelled() }}
         with:
           # the same Node the publish job runs (typescript-publish.yml)
           node-version: '24'
       - name: Install dependencies
+        if: ${{ !cancelled() }}
         working-directory: citadel-protocol-types-ts
         run: npm ci
       - name: Build TypeScript
+        if: ${{ !cancelled() }}
         working-directory: citadel-protocol-types-ts
         run: npm run build
       - name: Run tests
+        if: ${{ !cancelled() }}
         working-directory: citadel-protocol-types-ts
         run: npm test
 
-  # ------------------------------------------------------------------------ tier 1: core tests
-
-  core:
-    name: core crates (ubuntu-latest)
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
+  clippy:
+    name: clippy (native and wasm32) and wasm graph gates
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: t0-clippy
+          cache-on-failure: "false"
+          targets: wasm32-unknown-unknown
+          components: clippy
+          tools: ""
+      - run: cargo clippy --locked --features=webrtc,sql,redis,multi-threaded -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked --features=webrtc,sql,redis,multi-threaded --release -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked --features=webrtc,sql,redis -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked --features=webrtc,sql,redis --release -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked --tests --examples -- -D warnings
+        if: ${{ !cancelled() }}
+      # Benches are built by no other job; check them in both threading modes so one that compiles
+      # only under multi-threaded cannot go unnoticed.
+      - run: cargo check --locked --workspace --benches --features=citadel_sdk/localhost-testing,citadel_sdk/multi-threaded
+        if: ${{ !cancelled() }}
+      - run: cargo check --locked --workspace --benches --features=citadel_sdk/localhost-testing
+        if: ${{ !cancelled() }}
+      # Clippy is a superset of `cargo check`, so the wasm32 build checks this job once ran
+      # (citadel_pqcrypto without default features, citadel_sdk, citadel_media, the browser
+      # security-key backend) are the configurations the script lints.
+      - name: Clippy for wasm32, warnings denied, every browser feature set
+        if: ${{ !cancelled() }}
+        run: ci/wasm-clippy.sh
+      - name: No classical signature crate in the wasm32 server graph
+        if: ${{ !cancelled() }}
+        run: ci/no-classical-signatures.sh
+      - name: No WASI crate, fork or cfg; one crates.io tokio on wasm32
+        if: ${{ !cancelled() }}
+        run: ci/no-wasi.sh
+
+  # ------------------------------------------------------------------- tier 1: the test suites
+
+  core:
+    name: core crates, citadel_proto, citadel_link, security key (${{ matrix.os }})
+    needs: [static_gates, clippy]
+    strategy:
+      # One flaky leg must not cancel its siblings — each leg is an independent OS
+      # with no cross-leg dependency, and cancelling destroys which leg actually failed.
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    # CI capacity budget, not a test timeout. Measured per suite at #415 (run 47519253518): Windows
+    # core crates 44 (cold), citadel_proto 10, security key 11, citadel_link 3 minutes.
+    timeout-minutes: 120
+    env:
+      VENDORED: ${{ startsWith(matrix.os, 'windows') && ',vendored' || '' }}
+    steps:
+      - uses: actions/checkout@v5
       - name: Setup MySQL
+        if: runner.os == 'Linux'
         uses: shogo82148/actions-setup-mysql@v1
         with:
           mysql-version: '8.0'
           root-password: 'password'
       - name: Setup Postgres databases
+        if: runner.os == 'Linux'
         uses: Daniel-Marynicz/postgresql-action@2.0.0
         with:
           postgres_image_tag: latest
@@ -243,156 +234,25 @@ jobs:
           app_user_password: password
           app_db: hyxewave hyxewave2
       - name: Add mysql databases
+        if: runner.os == 'Linux'
         run: mysql -uroot -h127.0.0.1 -ppassword -e 'CREATE DATABASE hyxewave; CREATE DATABASE hyxewave2; set global max_connections = 1000;'
       - name: Augment connection size for psql
+        if: runner.os == 'Linux'
         run: psql -c 'ALTER SYSTEM SET max_connections TO 1000' postgresql://postgres:postgres@localhost/hyxewave && psql -c 'ALTER SYSTEM SET max_connections TO 1000' postgresql://postgres:postgres@localhost/hyxewave2
       - name: Add sqlite databases
+        if: runner.os == 'Linux'
         run: touch /home/runner/hyxewave.db && touch /home/runner/hyxewave2.db
       - name: Start Redis
+        if: runner.os == 'Linux'
         uses: supercharge/redis-github-action@1.8.1
         with:
           redis-version: 7
           redis-port: 6379
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t1-core-linux
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest
-      - name: Crypto tests
-        run: cargo nextest run --locked --package citadel_pqcrypto --package citadel_crypt
-      - name: Holistic user library + SQL backends
-        env:
-          TESTING_SQL_SERVER_ADDR_SERVER: "mysql://root:password@localhost/hyxewave,postgres://nologik:password@localhost/hyxewave,sqlite:/home/runner/hyxewave.db,redis://127.0.0.1:6379/1"
-          TESTING_SQL_SERVER_ADDR_CLIENT: "mysql://root:password@localhost/hyxewave2,postgres://nologik:password@localhost/hyxewave2,sqlite:/home/runner/hyxewave2.db,redis://127.0.0.1:6379/2"
-        run: cargo nextest run --locked --package citadel_user --features sql,redis
-      - name: The small crates below citadel_proto
-        run: cargo nextest run --locked -p citadel_types -p citadel_io -p citadel_logging -p citadel_treekem -p async_ip -p citadel_negotiation -p citadel_media
-
-  wire:
-    name: netbeam + citadel_wire (ubuntu-latest)
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t1-wire-linux
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest
-      - run: cargo nextest run --locked --package netbeam
-      # --release: the UDP-traversal timing tests (esp. the high-lag consensus regression) are
-      # calibrated against fixed timeouts; a debug build's slowness widens the lag/barrier
-      # windows enough that shared-runner scheduler jitter tips a boundary-calibrated attempt
-      # over its deadline. Release removes that confounder (mirrors the citadel_sdk_release job).
-      - name: Run basic localhost NAT tests
-        run: cargo nextest run --locked --release --package citadel_wire --features=localhost-testing
-      # The whole crate again, built as production builds it: localhost-testing short-circuits
-      # NatType::identify and the loopback bind, so identification failing (or succeeding)
-      # inside a hole punch, and every other cfg-gated path, is only exercised without it.
-      - name: Run citadel_wire without localhost-testing
-        run: cargo nextest run --locked --release --package citadel_wire
-
-  doc_tests:
-    name: doc tests
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      # No build cache (see `docs`): 2.0 / 1.1 min for 0.44 GB.
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: none
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: ""
-      - run: cargo test --locked --doc
-
-  wasm_tests:
-    name: WASM tests
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      SDK_WASM_TESTS: wasm_basic_p2p wasm_crypto wasm_backend wasm_browser_connection_split
-    steps:
-      - uses: actions/checkout@v5
-      # No build cache (see `docs`): 3.4 / 3.0 min for 0.28 GB.
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: none
-          cache-on-failure: "false"
-          targets: wasm32-unknown-unknown
-          components: ""
-          tools: wasm-pack
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      - name: Run WASM integration tests
-        working-directory: citadel_sdk
-        run: |
-          read -ra tests <<< "$SDK_WASM_TESTS"
-          args=(); for t in "${tests[@]}"; do args+=(--test "$t"); done
-          wasm-pack test --node --release -- --locked --no-default-features "${args[@]}"
-      # Cargo, not a path guess, names the artifacts: the build-dir layout moved test binaries
-      # out of deps/. The same flags as wasm-pack's cargo call keep this a no-op rebuild.
-      - name: The wasm32 test artifacts import only wasm-bindgen host functions
-        working-directory: citadel_sdk
-        run: |
-          read -ra tests <<< "$SDK_WASM_TESTS"
-          args=(); for t in "${tests[@]}"; do args+=(--test "$t"); done
-          cargo test --locked --target wasm32-unknown-unknown --release --no-default-features "${args[@]}" --no-run --message-format=json > "$RUNNER_TEMP/sdk-wasm-tests.json"
-          artifacts=$(python3 ../ci/wasm-test-executables.py "$RUNNER_TEMP/sdk-wasm-tests.json" "${tests[@]}")
-          mapfile -t paths <<< "$artifacts"
-          python3 ../ci/wasm-imports-are-bindgen-only.py "${paths[@]}"
-      - name: Run citadel_media WASM tests
-        working-directory: citadel_media
-        run: wasm-pack test --node --release -- --locked --test wasm_media
-
-  stability-test:
-    name: Ratchet Stability Test
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-      # No build cache (see `docs`): 11.0 / 10.1 min for 0.25 GB; the loop is all test time.
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: none
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest,make
-      # Blocking. It ran with continue-on-error, so a failure could never turn the run red; the
-      # last runs before this change all passed (0 failures in 10 iterations each).
-      - run: cargo make ratchet-stability-test
-
-  # ------------------------------------------------------------------------------ tier 2: heavy
-
-  core_os:
-    name: core crates (${{ matrix.os }})
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    strategy:
-      # One flaky leg must not cancel its siblings — each leg is an independent OS
-      # with no cross-leg dependency, and cancelling destroys which leg actually failed.
-      fail-fast: false
-      matrix:
-        os: [ macos-latest, windows-latest ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    env:
-      VENDORED: ${{ startsWith(matrix.os, 'windows') && ',vendored' || '' }}
-    steps:
-      - uses: actions/checkout@v5
-      # Saved on failure too: cold on Windows the job took 51 of its 60 minutes (run 44912599709;
-      # 31 cached), so a cold run that times out must still leave the next one a cache.
+      - name: Install libudev
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -y && sudo apt-get install -y libudev-dev
+      # Saved on failure too: a cold Windows build can outrun the budget, and a run that times out
+      # must still leave the next one a cache.
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: t2-core-${{ matrix.os }}
@@ -401,108 +261,140 @@ jobs:
           components: ""
           tools: nextest
       - name: Crypto tests
+        if: ${{ !cancelled() }}
         run: cargo nextest run --locked --package citadel_pqcrypto --package citadel_crypt
+      - name: Holistic user library + SQL backends
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          TESTING_SQL_SERVER_ADDR_SERVER: "mysql://root:password@localhost/hyxewave,postgres://nologik:password@localhost/hyxewave,sqlite:/home/runner/hyxewave.db,redis://127.0.0.1:6379/1"
+          TESTING_SQL_SERVER_ADDR_CLIENT: "mysql://root:password@localhost/hyxewave2,postgres://nologik:password@localhost/hyxewave2,sqlite:/home/runner/hyxewave2.db,redis://127.0.0.1:6379/2"
+        run: cargo nextest run --locked --package citadel_user --features sql,redis
       - name: Minimal user library
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
         env:
           SKIP_EXT_BACKENDS: "true"
         run: cargo nextest run --locked --package citadel_user --features localhost-testing
+      - name: The small crates below citadel_proto
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo nextest run --locked -p citadel_types -p citadel_io -p citadel_logging -p citadel_treekem -p async_ip -p citadel_negotiation -p citadel_media
       - run: cargo nextest run --locked --package netbeam
+        if: ${{ !cancelled() }}
+      # --release: the UDP-traversal timing tests (esp. the high-lag consensus regression) are
+      # calibrated against fixed timeouts; a debug build's slowness widens the lag/barrier
+      # windows enough that shared-runner scheduler jitter tips a boundary-calibrated attempt
+      # over its deadline. Release removes that confounder (mirrors the citadel_sdk_release job).
       - name: Run basic localhost NAT tests
+        if: ${{ !cancelled() }}
         run: cargo nextest run --locked --release --package citadel_wire --features="localhost-testing$VENDORED"
+      # The whole crate again, built as production builds it: localhost-testing short-circuits
+      # NatType::identify and the loopback bind, so identification failing (or succeeding)
+      # inside a hole punch, and every other cfg-gated path, is only exercised without it.
+      - name: Run citadel_wire without localhost-testing (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo nextest run --locked --release --package citadel_wire
       - name: Run citadel_wire without localhost-testing
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
         run: cargo nextest run --locked --release --package citadel_wire --features="${VENDORED#,}"
-
-  citadel_proto:
-    name: citadel_proto (${{ matrix.os }})
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
-    env:
-      VENDORED: ${{ startsWith(matrix.os, 'windows') && ',vendored' || '' }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t2-proto-${{ matrix.os }}
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest
+      - name: Doc tests
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo test --locked --doc
       - name: citadel_proto multi-threaded
+        if: ${{ !cancelled() }}
         run: cargo nextest run --locked --features="localhost-testing,multi-threaded$VENDORED" --package citadel_proto
-      # Single-threaded builds spawn with spawn_local inside a LocalSet; this leg is the only
+      # Single-threaded builds spawn with spawn_local inside a LocalSet; this step is the only
       # place citadel_proto's own tests run that way.
       - name: citadel_proto single-threaded
+        if: ${{ !cancelled() }}
         run: cargo nextest run --locked --features="localhost-testing$VENDORED" --package citadel_proto
-
-  # citadel_link's own tests (the link scheduler and its property tests). Before this job they ran
-  # only under coverage. No features: its tests enable `harness` through its own dev-dependency.
-  citadel_link:
-    name: citadel_link (${{ matrix.os }})
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
+      # citadel_link's own tests (the link scheduler and its property tests). No features: its
+      # tests enable `harness` through its own dev-dependency.
+      - name: citadel_link
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo nextest run --locked --package citadel_link
+      # The opt-in security-key backends, which no other job builds. The native one compiles on
+      # each OS, so its platform code (Windows elevation, Linux udev) is checked, and its tests run
+      # our key channel and cancellation logic; none needs a key. The browser one is linted in clippy.
+      - name: Security key tests
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --package citadel_proto --features="security-key$VENDORED" -E 'test(security_key)'
+      - name: Build the hardware test
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo check --locked --package citadel_sdk --features=localhost-testing,security-key --test it
+      # macOS's single-threaded citadel_sdk run lives here, not in a citadel_sdk job of its own: the
+      # organisation gets five macOS runners at once, and coverage and the release run take four.
+      # The coverage shards run the multi-threaded suite on macOS (see citadel_sdk below).
+      - name: Cache media test fixtures
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: actions/cache@v5
         with:
-          cache-key: t2-link-${{ matrix.os }}
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest
-      - run: cargo nextest run --locked --package citadel_link
+          path: target/media_fixtures
+          key: media-fixtures-${{ hashFiles('citadel_sdk/tests/common/fixtures.rs') }}
+      # The suite reads the media fixtures from disk only (CITADEL_OFFLINE); this step fetches
+      # them, so a network failure fails here and never inside a media test (run 44263624976).
+      - name: Fetch media test fixtures
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        id: macos_fixtures
+        run: cargo nextest run --locked --package citadel_sdk --features="localhost-testing$VENDORED" --test it -E 'test(/^media_fixtures::/)' --run-ignored only
+      - name: citadel_sdk single-threaded testing
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.macos_fixtures.outcome == 'success' }}
+        env:
+          CITADEL_OFFLINE: "1"
+        run: cargo nextest run --locked --package citadel_sdk --features="localhost-testing$VENDORED"
 
   citadel_sdk:
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
+    needs: [static_gates, clippy]
     strategy:
       # One flaky leg must not cancel its siblings — each leg is an independent OS/thread model
       # with no cross-leg dependency, and cancelling destroys which leg actually failed.
       fail-fast: false
-      # One job per (OS, thread model), as citadel_sdk_release does. Both nextest passes in one
-      # job took 56 of 65 min on macOS at master (run 43621433190: 27 + 26) and ran out on
-      # #389 (run 44263624976: single-threaded 255/255 green in 30 min, multi-threaded cut off
-      # at 32). Each pass compiles its own test binaries, so splitting halves each job's work.
+      # One job per (OS, thread model), as before: both nextest passes in one job took 56 of 65 min
+      # on macOS at master (run 43621433190) and ran out on #389 (run 44263624976). Each pass
+      # compiles its own test binaries. macOS single-threaded runs in `core`; macOS multi-threaded
+      # is the suite the coverage shards run (citadel_sdk with its default features plus
+      # localhost-testing and multi-threaded, debug, every test), so it is not repeated here.
+      # Every leg names its toolchain inputs; only Linux single-threaded runs the wasm32 tests and
+      # the ratchet loop (wasm-pack, cargo-make), only Linux multi-threaded the io_uring backend.
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
-        threading: [ single-threaded, multi-threaded ]
         include:
-          - threading: single-threaded
+          - os: ubuntu-latest
+            threading: single-threaded
             features: localhost-testing
-          - threading: multi-threaded
-            features: multi-threaded,localhost-testing
-        # The coverage shards run this exact suite on macOS: citadel_sdk with its default
-        # features plus localhost-testing and multi-threaded, in a debug build, every test
-        # (partitioned three ways). A second macOS multi-threaded run repeated it, 37 minutes of
-        # the scarcest runner per pull request.
-        exclude:
-          - os: macos-latest
+            targets: wasm32-unknown-unknown
+            tools: nextest,make,wasm-pack
+          - os: ubuntu-latest
             threading: multi-threaded
+            features: multi-threaded,localhost-testing
+            targets: ""
+            tools: nextest
+          - os: windows-latest
+            threading: single-threaded
+            features: localhost-testing
+            targets: ""
+            tools: nextest
+          - os: windows-latest
+            threading: multi-threaded
+            features: multi-threaded,localhost-testing
+            targets: ""
+            tools: nextest
     name: citadel_sdk (${{ matrix.os }}, ${{ matrix.threading }})
     runs-on: ${{ matrix.os }}
-    # CI capacity budget, not a test timeout (the tests' own bounds are unchanged).
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 110 || 65 }}
+    # CI capacity budget, not a test timeout (the tests' own bounds are unchanged). Linux carries
+    # the extra suites: ratchet loop 11 and wasm32 tests 5 minutes, io_uring 7 (run 47519253518).
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 110 || 85 }}
     env:
       VENDORED: ${{ startsWith(matrix.os, 'windows') && ',vendored' || '' }}
+      SDK_WASM_TESTS: wasm_basic_p2p wasm_crypto wasm_backend wasm_browser_connection_split
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: t2-sdk-${{ matrix.os }}-${{ matrix.threading }}
           cache-on-failure: "false"
-          targets: ""
+          targets: ${{ matrix.targets }}
           components: ""
-          tools: nextest
+          tools: ${{ matrix.tools }}
       - name: Cache media test fixtures
         uses: actions/cache@v5
         with:
@@ -516,25 +408,54 @@ jobs:
         env:
           CITADEL_OFFLINE: "1"
         run: cargo nextest run --locked --package citadel_sdk --features="${{ matrix.features }}$VENDORED"
+      # Blocking. It ran with continue-on-error, so a failure could never turn the run red; the
+      # last runs before this change all passed (0 failures in 10 iterations each).
+      - name: Ratchet stability test
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
+        run: cargo make ratchet-stability-test
+      - uses: actions/setup-node@v5
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
+        with:
+          node-version: '22'
+      - name: Run WASM integration tests
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
+        working-directory: citadel_sdk
+        run: |
+          read -ra tests <<< "$SDK_WASM_TESTS"
+          args=(); for t in "${tests[@]}"; do args+=(--test "$t"); done
+          wasm-pack test --node --release -- --locked --no-default-features "${args[@]}"
+      # Cargo, not a path guess, names the artifacts: the build-dir layout moved test binaries
+      # out of deps/. The same flags as wasm-pack's cargo call keep this a no-op rebuild.
+      - name: The wasm32 test artifacts import only wasm-bindgen host functions
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
+        working-directory: citadel_sdk
+        run: |
+          read -ra tests <<< "$SDK_WASM_TESTS"
+          args=(); for t in "${tests[@]}"; do args+=(--test "$t"); done
+          cargo test --locked --target wasm32-unknown-unknown --release --no-default-features "${args[@]}" --no-run --message-format=json > "$RUNNER_TEMP/sdk-wasm-tests.json"
+          artifacts=$(python3 ../ci/wasm-test-executables.py "$RUNNER_TEMP/sdk-wasm-tests.json" "${tests[@]}")
+          mapfile -t paths <<< "$artifacts"
+          python3 ../ci/wasm-imports-are-bindgen-only.py "${paths[@]}"
+      - name: Run citadel_media WASM tests
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
+        working-directory: citadel_media
+        run: wasm-pack test --node --release -- --locked --test wasm_media
+      # The opt-in io_uring inbound-UDP backend: compile-check both thread models with the feature
+      # on, then run the UDP-exercising stress tests. If the runner sandbox blocks io_uring_setup(2),
+      # the backend falls back to the standard tokio path, so these still pass — the steps then
+      # assert "no regression with the feature enabled" rather than io_uring-specific behavior.
+      - name: Build with io_uring (single-threaded)
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
+        run: cargo build --locked --package citadel_sdk --features=localhost-testing,io-uring
+      - name: Build with io_uring (multi-threaded)
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
+        run: cargo build --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring
+      - name: UDP stress tests with io_uring
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
+        run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring -E 'test(stress_test_c2s_messaging) | test(stress_test_p2p_messaging)'
 
   citadel_sdk_release:
-    # One leg per nextest pass, in parallel. Both passes in one job (each compiling its own
-    # test binaries, then running) took 1h17m51s on #359 against an 80-minute budget, and
-    # #360's was cancelled at 80 minutes mid-way through the second pass with every test so
-    # far green. Each leg now compiles and runs one feature set, about half the work, under
-    # the same budget; the budget is not raised.
-    name: citadel_sdk_release (${{ matrix.threading }})
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - threading: single-threaded
-            features: localhost-testing
-          - threading: multi-threaded
-            features: multi-threaded,localhost-testing
-    runs-on: macos-latest
-    timeout-minutes: 80
+    # Both nextest passes, one after the other, in one job: macOS runners are the scarce ones.
     # What this job exists to test is release SEMANTICS: debug_assertions off and
     # opt-level 3 (protocol constants once differed by build type; see
     # MAX_RATCHETS_IN_MEMORY). The workspace's shipping profile also asks for fat
@@ -542,16 +463,21 @@ jobs:
     # test binary, twice (single- and multi-threaded): at 34 binaries the compile
     # alone took 48 of the 80 minutes and the job timed out with every test green.
     # Overridden here only; the shipped binaries keep the profile in Cargo.toml.
+    # With that override each pass took 28-32 minutes (run 47519253518), so the budget is the two
+    # former 80-minute budgets' measured need with margin, not their sum.
+    name: citadel_sdk_release (single- and multi-threaded)
+    needs: [static_gates, clippy]
+    runs-on: macos-latest
+    timeout-minutes: 120
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v5
-      # Each leg's own cache: the two feature sets build different artifacts, and one shared
-      # key would have each leg evict the other's.
+      # Saved on failure too: a cold compile of both feature sets can outrun the budget.
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: t2-sdk-release-${{ matrix.threading }}
+          cache-key: t2-sdk-release
           cache-on-failure: "true"
           targets: ""
           components: ""
@@ -563,138 +489,232 @@ jobs:
           key: media-fixtures-${{ hashFiles('citadel_sdk/tests/common/fixtures.rs') }}
       # As in the citadel_sdk job: fetched here, read from disk by the suite.
       - name: Fetch media test fixtures
-        run: cargo nextest run --locked --package citadel_sdk --features=${{ matrix.features }} --release --test it -E 'test(/^media_fixtures::/)' --run-ignored only
-      - name: ${{ matrix.threading }} testing
+        id: fixtures
+        run: cargo nextest run --locked --package citadel_sdk --features=localhost-testing --release --test it -E 'test(/^media_fixtures::/)' --run-ignored only
+      - name: single-threaded testing
         env:
           CITADEL_OFFLINE: "1"
-        run: cargo nextest run --locked --package citadel_sdk --features=${{ matrix.features }} --release
-
-  io_uring:
-    # Linux-only: validates the opt-in io_uring inbound-UDP backend. Compile-checks both thread models
-    # with the feature on, then runs the UDP-exercising stress tests. If the runner sandbox blocks
-    # io_uring_setup(2), the backend falls back to the standard tokio path, so these still pass — the
-    # job then asserts "no regression with the feature enabled" rather than io_uring-specific behavior.
-    name: io_uring UDP backend (Linux)
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    timeout-minutes: 65
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t2-io-uring-linux
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest
-      - name: Build with io_uring (single-threaded)
-        run: cargo build --locked --package citadel_sdk --features=localhost-testing,io-uring
-      - name: Build with io_uring (multi-threaded)
-        run: cargo build --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring
-      - name: UDP stress tests with io_uring
-        run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring -E 'test(stress_test_c2s_messaging) | test(stress_test_p2p_messaging)'
-
-  security_key:
-    # The opt-in security-key backends, which no other job builds. The native one compiles on each
-    # OS, so its platform code (Windows elevation, Linux udev) is checked, and its tests run our key
-    # channel and cancellation logic; none needs a key. The browser one is linted in wasm_lint.
-    name: Security key backend (${{ matrix.os }})
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      VENDORED: ${{ startsWith(matrix.os, 'windows') && ',vendored' || '' }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install libudev
-        if: startsWith(matrix.os, 'ubuntu')
-        run: sudo apt-get update -y && sudo apt-get install -y libudev-dev
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: t2-security-key-${{ matrix.os }}
-          cache-on-failure: "false"
-          targets: ""
-          components: ""
-          tools: nextest
-      - name: Security key tests
-        run: cargo nextest run --locked --package citadel_proto --features="security-key$VENDORED" -E 'test(security_key)'
-      - name: Build the hardware test
-        if: startsWith(matrix.os, 'ubuntu')
-        run: cargo check --locked --package citadel_sdk --features=localhost-testing,security-key --test it
+        run: cargo nextest run --locked --package citadel_sdk --features=localhost-testing --release
+      - name: Fetch media test fixtures (multi-threaded build)
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing --release --test it -E 'test(/^media_fixtures::/)' --run-ignored only
+      - name: multi-threaded testing
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        env:
+          CITADEL_OFFLINE: "1"
+        run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing --release
 
   coverage:
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
+    needs: [static_gates, clippy]
     uses: ./.github/workflows/coverage.yml
     secrets: inherit
 
-  docker_nat_client_server:
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
+  # Every docker composition in one job. The images do not depend on the NAT types, which the
+  # containers read at start, so the first run of each composition builds them (about 8 minutes)
+  # and every later run reuses them (under a minute each). Each run gets fresh containers and a
+  # fresh network. wasm_p2p.yml runs last: its `server` service shares the image name
+  # docker-server with the NAT compositions' and rebuilds it (`--build`) from another Dockerfile.
+  docker:
+    name: docker NAT and wasm P2P
+    needs: [static_gates, clippy]
     runs-on: ubuntu-latest
-    strategy:
-      # One flaky leg must not cancel its siblings — each leg is an independent OS/NAT-pair
-      # with no cross-leg dependency, and cancelling destroys which leg actually failed.
-      fail-fast: false
-      matrix:
-        nat_type_client_a:
-          - "full_cone"
-          - "address_restricted"
-          - "port_restricted"
-          - "symmetric"
-    timeout-minutes: 60
-    env:
-      NAT_TYPE_CLIENT_A: ${{ matrix.nat_type_client_a }}
+    # 19 NAT runs and the wasm composition, measured at 9-13 minutes each as separate jobs, almost
+    # all of it the image build these runs now share.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - name: Maximize build space
         uses: jlumbroso/free-disk-space@v1.3.1
-      - run: docker compose -f ./docker/client_server.yml up --abort-on-container-exit --exit-code-from client_a
-
-  docker_nat_p2p:
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    strategy:
-      # One flaky leg must not cancel its siblings — each leg is an independent OS/NAT-pair
-      # with no cross-leg dependency, and cancelling destroys which leg actually failed.
-      fail-fast: false
-      matrix:
-        nat_type_peer_a:
-          - "full_cone"
-          - "address_restricted"
-          - "port_restricted"
-          - "symmetric"
-        nat_type_peer_b:
-          - "full_cone"
-          - "address_restricted"
-          - "port_restricted"
-          - "symmetric"
-        # Two symmetric NATs cannot be traversed without a relay, and the leg's only step was
-        # skipped for this pair: it checked out, freed disk and reported green, testing nothing.
-        exclude:
-          - nat_type_peer_a: "symmetric"
-            nat_type_peer_b: "symmetric"
-    timeout-minutes: 60
-    env:
-      NAT_TYPE_PEER_A: ${{ matrix.nat_type_peer_a }}
-      NAT_TYPE_PEER_B: ${{ matrix.nat_type_peer_b }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Maximize build space
-        uses: jlumbroso/free-disk-space@v1.3.1
-      - run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
-
-  docker_wasm_p2p:
-    needs: [fmt, clippy, wasm_lint, supply_chain, lockfile_age, docs, typescript_types]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-      - name: Maximize build space
-        uses: jlumbroso/free-disk-space@v1.3.1
-      - run: docker compose -f ./docker/wasm_p2p.yml up --build --abort-on-container-exit --exit-code-from wasm_tests
+      - name: client/server, client_a behind full_cone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_CLIENT_A: full_cone
+        run: docker compose -f ./docker/client_server.yml up --abort-on-container-exit --exit-code-from client_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: client/server, client_a behind address_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_CLIENT_A: address_restricted
+        run: docker compose -f ./docker/client_server.yml up --abort-on-container-exit --exit-code-from client_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: client/server, client_a behind port_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_CLIENT_A: port_restricted
+        run: docker compose -f ./docker/client_server.yml up --abort-on-container-exit --exit-code-from client_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: client/server, client_a behind symmetric
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_CLIENT_A: symmetric
+        run: docker compose -f ./docker/client_server.yml up --abort-on-container-exit --exit-code-from client_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind full_cone, peer_b behind full_cone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: full_cone
+          NAT_TYPE_PEER_B: full_cone
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind full_cone, peer_b behind address_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: full_cone
+          NAT_TYPE_PEER_B: address_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind full_cone, peer_b behind port_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: full_cone
+          NAT_TYPE_PEER_B: port_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind full_cone, peer_b behind symmetric
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: full_cone
+          NAT_TYPE_PEER_B: symmetric
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind address_restricted, peer_b behind full_cone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: address_restricted
+          NAT_TYPE_PEER_B: full_cone
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind address_restricted, peer_b behind address_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: address_restricted
+          NAT_TYPE_PEER_B: address_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind address_restricted, peer_b behind port_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: address_restricted
+          NAT_TYPE_PEER_B: port_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind address_restricted, peer_b behind symmetric
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: address_restricted
+          NAT_TYPE_PEER_B: symmetric
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind port_restricted, peer_b behind full_cone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: port_restricted
+          NAT_TYPE_PEER_B: full_cone
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind port_restricted, peer_b behind address_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: port_restricted
+          NAT_TYPE_PEER_B: address_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind port_restricted, peer_b behind port_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: port_restricted
+          NAT_TYPE_PEER_B: port_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind port_restricted, peer_b behind symmetric
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: port_restricted
+          NAT_TYPE_PEER_B: symmetric
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind symmetric, peer_b behind full_cone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: symmetric
+          NAT_TYPE_PEER_B: full_cone
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind symmetric, peer_b behind address_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: symmetric
+          NAT_TYPE_PEER_B: address_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: P2P, peer_a behind symmetric, peer_b behind port_restricted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          NAT_TYPE_PEER_A: symmetric
+          NAT_TYPE_PEER_B: port_restricted
+        run: docker compose -f ./docker/peer_to_peer.yml up --abort-on-container-exit --exit-code-from peer_a
+      - name: Remove the containers and network before the next run
+        if: ${{ !cancelled() }}
+        run: docker ps -aq | xargs -r docker rm -f && docker network prune -f
+      - name: wasm P2P
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: docker compose -f ./docker/wasm_p2p.yml up --build --abort-on-container-exit --exit-code-from wasm_tests
 
   # ------------------------------------------------------------------------------------ result
 
@@ -702,29 +722,13 @@ jobs:
     name: All checks
     if: always()
     needs:
-      - fmt
+      - static_gates
       - clippy
-      - wasm_lint
-      - supply_chain
-      - lockfile_age
-      - docs
-      - typescript_types
       - core
-      - wire
-      - doc_tests
-      - wasm_tests
-      - stability-test
-      - core_os
-      - citadel_proto
-      - citadel_link
       - citadel_sdk
       - citadel_sdk_release
-      - io_uring
-      - security_key
       - coverage
-      - docker_nat_client_server
-      - docker_nat_p2p
-      - docker_wasm_p2p
+      - docker
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
