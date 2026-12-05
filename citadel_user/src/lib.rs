@@ -138,6 +138,8 @@ pub mod backend;
 pub mod credentials;
 /// The identity key's certificates for an account's other devices, and its revocation lists
 pub mod device_cert;
+/// A device's mailbox key, signed by its certified device key
+pub mod device_cert_mailbox;
 pub mod device_cert_wake;
 /// Approving a new device from one already in use: the pairing offer, short code and sealed grant
 pub mod device_pairing;
