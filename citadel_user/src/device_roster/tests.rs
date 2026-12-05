@@ -4,7 +4,7 @@ use super::grant::{device_key_digest, ENROLMENT_LIFETIME_MS};
 use super::*;
 use crate::account_signing_key::AccountSigningKey;
 use crate::auth::pq::kem::{FactorKeypair, FactorSeed, SEED_LEN};
-use crate::device_cert::RevocationList;
+use crate::device_cert::{RevocationList, FIRST_DEVICE};
 use citadel_crypt::endpoint_crypto_container::EndpointRatchetConstructor;
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_io::tokio;
@@ -34,7 +34,7 @@ fn device_key(n: u8) -> Vec<u8> {
     AccountSigningKey::from_seed([n; 32]).public_key()
 }
 
-fn request(n: u8) -> EnrolmentRequest {
+pub(super) fn request(n: u8) -> EnrolmentRequest {
     EnrolmentRequest {
         device_id: [n; 16],
         device_key_digest: device_key_digest(&device_key(n)),
@@ -52,7 +52,7 @@ fn claim(n: u8, grant: &DeviceEnrolmentGrant) -> EnrolmentClaim {
 }
 
 fn issued(roster: &mut Roster, n: u8) -> DeviceEnrolmentGrant {
-    let issuer = ([1; 16], "first".to_string());
+    let issuer = (FIRST_DEVICE, "first".to_string());
     roster.issue(ratchet(), issuer, request(n), NOW).unwrap()
 }
 
@@ -75,8 +75,8 @@ fn a_second_device_enrols_and_the_first_stays() {
         .into_iter()
         .map(|c| c.0)
         .collect();
-    assert_eq!(ids, vec![[1; 16], [2; 16]]);
-    assert!(roster.device(&[1; 16]).unwrap().sign_in_ek.is_none());
+    assert_eq!(ids, vec![FIRST_DEVICE, [2; 16]]);
+    assert!(roster.device(&FIRST_DEVICE).unwrap().sign_in_ek.is_none());
     assert_eq!(roster.device(&[2; 16]).unwrap().sign_in_ek, Some(ek(2)));
     assert_eq!(roster.list().len(), 2);
 }
@@ -128,7 +128,7 @@ fn the_roster_is_bounded() {
     for n in 2..=MAX_DEVICES as u8 {
         let _ = issued(&mut roster, n);
     }
-    let issuer = ([1; 16], String::new());
+    let issuer = (FIRST_DEVICE, String::new());
     let full = roster.issue(ratchet(), issuer, request(200), NOW);
     assert_eq!(full.unwrap_err().code, ErrorCode::DeviceRosterFull);
 }
@@ -180,7 +180,7 @@ fn revocations_pin_the_identity_keep_the_newest_and_remove_devices() {
 fn a_revoked_device_is_not_granted_again() {
     let mut roster = Roster::default();
     let _ = roster.publish(identity(), list(1, vec![[2; 16]])).unwrap();
-    let issuer = ([1; 16], String::new());
+    let issuer = (FIRST_DEVICE, String::new());
     let again = roster.issue(ratchet(), issuer, request(2), NOW);
     assert_eq!(again.unwrap_err().code, ErrorCode::DeviceEnrolmentRefused);
 }

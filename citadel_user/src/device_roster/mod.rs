@@ -24,7 +24,7 @@ pub(crate) use slot::RosterSlot;
 
 use crate::auth::pq::kem::EncapsulationKey;
 use crate::auth::pq::record::PqAuthRecord;
-use crate::device_cert::DeviceId;
+use crate::device_cert::{DeviceId, FIRST_DEVICE};
 use crate::misc::AccountError;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
@@ -132,7 +132,8 @@ impl<R: Ratchet> DeviceRoster<R> {
     }
 
     /// A grant for `request`, issued by a session holding `current`, the bundle it signed in
-    /// with. While the account has one bundle, that bundle becomes device #1, named `issuer`.
+    /// with. While the account has one bundle, that bundle becomes device #1, named `issuer`,
+    /// which must then be [`FIRST_DEVICE`].
     pub fn issue(
         &mut self,
         current: R,
@@ -146,7 +147,15 @@ impl<R: Ratchet> DeviceRoster<R> {
                 || self.pending.iter().any(|pending| pending.device_id == *id)
                 || self.is_revoked(id)
         };
-        if known(&request.device_id) || request.device_id == issuer.0 {
+        if known(&request.device_id)
+            || request.device_id == issuer.0
+            || request.device_id == FIRST_DEVICE
+        {
+            return Err(error!(ErrorCode::DeviceEnrolmentRefused));
+        }
+        // The issuing session was admitted as `FIRST_DEVICE` while the account had one bundle,
+        // and a live session's name cannot change under it.
+        if self.devices.is_none() && issuer.0 != FIRST_DEVICE {
             return Err(error!(ErrorCode::DeviceEnrolmentRefused));
         }
         let first = self.devices.is_none() as usize;
@@ -221,3 +230,5 @@ impl<R: Ratchet> DeviceRoster<R> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_first_device;

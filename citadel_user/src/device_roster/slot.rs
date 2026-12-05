@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn a_roster_survives_and_a_garbled_one_fails_the_load() {
         let mut roster = Roster::default();
-        let issuer = ([1; 16], "first".to_string());
+        let issuer = (crate::device_cert::FIRST_DEVICE, "first".to_string());
         let request = crate::device_roster::EnrolmentRequest {
             device_id: [2; 16],
             device_key_digest: [3; 32],
@@ -77,7 +77,10 @@ mod tests {
         let record = Record::deserialize_from_vector(&bytes).expect("the record loads");
         assert_eq!(record.devices().list().len(), 1);
         let round = Record::deserialize_from_vector(&record.serialize_to_vector().unwrap());
-        assert_eq!(round.unwrap().devices().list()[0].device_id, [1; 16]);
+        assert_eq!(
+            round.unwrap().devices().list()[0].device_id,
+            crate::device_cert::FIRST_DEVICE
+        );
 
         let mut garbled = with_key();
         garbled.push(7); // an Option tag that is neither None nor Some

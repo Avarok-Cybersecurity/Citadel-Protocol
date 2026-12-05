@@ -38,6 +38,18 @@ pub const MAX_REVOKED_DEVICES: usize = 1024;
 /// A device's random, permanent name within its account.
 pub type DeviceId = [u8; 16];
 
+/// The account's first device: the one its never-enrolled bundle belongs to, and that bundle's
+/// name once the first enrolment turns it into device #1 (`DeviceRoster::issue`). A login that
+/// presents no device signs in as it. Every other device's id is random, and an enrolment naming
+/// this one is refused.
+pub const FIRST_DEVICE: DeviceId = [0; 16];
+
+/// The device a login signs in as: the one it presented, or [`FIRST_DEVICE`] when it presented
+/// none (the account's one bundle, or device #1's).
+pub fn signed_in_as(presented: Option<DeviceId>) -> DeviceId {
+    presented.unwrap_or(FIRST_DEVICE)
+}
+
 /// Why a certificate or a revocation list was not accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceCertError {

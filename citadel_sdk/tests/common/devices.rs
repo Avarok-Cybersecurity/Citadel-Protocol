@@ -3,13 +3,15 @@
 use citadel_io::ErrorCode;
 use citadel_sdk::prelude::*;
 use citadel_user::account_signing_key::AccountSigningKey;
-use citadel_user::device_cert::{DeviceId, RevocationList};
+use citadel_user::device_cert::{DeviceId, RevocationList, FIRST_DEVICE};
 use citadel_user::device_roster::{device_key_digest, DeviceEnrolmentGrant, EnrolmentRequest};
 use std::net::SocketAddr;
 
-/// Device `n`: its id and its ML-DSA-65 key, both derived from `n`.
+/// Device `n`: its id and its ML-DSA-65 key, both derived from `n`. Device 1 is the account's
+/// first device, so its id is `FIRST_DEVICE`.
 pub fn device(n: u8) -> (DeviceId, AccountSigningKey) {
-    ([n; 16], AccountSigningKey::from_seed([n; 32]))
+    let id = if n == 1 { FIRST_DEVICE } else { [n; 16] };
+    (id, AccountSigningKey::from_seed([n; 32]))
 }
 
 /// The account's identity root in these tests.
@@ -31,7 +33,7 @@ pub fn request(n: u8) -> EnrolmentRequest {
     }
 }
 
-/// Device #1 names itself device 1, the laptop.
+/// Device #1, the laptop, names itself `FIRST_DEVICE`, as `issue` requires.
 pub async fn grant_for(
     conn: &CitadelClientServerConnection<StackedRatchet>,
     n: u8,
