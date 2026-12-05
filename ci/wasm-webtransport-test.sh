@@ -2,7 +2,7 @@
 # The browser WebTransport test (R6, S4) against a native wasm_test_server. Requires Chrome.
 # Run from the repository root (`cargo make test-wasm-webtransport`).
 set -euo pipefail
-cargo build --example wasm_test_server --features localhost-testing --release 2>&1
+cargo build --locked --example wasm_test_server --features localhost-testing --release 2>&1
 
 OUT="$(mktemp)"
 WEBDRIVER="$(pwd)/citadel_sdk/webdriver.json"
@@ -27,5 +27,5 @@ cat >"$WEBDRIVER" <<JSON
 JSON
 
 cd citadel_sdk
-wasm-pack test --headless --chrome --release -- --no-default-features --test wasm_c2s_webtransport
+wasm-pack test --headless --chrome --release -- --locked --no-default-features --test wasm_c2s_webtransport
 echo "WASM WebTransport test passed!"
