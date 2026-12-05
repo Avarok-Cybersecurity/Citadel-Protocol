@@ -321,6 +321,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                 }
             };
 
+            // The sessions stop, and drain what they accepted (`link::drain`), before the kernel
+            // is told: a message one could not send is reported while the kernel still reads.
+            sess_mgr.stop_and_drain().await;
+
             if kernel_tx.unbounded_send(NodeResult::Shutdown).is_err() {
                 log::warn!(target: "citadel", "Unable to send shutdown result to kernel (kernel died prematurely?)");
             }

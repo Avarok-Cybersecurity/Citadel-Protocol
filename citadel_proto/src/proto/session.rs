@@ -62,6 +62,8 @@ use crate::proto::misc::dual_cell::DualCell;
 use crate::proto::misc::dual_late_init::DualLateInit;
 use crate::proto::misc::dual_rwlock::DualRwLock;
 use crate::proto::session_resume::HeldSessionResume;
+use crate::proto::session_send::{reject_pending_message, send_ratchet_message};
+use crate::proto::session_unsent::drain_after_stop;
 //use futures_codec::Framed;
 use crate::proto::disconnect_tracker::{DisconnectSignalTracker, DisconnectToken};
 use crate::proto::node_result::{ConnectFail, Disconnect, InternalServerError, NodeResult};
@@ -340,6 +342,8 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     pub(crate) group_send_window: std::sync::Arc<crate::proto::peer::group_send_window::SendWindow>,
     /// The streams this session runs over, one at a time (`proto::link::swap`).
     pub(crate) link: crate::proto::link::swap::SessionLink<T>,
+    /// What a deliberate stop still owes the stream (`proto::link::drain`).
+    pub(crate) outbound_drain: crate::proto::link::drain::OutboundDrain,
 }
 
 /// allows each session worker to check the state of the session
@@ -673,6 +677,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 crate::proto::peer::group_send_window::GROUP_SEND_WINDOW,
             ),
             link,
+            outbound_drain: crate::proto::link::drain::OutboundDrain::new(),
         };
 
         inner_mut_state!(inner.state_container).keep_alive_policy = keep_alive_policy;
@@ -2319,186 +2324,33 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         this: CitadelSession<R, T>,
         virtual_connection_type: VirtualConnectionType,
         mut rx_session_requests: crate::proto::outbound_sender::Receiver<SessionRequest>,
+        feed: crate::proto::session_unsent::Feed,
     ) {
+        // Both taken before the task runs: a stop that comes first is still seen, and the
+        // stream's writer waits for this sender to drain (`proto::link::drain`).
+        let mut stopper_rx = inner!(this.stopper_tx).subscribe();
+        let draining = this.outbound_drain.sender();
         let task = async move {
+            let _draining = draining;
             let this = &this;
-            let mut stopper_rx = inner!(this.stopper_tx).subscribe();
             let to_kernel_tx = &this.kernel_tx.clone();
-
-            // Helper to extract the ticket and payload from a ratchet message, if present
-            fn extract_ticket_and_payload(
-                ratchet_message: &RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>,
-            ) -> Option<(Ticket, SecBuffer)> {
-                match ratchet_message {
-                    RatchetMessage::JustMessage(MessengerLayerOrderedMessage {
-                        message: UserMessage { ticket, packet, .. },
-                        ..
-                    }) => Some((*ticket, packet.clone())),
-                    _ => None,
-                }
-            }
-
-            // Send a rejection for any pending user messages
-            fn reject_pending_message<R: Ratchet>(
-                kernel_tx: &crate::proto::outbound_sender::UnboundedSender<NodeResult<R>>,
-                ticket: Ticket,
-                payload: Option<&SecBuffer>,
-            ) {
-                let _ = kernel_tx.unbounded_send(NodeResult::OutboundRequestRejected(
-                    crate::proto::node_result::OutboundRequestRejected {
-                        ticket,
-                        message_opt: payload.map(|p| p.as_ref().to_vec()),
-                    },
-                ));
-            }
-
-            // Note: based on the virtual connection type, we must dynamically determine the preferred_primary_stream
-            // to forward these to.
-            fn send_ratchet_message<R: Ratchet, T: PlatformOps>(
-                session: &CitadelSession<R, T>,
-                state_container: &StateContainerInner<R>,
-                ratchet_message: RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>,
-                v_conn: VirtualConnectionType,
-            ) -> Result<(), (NetworkError, Option<Ticket>, Option<SecBuffer>)> {
-                // The payload is handed back on a refusal by moving it out of the message we
-                // still own, never by copying it up front: a copy per message, kept only for the
-                // rare refusal, was the price of every send.
-                fn refuse(
-                    err: NetworkError,
-                    ratchet_message: RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>,
-                ) -> (NetworkError, Option<Ticket>, Option<SecBuffer>) {
-                    match ratchet_message {
-                        RatchetMessage::JustMessage(MessengerLayerOrderedMessage {
-                            message: UserMessage { ticket, packet, .. },
-                            ..
-                        }) => (err, Some(ticket), Some(packet)),
-                        _other => (err, None, None),
-                    }
-                }
-
-                let (attributed_ticket, ticket, security_level) = match &ratchet_message {
-                    RatchetMessage::JustMessage(MessengerLayerOrderedMessage {
-                        message:
-                            UserMessage {
-                                ticket,
-                                security_level,
-                                ..
-                            },
-                        ..
-                    }) => (Some(*ticket), *ticket, *security_level),
-                    // A user message riding a rekey is sealed at its own level, as it would be
-                    // alone: the receiver's level floor (§5.3 C5) applies to it as well.
-                    RatchetMessage::AliceToBob {
-                        attached_payload:
-                            Some(MessengerLayerOrderedMessage {
-                                message: UserMessage { security_level, .. },
-                                ..
-                            }),
-                        ..
-                    } => (None, Ticket::default(), *security_level),
-                    _other => (None, Ticket::default(), SecurityLevel::default()),
-                };
-
-                let preferred_stream = if let Some(stream) =
-                    state_container.get_preferred_stream(v_conn.get_target_cid())
-                {
-                    stream
-                } else {
-                    return Err(refuse(
-                        error!(ErrorCode::SessionConnectionUnavailable),
-                        ratchet_message,
-                    ));
-                };
-                let endpoint_container = if let Some(ep) =
-                    state_container.get_virtual_connection_crypto(v_conn.get_target_cid())
-                {
-                    ep
-                } else {
-                    return Err(refuse(
-                        error!(ErrorCode::SessionVconnCryptoMissing),
-                        ratchet_message,
-                    ));
-                };
-
-                let ratchet = match endpoint_container.get_ratchet(None) {
-                    Some(r) => r,
-                    None => {
-                        log::error!(target: "citadel", "Ratchet missing for v_conn {:?}. latest_usable_version={} but toolset does not contain that version; dropping send, shutting down session if C2S, and notifying kernel", v_conn, endpoint_container.latest_usable_version());
-                        // If this is a C2S virtual connection, shut down the primary session to prevent further interaction
-                        if matches!(v_conn, VirtualConnectionType::LocalGroupServer { .. }) {
-                            session.shutdown();
-                        }
-                        return Err(refuse(
-                            error!(ErrorCode::SessionRatchetMissingForEndpoint),
-                            ratchet_message,
-                        ));
-                    }
-                };
-                // A closed stream refuses the message while it is still whole; past this point
-                // it is consumed by the crafter, and only a close racing the send loses it.
-                if preferred_stream.is_closed() {
-                    return Err(refuse(
-                        error!(ErrorCode::GroupHeaderTransmitFailed, "the stream is closed"),
-                        ratchet_message,
-                    ));
-                }
-
-                let negotiated = state_container
-                    .get_endpoint_container(v_conn.get_target_cid())
-                    .is_ok_and(|endpoint| endpoint.ratchet_manager.latest_epoch().is_some());
-                let security_level = crate::proto::peer::negotiation::floor::seal_level(
-                    security_level,
-                    ratchet.message_ratchet_count(),
-                    negotiated,
-                );
-                let object_id = endpoint_container.get_next_object_id();
-                let group_id = endpoint_container.get_and_increment_group_id();
-                let time_tracker = state_container.time_tracker;
-
-                // TODO: micro-optimize this unnecessary cloning
-                ObjectTransmitter::transmit_message(
-                    preferred_stream.clone(),
-                    object_id,
-                    ratchet,
-                    ratchet_message,
-                    security_level,
-                    group_id,
-                    ticket,
-                    time_tracker,
-                    v_conn,
-                    state_container.direct_journal_for(v_conn.get_target_cid()),
-                )
-                .map_err(|err| (err, attributed_ticket, None))?;
-
-                Ok(())
-            }
 
             // Drive both the stopper and the receiver in a single select loop to ensure
             // we can drain any pending requests on shutdown.
             loop {
                 citadel_io::tokio::select! {
-                    // Stopper fired: drain any remaining queued messages and notify kernel of rejections
+                    // Stopped on purpose: what was accepted is sent, not refused.
                     res = stopper_rx.recv() => {
                         if res.is_ok() {
-                            // Closed first, so nothing lands after the drain and goes unanswered:
-                            // a later send fails, and its channel reports it undelivered.
-                            rx_session_requests.close();
+                            // A caller's channel is closed first, so nothing lands after the drain
+                            // and goes unanswered: a later send fails, and is reported undelivered.
+                            // A hop hands over what it holds, then ends the feed itself.
+                            if matches!(feed, crate::proto::session_unsent::Feed::HeldByCaller) {
+                                rx_session_requests.close();
+                            }
                             // No answer will come now: a sender waiting for a place is refused.
                             this.group_send_window.close();
-                            while let Some(request) = crate::proto::outbound_sender::next_after_close(&mut rx_session_requests).await {
-                                match request {
-                                    SessionRequest::SendMessage(rm) => {
-                                        if let Some((ticket, payload)) = extract_ticket_and_payload(&rm) {
-                                            reject_pending_message(to_kernel_tx, ticket, Some(&payload));
-                                        }
-                                    }
-                                    SessionRequest::Group(Group {
-                                        broadcast: GroupBroadcast::Message { key, id, .. },
-                                        ..
-                                    }) => inner_state!(this.state_container).report_group_message_not_delivered(key, id, citadel_types::proto::NotRelayed::SessionEnded),
-                                    SessionRequest::Group(_) => {}
-                                }
-                            }
+                            drain_after_stop(this, virtual_connection_type, &mut rx_session_requests).await;
                         }
                         break Ok::<(), NetworkError>(());
                     }

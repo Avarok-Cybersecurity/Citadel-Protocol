@@ -61,6 +61,7 @@ where
         secrecy_mode: SecrecyMode,
         rekey_finished_tx: Option<tokio::sync::mpsc::UnboundedSender<R>>,
         is_active: Arc<AtomicBool>,
+        on_unsent: tokio::sync::mpsc::UnboundedSender<P>,
     ) -> Self {
         // The rx below will receive all messages that get sent via the ratchet manager layer
         // Some messages will "catch a ride" alongside a re-keying packet, others will be
@@ -153,14 +154,6 @@ where
                         }
                     }
                 }
-
-                // Process any remaining messages before exiting
-                if secrecy_mode == SecrecyMode::Perfect {
-                    let queue_size = enqueued_messages_rekey.lock().await.len();
-                    if queue_size > 0 {
-                        log::warn!(target: "citadel", "RatchetManagerMessengerLayer (client: {cid}, mode: {secrecy_mode:?}): rekey task ending with {queue_size} messages still queued");
-                    }
-                }
             };
 
             let ordered_channel = OrderedChannel::new(tx);
@@ -208,6 +201,10 @@ where
 
             log::warn!(target: "citadel", "RatchetManagerMessengerLayer (client: {cid}, mode: {secrecy_mode:?}): background task ending");
             is_active_bg.store(false, ORDERING);
+            // A queued message was accepted by a send: one that never left is handed back.
+            for unsent in enqueued_messages_clone.lock().await.drain(..) {
+                let _ = on_unsent.send(unsent.message);
+            }
             // Shutdown the ratchet manager after flushing
             let _ = manager_for_shutdown.shutdown();
         };
@@ -409,6 +406,7 @@ mod tests {
             secrecy_mode,
             None,
             Arc::new(AtomicBool::new(true)),
+            tokio::sync::mpsc::unbounded_channel().0,
         );
 
         let bob_messenger = RatchetManagerMessengerLayer::new(
@@ -416,6 +414,7 @@ mod tests {
             secrecy_mode,
             None,
             Arc::new(AtomicBool::new(true)),
+            tokio::sync::mpsc::unbounded_channel().0,
         );
 
         (alice_messenger, bob_messenger)

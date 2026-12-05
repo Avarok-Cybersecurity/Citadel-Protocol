@@ -20,8 +20,11 @@ env:
   # 40 MiB stack
   RUST_MIN_STACK: 40971520
   RUST_LOG: "citadel=warn"
-  # One build serves both steps, so both pass the same packages and features.
-  COV_ARGS: "--features=filesystem,localhost-testing,multi-threaded -p citadel_sdk -p citadel_user -p citadel_crypt -p citadel_pqcrypto -p citadel_wire -p netbeam -p async_ip -p citadel_treekem -p citadel_types -p citadel_io"
+  # One build serves both steps, so both pass the same packages and features. citadel_proto runs
+  # with the features of validate.yml's multi-threaded citadel_proto job; citadel_link needs none
+  # (its tests enable `harness` through its own dev-dependency). Without them, codecov/patch
+  # could not see a change to either crate.
+  COV_ARGS: "--features=filesystem,localhost-testing,multi-threaded -p citadel_sdk -p citadel_proto -p citadel_link -p citadel_user -p citadel_crypt -p citadel_pqcrypto -p citadel_wire -p netbeam -p async_ip -p citadel_treekem -p citadel_types -p citadel_io"
 
 defaults:
   run:

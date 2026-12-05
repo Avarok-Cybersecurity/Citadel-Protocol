@@ -2231,6 +2231,20 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         }
     }
 
+    /// Stops every registered session, then waits, within the drain deadline, for each to send
+    /// what it had accepted (`link::drain`). Released or not, they are past their last send.
+    pub(crate) async fn stop_and_drain(&self) {
+        let drains: Vec<_> = inner!(self)
+            .sessions
+            .values()
+            .map(|(stopper, session)| {
+                let _ = stopper.send(());
+                session.outbound_drain.clone()
+            })
+            .collect();
+        futures::future::join_all(drains.iter().map(|drain| drain.settled())).await;
+    }
+
     /// Stops every registered session and waits until each has been released. Sessions that
     /// ended before this call are not waited on: they are no longer in the map.
     pub(crate) async fn shutdown(self) -> Result<(), NetworkError> {
