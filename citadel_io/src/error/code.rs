@@ -1227,6 +1227,14 @@ pub enum ErrorCode {
     #[form = "The server predates group relay options (ephemeral delivery, message limits) and would ignore them; the group was not created"]
     GroupRelayOptionsUnsupported = 393,
 
+    // --- citadel_sdk: direct-path policy ---
+    /// A node was built without a direct-path policy; there is no default one.
+    #[form = "A node requires a direct-path policy (NodeBuilder::with_direct_path); there is no default"]
+    NodeDirectPathMissing = 394,
+    /// The node's direct-path policy cannot hold a path on this platform (reason).
+    #[form = "The direct-path policy cannot hold a path: {}"]
+    NodeDirectPathInvalid = 395,
+
     // --- citadel_crypt / citadel_proto: negotiated key epochs ---
     /// A key profile asks for a layer count a stacked ratchet cannot carry (requested layers).
     #[form = "A key profile asks for {} ratchet layers; a ratchet carries 1 to 254"]
@@ -1398,6 +1406,10 @@ pub enum ErrorCode {
     /// timeout ms).
     #[form = "A keep-alive interval of {} ms needs a longer timeout than {} ms, and must not be zero"]
     KeepAlivePolicyInvalid = 553,
+    /// An account a browser signs in names its server by an address the browser cannot dial
+    /// (cid, address): it was made over TCP, and its server has not told it a WebSocket URL.
+    #[form = "Account {} reaches its server at {} over TCP, which a browser cannot dial, and the server has told it no WebSocket URL; sign in once with the installed agent to a server that advertises one, or register in the browser"]
+    NoWebEndpoint = 554,
 
     // --- P2P key exchanges signed by each account's identity key ---
     /// A peer's key-exchange stage carries a signature that does not verify (peer cid, why).

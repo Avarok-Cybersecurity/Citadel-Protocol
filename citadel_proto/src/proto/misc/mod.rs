@@ -113,6 +113,8 @@ pub mod signaling;
 #[cfg(target_family = "wasm")]
 pub mod signaling_firebase;
 #[cfg(target_family = "wasm")]
+pub(crate) mod wasm_direct_probe;
+#[cfg(target_family = "wasm")]
 pub mod wasm_io;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_listener;

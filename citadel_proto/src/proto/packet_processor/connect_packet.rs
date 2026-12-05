@@ -292,6 +292,7 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                         packet_crafter::do_connect::FinalStatusDetail {
                                             resume_grant: admission.resume_grant,
                                             code: None,
+                                            web_endpoint: session.web_endpoint.clone(),
                                         },
                                     );
 
@@ -523,6 +524,8 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
 
                             let persistence_handler =
                                 session.account_manager.get_persistence_handler().clone();
+                            let account_manager = session.account_manager.clone();
+                            let web_endpoint = payload.web_endpoint.clone();
                             //session.session_manager.clear_provisional_tracker(session.kernel_ticket);
                             session.state.set(SessionState::Connected);
 
@@ -575,6 +578,14 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                             }
                             // TODO: Clean this up to prevent multiple saves
                             async move {
+                                if let Some(url) = web_endpoint {
+                                    crate::proto::misc::server_endpoint_store::remember_advertised(
+                                        &account_manager,
+                                        cid,
+                                        &url,
+                                    )
+                                    .await;
+                                }
                                 if full {
                                     persistence_handler
                                         .synchronize_hyperlan_peer_list_as_client(&cnac, peers)

@@ -173,6 +173,7 @@ pub struct HdpSessionManagerInner<R: Ratchet, T: PlatformOps> {
     client_config: T::ClientConfig,
     stun_servers: citadel_wire::stun_servers::StunServers,
     turn_servers: Option<Vec<crate::proto::session::TurnServerConfig>>,
+    direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     /// The most security layers this node builds a link with (see [`MaxSecurityLevel`]).
     max_security_level: citadel_types::crypto::MaxSecurityLevel,
     /// Where this node gets each account's RE-VFS key; `None` when it was given none.
@@ -246,6 +247,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         client_config: T::ClientConfig,
         stun_servers: citadel_wire::stun_servers::StunServers,
         turn_servers: Option<Vec<crate::proto::session::TurnServerConfig>>,
+        direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
         max_security_level: citadel_types::crypto::MaxSecurityLevel,
         revfs_keys: Option<citadel_crypt::revfs_seal::RevfsKeys>,
         p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
@@ -274,6 +276,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             client_config,
             stun_servers,
             turn_servers,
+            direct_path,
             max_security_level,
             revfs_keys,
             p2p_kex_identity,
@@ -639,6 +642,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 peer_layer,
                 stun_servers,
                 turn_servers,
+                direct_path,
                 max_security_level,
                 revfs_keys,
                 p2p_kex_identity,
@@ -657,6 +661,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     peer_layer,
                     stun_servers,
                     turn_servers,
+                    direct_path,
                     max_security_level,
                     revfs_keys,
                     p2p_kex_identity,
@@ -723,11 +728,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                         .ok_or(error!(ErrorCode::SessionClientNotLoaded))?;
                                     let conn_info = cnac.get_connect_info();
                                     let peer_addr = conn_info.addr;
-                                    let endpoint = crate::proto::misc::server_endpoint_store::load(
-                                        &acc_mgr,
-                                        cnac.get_cid(),
-                                    )
-                                    .await?;
+                                    let endpoint =
+                                        crate::proto::misc::server_endpoint_store::for_dial(
+                                            &acc_mgr,
+                                            cnac.get_cid(),
+                                            peer_addr,
+                                        )
+                                        .await?;
 
                                     // Without a password (a key-only or recovery sign-in) there is
                                     // nothing to hash: the factors are proven before STAGE0.
@@ -777,6 +784,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     let peer_layer = this.hypernode_peer_layer.clone();
                     let stun_servers = this.stun_servers.clone();
                     let turn_servers = this.turn_servers.clone();
+                    let direct_path = this.direct_path;
                     let max_security_level = this.max_security_level;
                     let revfs_keys = this.revfs_keys.clone();
                     let p2p_kex_identity = this.p2p_kex_identity.clone();
@@ -828,6 +836,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                         peer_layer,
                         stun_servers,
                         turn_servers,
+                        direct_path,
                         max_security_level,
                         revfs_keys,
                         p2p_kex_identity,
@@ -869,6 +878,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     peer_layer,
                     stun_servers,
                     turn_servers,
+                    direct_path,
                     max_security_level,
                     revfs_keys,
                     p2p_kex_identity,
@@ -914,6 +924,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 client_only_settings: Some(client_only_settings),
                 stun_servers,
                 turn_servers,
+                direct_path,
                 max_security_level,
                 revfs_keys,
                 p2p_kex_identity,
@@ -982,7 +993,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         new_session: CitadelSession<R, T>,
         peer_addr: SocketAddr,
         tcp_stream: T::Stream,
-        preface: Option<BytesMut>,
+        preface: Option<crate::proto::link::reattach::frame::Preface>,
     ) -> Result<(), NetworkError> {
         log::trace!(target: "citadel", "Beginning pre-execution of session");
         let mut err = None;
@@ -1246,6 +1257,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let peer_layer = this.hypernode_peer_layer.clone();
         let stun_servers = this.stun_servers.clone();
         let turn_servers = this.turn_servers.clone();
+        let direct_path = this.direct_path;
         let max_security_level = this.max_security_level;
         let revfs_keys = this.revfs_keys.clone();
         let p2p_kex_identity = this.p2p_kex_identity.clone();
@@ -1283,6 +1295,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             client_only_settings: None,
             stun_servers,
             turn_servers,
+            direct_path,
             max_security_level,
             revfs_keys,
             p2p_kex_identity,

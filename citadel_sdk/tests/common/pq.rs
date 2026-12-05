@@ -182,6 +182,7 @@ pub fn with_device(
         .with_link_manager(LinkManagerMode::Legacy)
         .with_backend(BackendType::InMemory)
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .build(kernel)
         .unwrap();
@@ -203,6 +204,7 @@ where
     let client = citadel_sdk::test_common::node_builder()
         .with_link_manager(LinkManagerMode::Legacy)
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .build(GroupTestKernel::new(client))
         .unwrap();

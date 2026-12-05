@@ -176,6 +176,13 @@ pub(crate) mod packet_flags {
                 pub(crate) const KEEP_ALIVE: u8 = 1;
                 pub(crate) const HOLE_PUNCH: u8 = 2;
             }
+
+            /// Under `primary::HOLE_PUNCH`: a direct route's probe and its answer, each an
+            /// 8-byte nonce sealed under the peer session (see `peer::direct_probe`).
+            pub(crate) mod path_probe {
+                pub(crate) const PROBE: u8 = 3;
+                pub(crate) const PROBE_ACK: u8 = 4;
+            }
         }
     }
 

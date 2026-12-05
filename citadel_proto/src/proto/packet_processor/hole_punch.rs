@@ -64,6 +64,15 @@ pub fn process_hole_punch<R: Ratchet, T: PlatformOps>(
     );
     log::trace!(target: "citadel", "Success validating hole-punch packet");
     let peer_cid = get_resp_target_cid_from_header(&header);
+    if crate::proto::peer::direct_probe_link::is_probe(header.cmd_aux) {
+        crate::proto::peer::direct_probe_link::on_packet(
+            &state_container,
+            peer_cid,
+            header.cmd_aux,
+            &payload,
+        );
+        return Ok(PrimaryProcessorResult::Void);
+    }
     match state_container.hole_puncher_pipes.get(&peer_cid) {
         Some(pipe) => {
             return_if_none!(

@@ -79,6 +79,7 @@ mod tests {
         let node = citadel_sdk::test_common::node_builder()
             .with_link_manager(managed(ManualClock::new()))
             .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(localhost_max_security_level())
             .build(GroupTestKernel::new(move |remote, _events| {
                 client(remote, addr, username)

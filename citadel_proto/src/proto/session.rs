@@ -305,13 +305,17 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     pub(super) client_config: T::ClientConfig,
     pub(super) hypernode_peer_layer: CitadelNodePeerLayer<R>,
     pub(super) stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub(super) turn_servers: Option<Vec<TurnServerConfig>>,
+    pub(super) direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     /// The most security layers this node builds a link with: every level read from the wire
     /// is checked against it before anything is built.
     pub(crate) max_security_level: citadel_types::crypto::MaxSecurityLevel,
     /// Server side: this server's path policy (see `proto::path_policy`). `None` on a client,
     /// and on a server built without one.
     pub(super) path_policy: Option<citadel_types::proto::PathPolicy>,
+    /// Server side: the WebSocket URL browsers reach this server at, told at connect.
+    pub(super) web_endpoint: Option<citadel_io::WebSocketEndpoint>,
     pub(super) init_time: Instant,
     /// When this login must have connected by: counted from when it began (the client's request,
     /// the server's accept), so the client's passes first.
@@ -403,7 +407,9 @@ pub(crate) struct SessionInitParams<R: Ratchet, T: PlatformOps> {
     // this is set only when a local client is attempting to start an outbound session
     pub client_only_settings: Option<ClientOnlySessionInitSettings<R>>,
     pub stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub turn_servers: Option<Vec<TurnServerConfig>>,
+    pub direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     pub max_security_level: citadel_types::crypto::MaxSecurityLevel,
     pub revfs_keys: Option<citadel_crypt::revfs_seal::RevfsKeys>,
     pub p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
@@ -450,6 +456,9 @@ pub struct ServerOnlySessionInitSettings {
     /// How the server learns that a client has gone. `None` only on a node built without it,
     /// such as the server role of a serverless pair, which keeps the protocol's own window.
     pub keep_alive: Option<crate::proto::keep_alive_policy::KeepAlivePolicy>,
+    /// The WebSocket URL browsers reach this server at, told to each client at connect so an
+    /// account made over TCP can be continued from a browser. `None`: no browser endpoint.
+    pub web_endpoint: Option<citadel_io::WebSocketEndpoint>,
 }
 
 /// TURN server configuration for NAT traversal relay.
@@ -570,6 +579,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .unwrap_or(KEEP_ALIVE_TIMEOUT_NS);
         let stun_servers = session_init_params.stun_servers;
         let turn_servers = session_init_params.turn_servers;
+        let direct_path = session_init_params.direct_path;
         let max_security_level = session_init_params.max_security_level;
         let revfs_keys = session_init_params.revfs_keys;
         let p2p_kex_identity = session_init_params.p2p_kex_identity;
@@ -577,6 +587,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .server_only_session_init_settings
             .as_ref()
             .and_then(|settings| settings.path_policy.clone());
+        let web_endpoint = session_init_params
+            .server_only_session_init_settings
+            .as_ref()
+            .and_then(|settings| settings.web_endpoint.clone());
         let keep_alive_policy = session_init_params
             .server_only_session_init_settings
             .as_ref()
@@ -638,8 +652,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             client_config,
             stun_servers,
             turn_servers,
+            direct_path,
             max_security_level,
             path_policy,
+            web_endpoint,
             init_time,
             login_deadline,
             file_transfer_compatible: DualLateInit::default(),
@@ -675,11 +691,11 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         feature = "localhost-testing",
         tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Debug))
     )]
-    pub async fn execute(
+    pub(crate) async fn execute(
         &self,
         primary_stream: T::Stream,
         peer_addr: SocketAddr,
-        preface: Option<BytesMut>,
+        preface: Option<crate::proto::link::reattach::frame::Preface>,
     ) -> Result<Option<u64>, (NetworkError, Option<u64>)> {
         log::trace!(target: "citadel", "HdpSession is executing ...");
         let this = self.clone();

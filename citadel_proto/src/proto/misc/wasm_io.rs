@@ -12,10 +12,7 @@ use citadel_io::{ProtocolIO, ServerMode, UnreliableDatagram};
 
 use super::wasm_stream::{SendFuture, WasmStream, WasmWebSocketStream};
 
-/// ProtocolIO for WebAssembly targets.
-///
-/// Uses browser WebSocket for C2S connections.
-/// Uses WebRTC DataChannels for P2P connections.
+/// ProtocolIO for WebAssembly targets: browser WebSockets for C2S, WebRTC DataChannels for P2P.
 #[derive(Clone)]
 pub struct WasmIO;
 

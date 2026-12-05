@@ -58,6 +58,16 @@
   load with one bundle. **Breaking:** `HdpSessionInitMode::Recover`
   is `NewDevice(.., NewDeviceAsk)`; `ManagementMessage` gains `Devices`/`DevicesDone`. New error
   codes 692-696.
+- **Every node is built with a direct-path policy (breaking).** `NodeBuilder::with_direct_path`
+  is required for every node type; `build` refuses a builder without one (`NodeDirectPathMissing`,
+  394) or with one the platform cannot hold a path with (`NodeDirectPathInvalid`, 395), whatever
+  order it comes in relative to the TLS roots. Production nodes pass
+  `PRODUCTION_DIRECT_PATH_POLICY` (probe every 2 s, give a route up after 10 s). The policy now
+  lives on the session, not the client config: `WasmClientConfig::direct_path` is gone, and
+  `BrowserConnection::new` takes the policy. In a browser it gates and watches the probed data
+  channel; natively it sets the P2P QUIC keep-alive and idle timeout on both the listener and the
+  dialer, so a blackholed direct route is demoted within the policy's timeout and what it
+  swallowed is re-sent over the relay.
 - **A managed C2S session outlives its link (protocol 0.12.9).** On a node built with
   `LinkManagerMode::Managed`, a connected session whose stream ends is held rather than ended:
   the server keeps it for `reattach_grace`, and the client dials a fresh path on the heal schedule

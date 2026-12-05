@@ -44,7 +44,8 @@ pub enum StageFailure {
     PeerUnavailable,
     /// A TURN permission or channel binding was refused.
     PermissionFailed,
-    /// Probes through the relay went unanswered.
+    /// Probes went unanswered: through a TURN relay, or over a direct route that opened but
+    /// never carried a probe both ways.
     ProbeFailed,
     /// Coordinating with the peer over the server relay failed (an endpoint, a message or a sync).
     Signalling,

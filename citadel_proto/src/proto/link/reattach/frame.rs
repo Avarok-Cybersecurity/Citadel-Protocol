@@ -26,8 +26,19 @@ pub(crate) const MAX_FIRST_FRAME_LEN: usize = 4096;
 pub(crate) enum FirstFrame {
     /// A client reattaching a held session.
     Reattach(Reattach),
-    /// Anything else, to be read again by the session as its first frame.
-    Other(BytesMut),
+    /// Anything else, for the session to read again.
+    Other(Preface),
+}
+
+/// What was read from a stream to tell a reattach from anything else, for the session to read
+/// again before the rest of the stream.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Preface {
+    /// A whole first frame's body.
+    Frame(BytesMut),
+    /// Only the length prefix of a first frame too long to be a reattach. The session reads its
+    /// body under the stream's own bound, as it reads every other frame.
+    Prefix([u8; LEN_PREFIX_LEN]),
 }
 
 fn encode<T: serde::Serialize + serde::de::DeserializeOwned>(
@@ -65,8 +76,29 @@ pub(crate) fn encode_answer(answer: &ReattachAnswer) -> Result<Bytes, NetworkErr
 pub(crate) fn sort_first_frame(body: BytesMut) -> Result<FirstFrame, NetworkError> {
     match decode::<Reattach>(&body) {
         Some(frame) => frame.map(FirstFrame::Reattach),
-        None => Ok(FirstFrame::Other(body)),
+        None => Ok(FirstFrame::Other(Preface::Frame(body))),
     }
+}
+
+/// Reads and sorts a path's first frame. One longer than [`MAX_FIRST_FRAME_LEN`] cannot be a
+/// reattach, so only its length prefix is taken: refusing it here would refuse a frame the stream
+/// itself accepts, and reading it whole would hold the path to a bound meant for a reattach.
+pub(crate) async fn read_first_frame<S: AsyncRead + Unpin>(
+    io: &mut S,
+) -> Result<FirstFrame, NetworkError> {
+    let mut prefix = [0u8; LEN_PREFIX_LEN];
+    let _ = io.read_exact(&mut prefix).await.map_err(io_error)?;
+    let len = u32::from_be_bytes(prefix) as usize;
+    if len > MAX_FIRST_FRAME_LEN {
+        return Ok(FirstFrame::Other(Preface::Prefix(prefix)));
+    }
+    let mut body = BytesMut::zeroed(len);
+    let _ = io.read_exact(&mut body).await.map_err(io_error)?;
+    sort_first_frame(body)
+}
+
+fn io_error(err: io::Error) -> NetworkError {
+    NetworkError::generic(err.to_string())
 }
 
 /// Reads the server's answer to a reattach.

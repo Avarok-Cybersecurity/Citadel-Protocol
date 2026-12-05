@@ -37,7 +37,8 @@ mod tests {
         let _ = builder
             .with_link_manager(crate::prelude::LinkManagerMode::Legacy)
             .with_node_type(NodeType::Peer)
-            .with_stun_servers(LOCALHOST_STUN_SERVERS);
+            .with_stun_servers(LOCALHOST_STUN_SERVERS)
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE);
         let Err(err) = builder.build(EmptyKernel::default()) else {
             panic!("a node without a maximum security level must be refused");
         };

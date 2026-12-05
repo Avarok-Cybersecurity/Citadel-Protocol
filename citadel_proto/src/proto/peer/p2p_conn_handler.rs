@@ -233,6 +233,18 @@ pub(crate) mod native_p2p {
             );
             return AttemptReport::nothing_attached(vec![unsupported]);
         };
+        let liveness = match session.direct_path.liveness() {
+            Ok(liveness) => liveness,
+            Err(err) => {
+                log::warn!(target: "citadel", "The node's direct-path policy cannot hold a QUIC path: {err}");
+                let unsupported = tried(
+                    PathStage::Direct,
+                    Err(StageFailure::Unsupported),
+                    Duration::ZERO,
+                );
+                return AttemptReport::nothing_attached(vec![unsupported]);
+            }
+        };
         let kernel_tx = &kernel_tx;
         let v_conn = peer_connection_type.as_virtual_connection();
         let relay_app = app.clone();
@@ -254,6 +266,7 @@ pub(crate) mod native_p2p {
                 cipher: encrypted_config_container,
                 stun_servers,
                 tls: client_config,
+                liveness,
                 peer_nat_info,
                 budget: punch_budget,
             })

@@ -70,9 +70,9 @@ mod tests {
                         before_cut = rekeyed(&conn).await?;
                         links_before_cut = cutter.count();
                         cutter.cut();
-                        // Frames written into the dying stream before the client sees it end
-                        // are not journaled on this route; wait for the reattach dial so
-                        // what follows is queued behind the swap, not written into the old link.
+                        // Frames written into the dying stream are sent again over the new one
+                        // (`reattach::replay`); waiting for the reattach dial keeps the link
+                        // count below exact.
                         cutter.accepted(links_before_cut + 1).await;
                     }
                     let msg = format!("message {n}");
@@ -95,6 +95,7 @@ mod tests {
         let client = citadel_sdk::test_common::node_builder()
             .with_link_manager(managed(ManualClock::new()))
             .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
             .build(client_kernel)
             .unwrap();

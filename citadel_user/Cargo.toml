@@ -18,7 +18,9 @@ default = ["filesystem", "std"]
 redis = ["redis-base", "mobc"]
 sql = ["sqlx", "itertools"]
 filesystem = ["citadel_crypt/filesystem", "dirs2"]
-opfs = ["dep:opfs"]
+# The browser's account stores (wasm32 only): OPFS, and IndexedDB where OPFS is not writable.
+browser-storage = ["dep:web-sys", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
+opfs = ["browser-storage"]
 std = ["citadel_crypt/std", "rand/std", "sha3/std", "bstr/std"]
 google-services = ["openssl", "jwt", "firebase-rtdb", "serde_millis"]
 vendored = ["openssl/vendored"]
@@ -57,7 +59,6 @@ jwt = { workspace = true, features = ["openssl"], optional = true }
 openssl = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4"] }
 dirs2 = { workspace = true, optional = true }
-opfs = { version = "0.1", optional = true }
 serde_millis = { workspace = true, optional = true }
 bincode = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
@@ -71,6 +72,20 @@ zeroize = { workspace = true, features = ["zeroize_derive", "alloc"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 chrono = { workspace = true, features = ["clock", "wasmbind"] }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
+    "Blob", "DomException", "DomStringList", "Event", "File",
+    "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
+    "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemRemoveOptions",
+    "FileSystemWritableFileStream", "IdbDatabase", "IdbFactory", "IdbKeyRange",
+    "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction",
+    "IdbTransactionMode", "StorageManager", "WritableStream",
+] }
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
 
 [dev-dependencies]
 citadel_logging = { workspace = true }
@@ -78,6 +93,9 @@ citadel_io = { workspace = true }
 dirs2 = { workspace = true }
 rstest = { workspace = true }
 lazy_static = { workspace = true }
+
+# Native only: neither builds for wasm32, where the browser store tests run.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # The host_sql backend's native test host. 0.32 shares libsqlite3-sys 0.30 with sqlx 0.8,
 # which a build with the `sql` feature also links; two versions of it cannot coexist.
 rusqlite = { version = "0.32", features = ["bundled"] }

@@ -142,7 +142,7 @@
 //! let server = DefaultNodeBuilder::default()
 //! .with_link_manager(LinkManagerMode::Legacy)
 //! .with_node_type(NodeType::server("127.0.0.1:25021")?)
-//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //! .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //! .with_path_policy(every_path_in_order())
 //! .with_server_limits(limits())
@@ -176,7 +176,7 @@
 //!
 //! let client = DefaultNodeBuilder::default()
 //!     .with_link_manager(LinkManagerMode::Legacy)
-//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //!     .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //!     .build(client_kernel)?;
 //! # async move {
@@ -221,7 +221,7 @@
 //! let server = DefaultNodeBuilder::default()
 //! .with_link_manager(LinkManagerMode::Legacy)
 //! .with_node_type(NodeType::server("127.0.0.1:25021")?)
-//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //! .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //! .with_path_policy(every_path_in_order())
 //! .with_server_limits(limits())
@@ -256,7 +256,7 @@
 //! let seed = [0u8; 32];
 //! let client = DefaultNodeBuilder::default()
 //!     .with_link_manager(LinkManagerMode::Legacy)
-//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //!     .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //!     .with_revfs_key_source(move |cid| RevfsKey::derive(&seed, "storage.example.com", cid).ok())
 //!     .build(client_kernel)?;

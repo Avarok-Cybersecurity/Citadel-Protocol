@@ -65,6 +65,7 @@ impl super::platform_ops::PlatformOps for WasmIO {
             // Who holds the RTCPeerConnection: this realm, a page reached from a Worker, or
             // nobody (the relay stays). The node's configuration says which.
             let rtc_host = session.client_config.rtc_host.clone();
+            let direct_path = session.direct_path;
 
             // Register signaling channel for this peer
             let (sig_tx, mut sig_rx) = citadel_io::tokio::sync::mpsc::unbounded_channel();
@@ -127,20 +128,19 @@ impl super::platform_ops::PlatformOps for WasmIO {
             }
 
             match result {
-                Ok(channels) => match on_datachannel_established::<R, Self>(
-                    session,
-                    channels,
-                    peer_cid,
-                    ticket,
-                    is_initiator,
-                    session_security_settings,
-                ) {
-                    Ok(()) => direct(Ok(())),
-                    Err(err) => {
-                        log::warn!(target: "citadel", "WebRTC DataChannel could not be attached: {err}; staying on the relay");
-                        direct(Err(StageFailure::AttachFailed))
-                    }
-                },
+                // The channel is attached only once a sealed probe has gone over it and back.
+                Ok(channels) => direct(
+                    on_datachannel_established::<R, Self>(
+                        session,
+                        channels,
+                        peer_cid,
+                        ticket,
+                        is_initiator,
+                        session_security_settings,
+                        direct_path,
+                    )
+                    .await,
+                ),
                 Err(err) => {
                     log::warn!(target: "citadel", "WebRTC hole punch failed: {err}; staying on the relay");
                     direct(Err(StageFailure::PunchFailed))

@@ -30,6 +30,7 @@ fn test_node_builder_construction() {
         .with_node_type(NodeType::Peer)
         .with_backend(BackendType::InMemory)
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level());
 }
 
@@ -88,6 +89,7 @@ async fn test_kernel_lifecycle_on_wasm() {
     let _ = builder.with_link_manager(LinkManagerMode::Legacy);
     let _ = builder
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level());
     let _ = builder
         .with_node_type(NodeType::Peer)
@@ -189,6 +191,7 @@ fn test_injected_listener_requires_a_server_node() {
     let built = DefaultNodeBuilder::default()
         .with_link_manager(LinkManagerMode::Legacy)
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .with_node_type(NodeType::Peer)
         .with_backend(BackendType::InMemory)
@@ -210,6 +213,7 @@ async fn test_a_server_ends_when_its_injector_is_dropped() {
     let node = DefaultNodeBuilder::default()
         .with_link_manager(LinkManagerMode::Legacy)
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .with_node_type(NodeType::server("127.0.0.1:0").expect("addr"))
         .with_path_policy(citadel_sdk::test_common::localhost_path_policy())
