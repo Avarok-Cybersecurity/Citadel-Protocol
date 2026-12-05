@@ -98,6 +98,7 @@ impl<K: NetKernel<R>, R: Ratchet> KernelExecutor<K, R> {
             p2p_kex_identity,
             server_only_session_init_settings,
             websocket_listener,
+            webtransport,
             pre_built_listener,
             link_mode,
         } = args;
@@ -120,6 +121,7 @@ impl<K: NetKernel<R>, R: Ratchet> KernelExecutor<K, R> {
             p2p_kex_identity,
             server_only_session_init_settings,
             websocket_listener,
+            webtransport,
             pre_built_listener,
             link_mode,
         )

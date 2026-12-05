@@ -188,6 +188,8 @@ hyper-util = { version = "0.1.20", default-features = false }
 http-body-util = { version = "0.1.5", default-features = false }
 sha256 = { version = "1.5.0" }
 tokio-tungstenite = { version = "0.28", default-features = false }
+# WebTransport (HTTP/3 over QUIC) for C2S, beside the WebSocket. ring, as the SDK's other TLS uses.
+wtransport = { version = "0.7.2", default-features = false, features = ["ring"] }
 url = { version = "2.5" }
 # >=0.1.0-rc.5 clears CVE-2026-24850 (verify accepted repeated hint indices), CVE-2026-22705
 # (timing side-channel in decomposition) and GHSA-h37v-hp6w-2pp8 (UseHint off-by-two at r0==0).

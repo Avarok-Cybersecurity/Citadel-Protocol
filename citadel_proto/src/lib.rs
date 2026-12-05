@@ -566,7 +566,8 @@ pub mod prelude {
     // Unconditional exports available on all platforms
     pub use crate::proto::misc::server_endpoint_store::load as load_server_endpoint;
     pub use async_trait::async_trait;
-    pub use citadel_io::{CertVerification, WebSocketEndpoint};
+    pub use citadel_io::webtransport::*;
+    pub use citadel_io::{CertVerification, WebSocketEndpoint, WebTransportEndpoint};
     pub use citadel_wire::hypernode_type::NodeType;
     pub use citadel_wire::quic_rebind::{RebindFailure, RebindReport, Rebound};
     pub use citadel_wire::stun_servers::{StunServers, StunServersError, MIN_STUN_SERVERS};
@@ -580,25 +581,23 @@ pub mod prelude {
         crate::proto::misc::native_config::{
             NativeOrderedReliableConfig, NativeP2PConfig, NativeSecureConfig, NativeServerModeExt,
         },
-        crate::proto::misc::native_io::NativeIO,
+        crate::proto::misc::native_io::{NativeClientConfig, NativeIO},
         crate::proto::misc::native_upgrade::{QuicRedirectSignal, TcpToQuicUpgrade},
+        crate::proto::misc::web_edge::{BoundWebEdge, WebEdge},
     };
 
     // WASM-only prelude exports
     #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::serverless::{establish_serverless_connection, ServerlessConfig};
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::signaling::SignalingService;
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::signaling_firebase::{FirebaseSignaling, FirebaseSignalingConfig};
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::wasm_io::*;
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::wasm_rtc_host::*;
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::wasm_rtc_page::PageRtcHost;
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::wasm_stream::{WasmStream, WasmWebSocketStream};
+    pub use crate::proto::misc::{
+        serverless::{establish_serverless_connection, ServerlessConfig},
+        signaling::SignalingService,
+        signaling_firebase::{FirebaseSignaling, FirebaseSignalingConfig},
+        wasm_io::*,
+        wasm_rtc_host::*,
+        wasm_rtc_page::PageRtcHost,
+        wasm_stream::{WasmStream, WasmWebSocketStream},
+        wasm_stream_wt::WasmWebTransportStream,
+    };
     pub use crate::proto::peer::direct_probe::{DirectPathPolicy, PRODUCTION_DIRECT_PATH_POLICY};
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};

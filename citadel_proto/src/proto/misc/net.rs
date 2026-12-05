@@ -31,7 +31,6 @@ use crate::error::NetworkError;
 use crate::proto::misc::accept_loop::{accept_forever, within_handshake_deadline};
 use crate::proto::node::TlsDomain;
 use crate::proto::peer::p2p_conn_handler::generic_error;
-use citadel_io::tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use citadel_io::tokio::net::{TcpListener, TcpStream};
 use citadel_io::tokio_stream::{Stream, StreamExt};
 use citadel_user::serialization::SyncIO;
@@ -46,9 +45,7 @@ use futures::{Future, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 use std::fmt::Formatter;
-use std::io::Error;
 use std::net::SocketAddr;
-use std::ops::DerefMut;
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -65,6 +62,7 @@ pub enum GenericNetworkStream {
         SocketAddr,
     ),
     WebSocket(Box<super::native_websocket::WebSocketByteStream>),
+    WebTransport(Box<super::native_webtransport::WebTransportByteStream>),
 }
 
 impl Unpin for GenericNetworkStream {}
@@ -76,6 +74,7 @@ impl Debug for GenericNetworkStream {
             Self::OrderedReliableSecure(..) => "OrderedReliableSecure",
             Self::P2P(..) => "P2P",
             Self::WebSocket(..) => "WebSocket",
+            Self::WebTransport(..) => "WebTransport",
         };
 
         write!(f, "{tag}")
@@ -89,6 +88,7 @@ impl GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => TcpStream::peer_addr(stream.get_ref().0),
             Self::P2P(_, _, _, _, remote_addr) => Ok(*remote_addr),
             Self::WebSocket(ws) => ws.peer_addr(),
+            Self::WebTransport(wt) => wt.peer_addr(),
         }
     }
 
@@ -98,6 +98,7 @@ impl GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => TcpStream::local_addr(stream.get_ref().0),
             Self::P2P(_, _, endpoint, _, _) => endpoint.local_addr(),
             Self::WebSocket(ws) => ws.local_addr(),
+            Self::WebTransport(wt) => wt.local_addr(),
         }
     }
 
@@ -116,53 +117,8 @@ impl GenericNetworkStream {
     }
 }
 
-impl AsyncRead for GenericNetworkStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        match self.deref_mut() {
-            Self::OrderedReliable(stream) => Pin::new(stream).poll_read(cx, buf),
-            Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_read(cx, buf),
-            Self::P2P(_, recv, ..) => Pin::new(recv).poll_read(cx, buf),
-            Self::WebSocket(ws) => Pin::new(ws).poll_read(cx, buf),
-        }
-    }
-}
-
-impl AsyncWrite for GenericNetworkStream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<Result<usize, Error>> {
-        match self.deref_mut() {
-            Self::OrderedReliable(stream) => Pin::new(stream).poll_write(cx, buf),
-            Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_write(cx, buf),
-            Self::P2P(sink, ..) => Pin::new(sink).poll_write(cx, buf).map_err(|err| err.into()),
-            Self::WebSocket(ws) => Pin::new(ws).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        match self.deref_mut() {
-            Self::OrderedReliable(stream) => Pin::new(stream).poll_flush(cx),
-            Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_flush(cx),
-            Self::P2P(sink, ..) => Pin::new(sink).poll_flush(cx),
-            Self::WebSocket(ws) => Pin::new(ws).poll_flush(cx),
-        }
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        match self.deref_mut() {
-            Self::OrderedReliable(stream) => Pin::new(stream).poll_shutdown(cx),
-            Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_shutdown(cx),
-            Self::P2P(sink, ..) => Pin::new(sink).poll_shutdown(cx),
-            Self::WebSocket(ws) => Pin::new(ws).poll_shutdown(cx),
-        }
-    }
-}
+#[path = "net_stream_io.rs"]
+mod stream_io;
 
 pub struct GenericNetworkListener {
     future: Option<Pin<Box<dyn StreamOutputImpl>>>,
@@ -413,6 +369,9 @@ impl GenericNetworkListener {
         })
     }
 }
+
+#[path = "net_listener_parts.rs"]
+mod listener_parts;
 
 impl Stream for GenericNetworkListener {
     type Item = std::io::Result<(GenericNetworkStream, SocketAddr)>;
@@ -788,7 +747,10 @@ fn poll_listener<T>(
 
 // Always require Send so that listener types satisfy ProtocolIO::Listener bounds.
 // All futures stored here capture only Send types (TcpListener, channels, etc.).
-trait StreamOutputImpl: Future<Output = std::io::Result<()>> + Send + 'static {}
+pub(super) trait StreamOutputImpl:
+    Future<Output = std::io::Result<()>> + Send + 'static
+{
+}
 impl<T: Future<Output = std::io::Result<()>> + Send + 'static> StreamOutputImpl for T {}
 
 #[cfg(all(test, not(target_family = "wasm")))]
