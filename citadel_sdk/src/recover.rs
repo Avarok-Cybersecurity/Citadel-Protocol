@@ -81,7 +81,7 @@ pub trait AccountRecoveryExt<R: Ratchet>: Remote<R> {
         cert_verification: CertVerification,
     ) -> Result<RecoverSuccess, NetworkError> {
         let request = RecoverAccount {
-            remote_addr: endpoint.resolve().await?,
+            remote_addr: endpoint.recorded_addr().await?,
             endpoint: Some(endpoint),
             static_security_settings: security_settings,
             session_password: server_password.unwrap_or_default(),

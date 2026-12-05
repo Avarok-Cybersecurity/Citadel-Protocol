@@ -46,6 +46,7 @@ mod tests {
         let client = citadel_sdk::test_common::node_builder()
             .with_link_manager(managed(ManualClock::new()))
             .with_stun_servers(LOCALHOST_STUN_SERVERS)
+            .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
             .build(kernel)
             .unwrap();

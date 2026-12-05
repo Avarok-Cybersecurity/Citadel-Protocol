@@ -1227,6 +1227,14 @@ pub enum ErrorCode {
     #[form = "The server predates group relay options (ephemeral delivery, message limits) and would ignore them; the group was not created"]
     GroupRelayOptionsUnsupported = 393,
 
+    // --- citadel_sdk: direct-path policy ---
+    /// A node was built without a direct-path policy; there is no default one.
+    #[form = "A node requires a direct-path policy (NodeBuilder::with_direct_path); there is no default"]
+    NodeDirectPathMissing = 394,
+    /// The node's direct-path policy cannot hold a path on this platform (reason).
+    #[form = "The direct-path policy cannot hold a path: {}"]
+    NodeDirectPathInvalid = 395,
+
     // --- citadel_crypt / citadel_proto: negotiated key epochs ---
     /// A key profile asks for a layer count a stacked ratchet cannot carry (requested layers).
     #[form = "A key profile asks for {} ratchet layers; a ratchet carries 1 to 254"]

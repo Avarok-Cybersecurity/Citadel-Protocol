@@ -1930,10 +1930,28 @@ pub(crate) mod hole_punch {
         security_level: SecurityLevel,
         target_cid: u64,
     ) -> BytesMut {
+        seal_with_aux(
+            ratchet,
+            packet_flags::cmd::aux::udp::HOLE_PUNCH,
+            plaintext,
+            security_level,
+            target_cid,
+        )
+        .unwrap()
+    }
+
+    /// A `primary::HOLE_PUNCH` packet with the given aux command, sealed under `ratchet`.
+    pub(crate) fn seal_with_aux<R: Ratchet>(
+        ratchet: &R,
+        cmd_aux: u8,
+        plaintext: &[u8],
+        security_level: SecurityLevel,
+        target_cid: u64,
+    ) -> Result<BytesMut, citadel_crypt::misc::CryptError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::HOLE_PUNCH,
-            cmd_aux: packet_flags::cmd::aux::udp::HOLE_PUNCH,
+            cmd_aux,
             algorithm: 0,
             security_level: security_level.value(),
             context_info: Default::default(),
@@ -1949,11 +1967,9 @@ pub(crate) mod hole_punch {
         header.inscribe_into(&mut packet);
         packet.put(plaintext);
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
+        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
 
-        packet
+        Ok(packet)
     }
 
     /// Decrypts a hole punch packet for a given packet, hyper ratchet, security level, and target CID

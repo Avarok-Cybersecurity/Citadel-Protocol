@@ -113,7 +113,11 @@ pub mod signaling;
 #[cfg(target_family = "wasm")]
 pub mod signaling_firebase;
 #[cfg(target_family = "wasm")]
+pub(crate) mod wasm_direct_probe;
+#[cfg(target_family = "wasm")]
 pub mod wasm_io;
+#[cfg(target_family = "wasm")]
+pub(crate) mod wasm_listener;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_p2p;
 #[cfg(target_family = "wasm")]
@@ -125,7 +129,15 @@ pub(crate) mod wasm_promise;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_rtc;
 #[cfg(target_family = "wasm")]
+pub(crate) mod wasm_rtc_channel;
+#[cfg(target_family = "wasm")]
+pub mod wasm_rtc_host;
+#[cfg(target_family = "wasm")]
+pub mod wasm_rtc_page;
+#[cfg(target_family = "wasm")]
 pub mod wasm_stream;
+#[cfg(target_family = "wasm")]
+pub(crate) mod wasm_stream_dc;
 
 /// The copy-free writer half of a split primary stream (see [`DirectFrameWriter`]).
 pub type PrimaryStreamWriter<S> = DirectFrameWriter<WriteHalf<S>>;

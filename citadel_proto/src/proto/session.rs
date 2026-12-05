@@ -295,7 +295,9 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     pub(super) client_config: T::ClientConfig,
     pub(super) hypernode_peer_layer: CitadelNodePeerLayer<R>,
     pub(super) stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub(super) turn_servers: Option<Vec<TurnServerConfig>>,
+    pub(super) direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     /// The most security layers this node builds a link with: every level read from the wire
     /// is checked against it before anything is built.
     pub(crate) max_security_level: citadel_types::crypto::MaxSecurityLevel,
@@ -395,7 +397,9 @@ pub(crate) struct SessionInitParams<R: Ratchet, T: PlatformOps> {
     // this is set only when a local client is attempting to start an outbound session
     pub client_only_settings: Option<ClientOnlySessionInitSettings<R>>,
     pub stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub turn_servers: Option<Vec<TurnServerConfig>>,
+    pub direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     pub max_security_level: citadel_types::crypto::MaxSecurityLevel,
     pub revfs_keys: Option<citadel_crypt::revfs_seal::RevfsKeys>,
     pub p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
@@ -565,6 +569,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .unwrap_or(KEEP_ALIVE_TIMEOUT_NS);
         let stun_servers = session_init_params.stun_servers;
         let turn_servers = session_init_params.turn_servers;
+        let direct_path = session_init_params.direct_path;
         let max_security_level = session_init_params.max_security_level;
         let revfs_keys = session_init_params.revfs_keys;
         let p2p_kex_identity = session_init_params.p2p_kex_identity;
@@ -636,6 +641,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             client_config,
             stun_servers,
             turn_servers,
+            direct_path,
             max_security_level,
             path_policy,
             web_endpoint,

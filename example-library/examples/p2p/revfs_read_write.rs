@@ -139,6 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node = DefaultNodeBuilder::default()
         .with_link_manager(LinkManagerMode::Legacy)
         .with_stun_servers(stun::from_env())
+        .with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
         .with_max_security_level(max_level::extreme())
         .with_revfs_key_source(revfs_keys::per_run("localhost"))
         .build(kernel)?;
