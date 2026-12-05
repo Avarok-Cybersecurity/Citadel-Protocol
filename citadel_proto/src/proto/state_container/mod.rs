@@ -93,7 +93,7 @@ pub(crate) mod includes {
     pub(crate) use crate::proto::peer::group_channel::{GroupBroadcastPayload, GroupChannel};
     pub(crate) use crate::proto::peer::p2p_conn_handler::DirectP2PRemote;
     pub(crate) use crate::proto::remote::{NodeRemote, Ticket};
-    pub(crate) use crate::proto::session::{SessionRequest, SessionState, UserMessage};
+    pub(crate) use crate::proto::session::{SessionState, UserMessage};
     pub(crate) use crate::proto::session_queue_handler::SessionQueueWorkerHandle;
     pub(crate) use crate::proto::state_subcontainers::connect_state_container::ConnectState;
     pub(crate) use crate::proto::state_subcontainers::deregister_state_container::DeRegisterState;

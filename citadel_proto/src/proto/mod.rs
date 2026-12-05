@@ -87,6 +87,8 @@ mod session_queue_handler_tests;
 pub(crate) mod session_repath;
 pub(crate) mod session_resume;
 pub(crate) mod session_resume_store;
+mod session_send;
+mod session_unsent;
 /// For keeping track of the stages of different processes
 pub(crate) mod state_container;
 /// For organizing the stage containers

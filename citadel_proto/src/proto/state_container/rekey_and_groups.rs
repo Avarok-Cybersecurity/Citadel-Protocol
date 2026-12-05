@@ -380,7 +380,12 @@ impl<R: Ratchet> StateContainerInner<R> {
 
         let v_conn_type = VirtualConnectionType::LocalGroupServer { session_cid };
 
-        CitadelSession::spawn_message_sender_function(session.clone(), v_conn_type, to_session_rx);
+        CitadelSession::spawn_message_sender_function(
+            session.clone(),
+            v_conn_type,
+            to_session_rx,
+            crate::proto::session_unsent::Feed::HeldByCaller,
+        );
 
         let to_session = crate::proto::peer::group_channel::ToSession {
             tx: to_session_tx,
