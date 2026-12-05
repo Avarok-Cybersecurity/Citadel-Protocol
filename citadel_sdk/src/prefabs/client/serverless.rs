@@ -88,6 +88,7 @@ impl<R: Ratchet> NetKernel<R> for ServerlessKernel<R> {
                 udp_channel_rx: connect_success.udp_channel_rx,
                 services: connect_success.services,
                 cid: connect_success.cid,
+                device: connect_success.device,
                 session_security_settings: connect_success.session_security_settings,
                 path_policy: connect_success.path_policy,
                 resume: None,
@@ -106,6 +107,7 @@ impl<R: Ratchet> NetKernel<R> for ServerlessKernel<R> {
         if let NodeResult::ConnectSuccess(ConnectSuccess {
             ticket: _,
             session_cid: cid,
+            device,
             remote_addr: _,
             is_personal: _,
             v_conn_type: conn_type,
@@ -133,6 +135,7 @@ impl<R: Ratchet> NetKernel<R> for ServerlessKernel<R> {
                 udp_channel_rx,
                 services,
                 cid,
+                device,
                 session_security_settings,
                 path_policy,
                 resume: None,

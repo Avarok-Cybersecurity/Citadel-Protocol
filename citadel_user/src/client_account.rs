@@ -94,6 +94,7 @@ use crate::misc::{get_present_formatted_timestamp, AccountError, CNACMetadata};
 use crate::prelude::ConnectionInfo;
 use multimap::MultiMap;
 
+use crate::device_roster::{DeviceRoster, RosterSlot};
 use citadel_crypt::endpoint_crypto_container::PeerSessionCrypto;
 use citadel_crypt::ratchets::Ratchet;
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -174,6 +175,10 @@ struct ClientNetworkAccountInner<R: Ratchet = StackedRatchet, Fcm: Ratchet = Mon
     /// Last, so a record written before it existed still reads (`account_signing_key_slot.rs`).
     #[serde(default)]
     p2p_signing_key: RwLock<SigningKeySlot>,
+    /// A server's record of the account's devices (`device_roster`). After the key, for the same
+    /// reason (`device_roster/slot.rs`).
+    #[serde(default = "RosterSlot::default", bound = "")]
+    devices: RosterSlot<R>,
 }
 
 impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
@@ -215,6 +220,7 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
                 peer_state: RwLock::new(peer_state),
                 _phantom: PhantomData,
                 p2p_signing_key: RwLock::new(SigningKeySlot::holding(p2p_signing_key)),
+                devices: RosterSlot::default(),
             }),
         })
     }
@@ -344,6 +350,16 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
     /// preventing version mismatch bugs on reconnection.
     pub fn on_session_init(&self, toolset: Toolset<R>) {
         self.get_session_crypto().replace_toolset_and_reset(toolset);
+    }
+
+    /// The server's record of this account's devices. Changes reach storage only when the
+    /// account is saved.
+    pub fn devices(&self) -> RwLockReadGuard<'_, DeviceRoster<R>> {
+        self.inner.devices.0.read()
+    }
+
+    pub fn devices_mut(&self) -> RwLockWriteGuard<'_, DeviceRoster<R>> {
+        self.inner.devices.0.write()
     }
 
     /// This should ONLY be used for recovery mode
@@ -577,6 +593,20 @@ impl<R: Ratchet, Fcm: Ratchet> ClientNetworkAccount<R, Fcm> {
     /// record written before the key existed (see `AccountManager::p2p_signing_key`).
     pub fn p2p_signing_key(&self) -> Option<AccountSigningKey> {
         self.inner.p2p_signing_key.read().key.clone()
+    }
+
+    /// Makes `key` the account's P2P signing key: an enrolled device's certified key, or the
+    /// identity a primary-device handover moves here. Refused on a record that is not a
+    /// client's own.
+    pub(crate) fn set_p2p_signing_key(&self, key: AccountSigningKey) -> Result<(), AccountError> {
+        if !self.inner.is_personal || self.inner.cid == 0 {
+            return Err(citadel_io::error!(
+                citadel_io::ErrorCode::Generic,
+                "only a client's own account holds a P2P signing key"
+            ));
+        }
+        *self.inner.p2p_signing_key.write() = SigningKeySlot::holding(Some(key));
+        Ok(())
     }
 
     /// The account's key, drawn now if a client's own record has none; and how, so the caller

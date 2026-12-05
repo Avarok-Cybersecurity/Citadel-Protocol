@@ -9,6 +9,7 @@
 #   3. citadel_sdk without default features, with every wasm test target wasm-pack runs;
 #   4. the browser security-key backend and its test;
 #   5. citadel_media with its wasm test;
+#   6. the browser account stores (OPFS, IndexedDB) and their browser test;
 # then a build of the browser SDK, for the lints only a build runs (see below).
 # A wasm-only warning (an import or item that only native code uses) fails here and nowhere else.
 set -euo pipefail
@@ -34,6 +35,7 @@ clippy -p citadel_pqcrypto --no-default-features
 clippy -p citadel_sdk --no-default-features --lib "${sdk_test_args[@]}"
 clippy -p citadel_sdk --no-default-features --features security-key --lib --test wasm_security_key
 clippy -p citadel_media --lib --test wasm_media
+clippy -p citadel_user --no-default-features --features browser-storage --lib --test browser_store
 
 # rustc's deny-by-default lints that need the optimised MIR (arithmetic_overflow, unconditional
 # panics) run only when code is built, not under clippy or `cargo check`. A value that overflows a

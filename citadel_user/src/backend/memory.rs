@@ -41,6 +41,7 @@
 use crate::backend::BackendConnection;
 use crate::client_account::ClientNetworkAccount;
 use crate::misc::{AccountError, CNACMetadata};
+use crate::serialization::SyncIO;
 use async_trait::async_trait;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::tokio;
@@ -84,6 +85,18 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for MemoryBackend<R, Fc
         cid: u64,
     ) -> Result<Option<ClientNetworkAccount<R, Fcm>>, AccountError> {
         Ok(self.clients.read().get(&cid).cloned())
+    }
+
+    async fn stored_account_record(&self, cid: u64) -> Result<Option<Vec<u8>>, AccountError> {
+        let cnac = self.clients.read().get(&cid).cloned();
+        cnac.map(|cnac| cnac.generate_proper_bytes()).transpose()
+    }
+
+    async fn adopt_account_record(&self, record: Vec<u8>) -> Result<u64, AccountError> {
+        let cnac = ClientNetworkAccount::<R, Fcm>::deserialize_from_owned_vector(record)?;
+        let cid = cnac.get_cid();
+        self.save_cnac(&cnac).await?;
+        Ok(cid)
     }
 
     async fn cid_is_registered(&self, cid: u64) -> Result<bool, AccountError> {

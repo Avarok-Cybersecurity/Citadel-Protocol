@@ -3,6 +3,8 @@
 //! signature is checked for real.
 
 use super::*;
+use crate::proto::peer::kex_auth_judge::authenticate;
+pub(super) use citadel_io::ErrorCode;
 use ml_dsa::signature::{Keypair, Signer};
 use ml_dsa::{MlDsa65, Seed, SigningKey};
 use std::collections::HashMap;
@@ -30,6 +32,8 @@ impl Key {
         KexAuth {
             identity_key: self.public(),
             signature: signature.encode().as_slice().to_vec(),
+            device: None,
+            revocations: None,
         }
     }
 }
@@ -39,6 +43,8 @@ impl Key {
 pub(super) struct Store {
     pub(super) key: Option<Key>,
     pub(super) pins: Mutex<HashMap<u64, Vec<u8>>>,
+    pub(super) lists: Mutex<HashMap<u64, RevocationList>>,
+    pub(super) saved: Mutex<Vec<PinUpdate>>,
     pub(super) changes: Mutex<Vec<(u64, Vec<u8>)>>,
     /// The pin cannot be kept: storage refuses every write.
     pub(super) unwritable: bool,
@@ -61,16 +67,23 @@ impl P2pKexIdentity for Store {
     fn pinned_key(&self, _local_cid: u64, peer_cid: u64) -> Option<Vec<u8>> {
         self.pins.lock().unwrap().get(&peer_cid).cloned()
     }
-    fn pin_first_key(
+    fn revocations(&self, _local_cid: u64, peer_cid: u64) -> Option<RevocationList> {
+        self.lists.lock().unwrap().get(&peer_cid).cloned()
+    }
+    fn save_pin(
         &self,
         _local_cid: u64,
         peer_cid: u64,
-        identity_key: &[u8],
+        update: &PinUpdate,
     ) -> BoxFuture<'static, Result<(), String>> {
         let kept = if self.unwritable {
             Err("the disk is full".to_string())
         } else {
-            self.pin(peer_cid, identity_key.to_vec());
+            self.pin(peer_cid, update.identity_key.clone());
+            if let Some(list) = &update.revocations {
+                let _ = self.lists.lock().unwrap().insert(peer_cid, list.clone());
+            }
+            self.saved.lock().unwrap().push(update.clone());
             Ok(())
         };
         Box::pin(async move { kept })
@@ -125,6 +138,7 @@ pub(super) fn refused_with(result: Result<PeerKexIdentity, String>, code: ErrorC
 fn signed(key: &Key) -> Result<PeerKexIdentity, String> {
     Ok(PeerKexIdentity::Signed {
         identity_key: key.public(),
+        device: None,
     })
 }
 
@@ -227,3 +241,6 @@ mod digest;
 
 #[path = "kex_auth_size_tests.rs"]
 mod size;
+
+#[path = "kex_auth_device_tests.rs"]
+mod device;

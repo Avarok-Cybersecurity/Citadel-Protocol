@@ -23,5 +23,5 @@ pub use manage::{
 pub use register::{registration_reply, PendingRegistration};
 #[cfg(test)]
 pub(crate) use resume::issue_grant;
-pub use resume::{build_resume_challenge, grant_after, reissue_grant};
+pub use resume::{build_device_challenge, build_resume_challenge, grant_after, reissue_grant};
 pub use settings::PqAuthServerSettings;

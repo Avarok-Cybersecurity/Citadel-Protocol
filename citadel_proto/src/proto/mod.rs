@@ -52,6 +52,7 @@ pub(crate) mod misc;
 /// Used at each HyperNode
 pub mod node;
 pub mod node_request;
+mod node_request_device;
 pub mod node_result;
 /// A cloneable handle for sending data through UDP ports
 pub(crate) mod outbound_budget;
@@ -78,8 +79,10 @@ pub mod server_limits;
 pub mod server_probe;
 pub(crate) mod session;
 mod session_abandon;
+pub(crate) mod session_end_devices;
 pub(crate) mod session_ledger;
 pub(crate) mod session_manager;
+pub(crate) mod session_map;
 mod session_probe;
 pub(crate) mod session_queue_handler;
 #[cfg(test)]

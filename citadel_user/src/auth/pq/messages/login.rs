@@ -27,6 +27,14 @@ pub struct LoginStart {
     pub resume_credential: Option<PresentedResume>,
 }
 
+/// C→S, `AUTH_DEVICE_START`: a sign-in by an enrolled device, which proves its sign-in key in
+/// place of the account's factors (`device_roster::DeviceSignIn`). `login` offers nothing else.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSignInStart {
+    pub login: LoginStart,
+    pub device_id: crate::device_cert::DeviceId,
+}
+
 /// S→C: the server's challenge. For an unknown username the server answers with decoys derived
 /// from the username, so the reply looks the same as for a real password account.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

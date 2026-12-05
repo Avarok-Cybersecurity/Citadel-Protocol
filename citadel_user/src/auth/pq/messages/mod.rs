@@ -3,19 +3,25 @@
 //!
 //! - Registration: [`RegStart`] → [`RegStartReply`] → [`RegFinish`].
 //! - Login: [`LoginStart`] → [`LoginChallenge`] → [`LoginProof`].
-//! - Management, in an authenticated session: [`ManagementMessage`].
+//! - Management, in an authenticated session: [`ManagementMessage`], whose device changes are
+//!   [`DeviceRequest`] → [`DeviceReply`].
+//! - Enrolment, on a new device holding a grant: [`EnrolStart`] → [`EnrolDone`].
 //! - Recovery, on a device with no bundle: [`RecoverStart`] → [`AuthChallenge`] →
 //!   [`RecoverProof`] → [`RecoverDone`].
 
+mod devices;
+mod enrol;
 mod login;
 mod manage;
 mod manage_op;
 mod recover;
 mod register;
 
+pub use devices::{DeviceReply, DeviceRequest};
+pub use enrol::{EnrolDone, EnrolStart};
 pub use login::{
-    AuthChallenge, ChallengeBody, ChallengeCeremony, FactorChallenge, FactorChallenges, FactorTag,
-    LoginChallenge, LoginFinish, LoginProof, LoginStart,
+    AuthChallenge, ChallengeBody, ChallengeCeremony, DeviceSignInStart, FactorChallenge,
+    FactorChallenges, FactorTag, LoginChallenge, LoginFinish, LoginProof, LoginStart,
 };
 pub(crate) use manage::key_binding;
 pub use manage::{

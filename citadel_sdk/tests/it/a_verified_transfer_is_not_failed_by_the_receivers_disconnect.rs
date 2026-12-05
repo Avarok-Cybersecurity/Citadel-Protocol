@@ -183,6 +183,7 @@ mod tests {
                         citadel_sdk::test_common::node_builder()
                             .with_link_manager(LinkManagerMode::Legacy)
                             .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+                            .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
                             .with_max_security_level(localhost_max_security_level())
                             .build(kernel)
                             .unwrap()
@@ -194,6 +195,7 @@ mod tests {
         let receiver = citadel_sdk::test_common::node_builder()
             .with_link_manager(LinkManagerMode::Legacy)
             .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(localhost_max_security_level())
             .build(receiver_kernel)
             .unwrap();

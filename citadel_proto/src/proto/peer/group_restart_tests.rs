@@ -26,7 +26,11 @@ async fn handed_on() -> Trio {
         register(&manager, "member-b").await,
     );
     let layer = CitadelNodePeerLayer::new(manager.get_persistence_handler().clone());
-    layer.admit(creator, Instant::now());
+    layer.admit(
+        creator,
+        citadel_user::device_cert::FIRST_DEVICE,
+        Instant::now(),
+    );
     let _ = layer.register_peer(creator).await.unwrap();
     let key = layer
         .create_new_message_group(creator, &vec![a, b], MessageGroupOptions::default())

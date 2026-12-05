@@ -702,16 +702,19 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                             peer_layer.group_owner(key).await,
                             "group removed while a join was requested"
                         );
-                        let res = session.session_manager.route_packet_to(owner, |peer_hr| {
-                            packet_crafter::peer_cmd::craft_group_message_packet(
-                                peer_hr,
-                                &GroupBroadcast::RequestJoin { sender, key },
-                                ticket,
-                                C2S_IDENTITY_CID,
-                                timestamp,
-                                security_level,
-                            )
-                        });
+                        let res = session.session_manager.route_packet_to(
+                            crate::proto::session_map::DeviceTarget::AllOf(owner),
+                            |peer_hr| {
+                                packet_crafter::peer_cmd::craft_group_message_packet(
+                                    peer_hr,
+                                    &GroupBroadcast::RequestJoin { sender, key },
+                                    ticket,
+                                    C2S_IDENTITY_CID,
+                                    timestamp,
+                                    security_level,
+                                )
+                            },
+                        );
 
                         let signal = GroupBroadcast::RequestJoinPending { result: res, key };
                         let return_packet = packet_crafter::peer_cmd::craft_group_message_packet(
@@ -1076,16 +1079,19 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                 // invitee does on its own. Without it the joiner is a member the server relays to
                 // that never receives its Welcome.
                 if target != session_cid {
-                    let relayed = session.session_manager.route_packet_to(target, |peer_hr| {
-                        packet_crafter::peer_cmd::craft_group_message_packet(
-                            peer_hr,
-                            &GroupBroadcast::AcceptMembershipResponse { key, success },
-                            ticket,
-                            C2S_IDENTITY_CID,
-                            timestamp,
-                            security_level,
-                        )
-                    });
+                    let relayed = session.session_manager.route_packet_to(
+                        crate::proto::session_map::DeviceTarget::AllOf(target),
+                        |peer_hr| {
+                            packet_crafter::peer_cmd::craft_group_message_packet(
+                                peer_hr,
+                                &GroupBroadcast::AcceptMembershipResponse { key, success },
+                                ticket,
+                                C2S_IDENTITY_CID,
+                                timestamp,
+                                security_level,
+                            )
+                        },
+                    );
                     if let Err(err) = relayed {
                         log::error!(target: "citadel", "Failed to tell joiner {target} it was accepted into {key:?}: {err:?}. It will not receive its Welcome.");
                     }
@@ -1114,16 +1120,19 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
 
                 success = session
                     .session_manager
-                    .route_packet_to(target, |peer_hr| {
-                        packet_crafter::peer_cmd::craft_group_message_packet(
-                            peer_hr,
-                            &GroupBroadcast::DeclineMembership { target, key },
-                            ticket,
-                            C2S_IDENTITY_CID,
-                            timestamp,
-                            security_level,
-                        )
-                    })
+                    .route_packet_to(
+                        crate::proto::session_map::DeviceTarget::AllOf(target),
+                        |peer_hr| {
+                            packet_crafter::peer_cmd::craft_group_message_packet(
+                                peer_hr,
+                                &GroupBroadcast::DeclineMembership { target, key },
+                                ticket,
+                                C2S_IDENTITY_CID,
+                                timestamp,
+                                security_level,
+                            )
+                        },
+                    )
                     .is_ok()
                     && success;
 
@@ -1421,22 +1430,23 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                     log::warn!(target: "citadel", "Not relaying a KeyPackage for {key:?}: no such group");
                     return Ok(PrimaryProcessorResult::Void);
                 };
-                let relayed = session
-                    .session_manager
-                    .route_packet_to(owner, move |peer_hr| {
+                let relayed = session.session_manager.route_packet_to(
+                    crate::proto::session_map::DeviceTarget::Newest(owner),
+                    move |peer_hr| {
                         packet_crafter::peer_cmd::craft_group_message_packet(
                             peer_hr,
                             &GroupBroadcast::KeyPackage {
                                 key,
                                 joiner_cid,
-                                payload,
+                                payload: payload.clone(),
                             },
                             ticket,
                             C2S_IDENTITY_CID,
                             timestamp,
                             security_level,
                         )
-                    });
+                    },
+                );
                 if let Err(err) = relayed {
                     log::error!(target: "citadel", "Failed to relay KeyPackage for {key:?} from joiner {joiner_cid} to owner {owner}: {err:?}. The join will not complete until the joiner republishes.");
                 }
@@ -1486,9 +1496,9 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                 // A dropped Welcome is as terminal as a dropped KeyPackage: the
                 // owner has already added the joiner to its tree, so the group
                 // moves on with a member that can never decrypt anything.
-                let relayed = session
-                    .session_manager
-                    .route_packet_to(joiner_cid, move |peer_hr| {
+                let relayed = session.session_manager.route_packet_to(
+                    crate::proto::session_map::DeviceTarget::Newest(joiner_cid),
+                    move |peer_hr| {
                         packet_crafter::peer_cmd::craft_group_message_packet(
                             peer_hr,
                             &GroupBroadcast::Welcome {
@@ -1497,14 +1507,15 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                                 tree,
                                 owner,
                                 order,
-                                payload,
+                                payload: payload.clone(),
                             },
                             ticket,
                             C2S_IDENTITY_CID,
                             timestamp,
                             security_level,
                         )
-                    });
+                    },
+                );
                 match relayed {
                     Err(err) => {
                         log::error!(target: "citadel", "Failed to relay Welcome for {key:?} to joiner {joiner_cid}: {err:?}. That member is in the owner's tree but cannot decrypt until it republishes.");
@@ -1620,22 +1631,23 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                 // A dropped assignment is silent by construction: the member
                 // simply never gains its command path, and nothing distinguishes
                 // that from a member who was never assigned one.
-                let relayed = session
-                    .session_manager
-                    .route_packet_to(target_cid, move |peer_hr| {
+                let relayed = session.session_manager.route_packet_to(
+                    crate::proto::session_map::DeviceTarget::Newest(target_cid),
+                    move |peer_hr| {
                         packet_crafter::peer_cmd::craft_group_message_packet(
                             peer_hr,
                             &GroupBroadcast::HierarchyAssign {
                                 key,
                                 target_cid,
-                                payload,
+                                payload: payload.clone(),
                             },
                             ticket,
                             C2S_IDENTITY_CID,
                             timestamp,
                             security_level,
                         )
-                    });
+                    },
+                );
                 if let Err(err) = relayed {
                     log::error!(target: "citadel", "Failed to relay HierarchyAssign for {key:?} to member {target_cid}: {err:?}. That member will have no command path.");
                 }

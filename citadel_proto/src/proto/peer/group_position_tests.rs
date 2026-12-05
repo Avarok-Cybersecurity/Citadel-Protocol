@@ -30,7 +30,11 @@ pub(crate) async fn group_with(options: MessageGroupOptions) -> Group {
     let creator = register(&manager, "creator").await;
     let member = register(&manager, "member").await;
     let layer = CitadelNodePeerLayer::new(manager.get_persistence_handler().clone());
-    layer.admit(creator, Instant::now());
+    layer.admit(
+        creator,
+        citadel_user::device_cert::FIRST_DEVICE,
+        Instant::now(),
+    );
     let _ = layer.register_peer(creator).await.unwrap();
     let key = layer
         .create_new_message_group(creator, &vec![member], options)

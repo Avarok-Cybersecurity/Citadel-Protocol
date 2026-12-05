@@ -34,9 +34,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         cid: u64,
     ) -> Result<impl Future<Output = ()> + Send + 'static, NetworkError> {
         // Its state is never locked under the manager's lock: the farewell is crafted between.
-        let live = inner!(self).sessions.get(&cid).map(|(_, s)| s.clone());
-        if let Some(live) = live {
-            bid_farewell(&live);
+        let live: Vec<_> = inner!(self)
+            .sessions
+            .of_cid(cid)
+            .map(|(_, (_, s))| s.clone())
+            .collect();
+        for live in &live {
+            bid_farewell(live);
         }
         let (session, had_provisional) = {
             let mut this = inner_mut!(self);
@@ -44,7 +48,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 .provisional_connections
                 .values()
                 .any(|(_, _, sess)| sess.session_cid.get() == Some(cid));
-            (this.stop_and_forget(cid), had_provisional)
+            (
+                this.stop_and_forget(crate::proto::session_map::AdmissionTarget::Account(cid)),
+                had_provisional,
+            )
         };
         let dropped = match session {
             None if !had_provisional => {

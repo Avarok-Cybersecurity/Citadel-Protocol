@@ -39,8 +39,8 @@ fn an_account_with_a_key_signs_as_responder_and_as_initiator() {
 #[test]
 fn an_account_key_signs_under_the_transcript_domain() {
     let key = citadel_user::account_signing_key::AccountSigningKey::from_seed([9; 32]);
-    let auth = KexAuth::sign_with(&key, &initiator_body());
+    let auth = KexAuth::sign_with(&key, None, &initiator_body());
     assert_eq!(auth.identity_key, key.public_key());
-    assert_eq!(verify(&auth, &initiator_body()), Ok(()));
+    assert_eq!(verify(&auth, &initiator_body()), Ok(None));
     assert!(verify(&auth, b"another body").is_err());
 }

@@ -29,6 +29,7 @@
 
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::peer::coordination::COORDINATION_WIRE;
+use crate::proto::session_map::{AdmissionTarget, SessionKey};
 use citadel_crypt::endpoint_crypto_container::AssociatedSecurityLevel;
 use citadel_crypt::ratchets::Ratchet;
 use netbeam::sync::RelativeNodeType;
@@ -89,22 +90,11 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                 if let Err(err) = check_peer_protocol_version(adjacent_proto_version) {
                     return refuse_protocol_version(&header, err);
                 }
-                // first make sure the cid isn't already connected
-                let admission = session
-                    .session_manager
-                    .can_proceed_with_new_incoming_connection(header.session_cid.get(), true)
-                    .await;
                 let account_manager = session.account_manager.clone();
-                // A refused admission took no reservation, so there is none to release. Whether
-                // the CID is busy is told only to a SYN that authenticates (below).
-                let refuse = |refusal: SynRefusal| {
-                    if admission != CidAdmission::Refused {
-                        session
-                            .session_manager
-                            .release_provisional_cid_reservation(header.session_cid.get());
-                    }
-                    refuse_syn(&header, refusal)
-                };
+                // Admission waits for the SYN to authenticate: only then is the device known,
+                // and a session is one device's (`session_map`). A SYN refused before it took no
+                // reservation, and learns nothing of whether the account is busy.
+                let refuse = |refusal: SynRefusal| refuse_syn(&header, refusal);
 
                 if let Some(cnac) = account_manager
                     .get_client_by_cid(header.session_cid.get())
@@ -136,7 +126,19 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                             nat_type,
                             new_ratchet,
                             connect_mode,
+                            device,
                         )) => {
+                            let key = SessionKey::new(
+                                header.session_cid.get(),
+                                citadel_user::device_cert::signed_in_as(device),
+                            );
+                            let admission = session
+                                .session_manager
+                                .can_proceed_with_new_incoming_connection(
+                                    AdmissionTarget::Device(key),
+                                    true,
+                                )
+                                .await;
                             if admission == CidAdmission::Refused {
                                 return send_error_and_end_session(
                                     &header,
@@ -166,6 +168,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                             {
                                 let mut sc = inner_mut_state!(session.state_container);
                                 sc.pre_connect_state.generated_ratchet = Some(new_ratchet);
+                                sc.pre_connect_state.bundle = Some((device, static_aux_ratchet));
                                 sc.pre_connect_state.on_packet_received();
                                 sc.pre_connect_state.last_stage =
                                     packet_flags::cmd::aux::do_preconnect::SYN_ACK;
@@ -183,6 +186,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                                 sc.connect_state.connect_mode = Some(connect_mode);
                                 sc.cnac = Some(cnac);
                                 session.session_cid.set(Some(header.session_cid.get()));
+                                session.device.set(Some(key.device));
                                 sc.session_security_settings = Some(session_security_settings);
                             }
                             // The provisional connection is now associated with this CID, so the
@@ -190,7 +194,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                             // longer needed to fend off a concurrent same-CID SYN.
                             session
                                 .session_manager
-                                .release_provisional_cid_reservation(header.session_cid.get());
+                                .release_provisional_cid_reservation(key);
                             session
                                 .peer_only_connect_protocol
                                 .set(Some(peer_only_connect_mode));

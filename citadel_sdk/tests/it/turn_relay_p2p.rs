@@ -177,6 +177,7 @@ mod tests {
             let _ = builder.with_link_manager(citadel_sdk::test_common::link_mode());
             let _ = builder
                 .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+                .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
                 .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level());
             if let Some(cert) = &trust {
                 builder.with_custom_certs(&[cert]).unwrap();

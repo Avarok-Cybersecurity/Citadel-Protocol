@@ -58,6 +58,7 @@ async fn main() {
         .with_link_manager(LinkManagerMode::Legacy)
         .with_node_type(NodeType::Peer)
         .with_stun_servers([stun0, stun1, stun2])
+        .with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .build(peer)
         .unwrap()

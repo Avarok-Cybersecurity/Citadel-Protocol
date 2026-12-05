@@ -44,6 +44,7 @@ mod tests {
             .with_link_manager(mode)
             .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
             .with_stun_servers(LOCALHOST_STUN_SERVERS)
+            .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_backend(BackendType::Filesystem(backend.to_string()))
             .build(kernel)
             .unwrap()

@@ -1,41 +1,54 @@
 //! WebRTC SDP/ICE signaling legs of the WASM P2P hole punch. Split out of `wasm_p2p.rs`
 //! (exact piecewise copy) to respect the file-size limit.
 //!
+//! The legs speak only to the node's [`RtcHost`], never to `RtcPeerConnection` itself, so they
+//! run the same whether the connection lives in this realm or on a page a Worker reaches.
+//!
 //! When `udp_mode` is enabled both legs also open the pre-negotiated unordered DataChannel that
 //! backs the UDP subsystem; its failure is non-fatal (the peer link simply runs TCP-only).
 
 use super::wasm_io::IceServerConfig;
-use super::wasm_rtc;
+use super::wasm_rtc_host::{
+    RtcChannel, RtcChannelKind, RtcHost, RtcPeer, RtcPeerSpec, RtcRole, SessionDescription,
+};
 use crate::proto::peer::peer_crypt::WebRtcSignalingPayload;
 use citadel_types::proto::UdpMode;
-use std::sync::Arc;
-use web_sys::{RtcDataChannel, RtcPeerConnection};
 
 /// Bound on how long the unordered DataChannel may take to open after the reliable one did.
 const UDP_DATACHANNEL_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) struct EstablishedChannels {
-    pub reliable: RtcDataChannel,
-    pub unreliable: Option<RtcDataChannel>,
-    pub pc: Arc<RtcPeerConnection>,
+    pub reliable: RtcChannel,
+    pub unreliable: Option<RtcChannel>,
 }
 
-fn maybe_create_udp_channel(pc: &RtcPeerConnection, udp_mode: UdpMode) -> Option<RtcDataChannel> {
-    match udp_mode {
-        UdpMode::Enabled => Some(wasm_rtc::create_unreliable_data_channel(pc)),
-        UdpMode::Disabled => None,
+type Signaling<'a> = &'a dyn Fn(WebRtcSignalingPayload) -> Result<(), crate::error::NetworkError>;
+type SignalRx = citadel_io::tokio::sync::mpsc::UnboundedReceiver<WebRtcSignalingPayload>;
+
+fn open_peer(
+    host: &dyn RtcHost,
+    ice_servers: &[IceServerConfig],
+    role: RtcRole,
+    udp_mode: UdpMode,
+) -> std::io::Result<Box<dyn RtcPeer>> {
+    host.create_peer(RtcPeerSpec {
+        ice_servers: ice_servers.to_vec(),
+        role,
+        unreliable: matches!(udp_mode, UdpMode::Enabled),
+    })
+}
+
+async fn await_udp_channel_open(peer: &dyn RtcPeer, udp_mode: UdpMode) -> Option<RtcChannel> {
+    if matches!(udp_mode, UdpMode::Disabled) {
+        return None;
     }
-}
-
-async fn await_udp_channel_open(udp_dc: Option<RtcDataChannel>) -> Option<RtcDataChannel> {
-    let dc = udp_dc?;
     match citadel_io::time::timeout(
         UDP_DATACHANNEL_OPEN_TIMEOUT,
-        wasm_rtc::wait_for_datachannel_open(&dc),
+        peer.open_channel(RtcChannelKind::Unreliable),
     )
     .await
     {
-        Ok(Ok(())) => Some(dc),
+        Ok(Ok(channel)) => Some(channel),
         Ok(Err(err)) => {
             log::warn!(target: "citadel", "WebRTC UDP DataChannel failed to open ({err}); continuing TCP-only");
             None
@@ -47,38 +60,47 @@ async fn await_udp_channel_open(udp_dc: Option<RtcDataChannel>) -> Option<RtcDat
     }
 }
 
-/// Initiator: create offer, send it, wait for answer, open DataChannel(s).
-pub(super) async fn hole_punch_initiator(
-    ice_servers: &[IceServerConfig],
-    send_signaling: &dyn Fn(WebRtcSignalingPayload) -> Result<(), crate::error::NetworkError>,
-    sig_rx: &mut citadel_io::tokio::sync::mpsc::UnboundedReceiver<WebRtcSignalingPayload>,
-    udp_mode: UdpMode,
-) -> std::io::Result<EstablishedChannels> {
-    let pc = wasm_rtc::create_peer_connection(ice_servers)?;
-    let dc = wasm_rtc::create_reliable_data_channel(&pc, "citadel");
-    // Created before the offer so the SCTP association is negotiated once for both channels.
-    let udp_dc = maybe_create_udp_channel(&pc, udp_mode);
-    let (offer_sdp, offer_candidates) = wasm_rtc::create_offer_with_candidates(&pc).await?;
-
-    send_signaling(WebRtcSignalingPayload::Offer {
-        sdp: offer_sdp,
-        ice_candidates: offer_candidates,
-    })
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-    let answer = sig_rx.recv().await.ok_or_else(|| {
+async fn next_signal(sig_rx: &mut SignalRx) -> std::io::Result<WebRtcSignalingPayload> {
+    sig_rx.recv().await.ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::ConnectionAborted,
             "signaling channel closed",
         )
-    })?;
+    })
+}
 
-    match answer {
+fn signal(send_signaling: Signaling<'_>, payload: WebRtcSignalingPayload) -> std::io::Result<()> {
+    send_signaling(payload).map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// Initiator: create offer, send it, wait for answer, open DataChannel(s).
+pub(super) async fn hole_punch_initiator(
+    host: &dyn RtcHost,
+    ice_servers: &[IceServerConfig],
+    send_signaling: Signaling<'_>,
+    sig_rx: &mut SignalRx,
+    udp_mode: UdpMode,
+) -> std::io::Result<EstablishedChannels> {
+    let peer = open_peer(host, ice_servers, RtcRole::Initiator, udp_mode)?;
+    let offer = peer.create_offer().await?;
+    signal(
+        send_signaling,
+        WebRtcSignalingPayload::Offer {
+            sdp: offer.sdp,
+            ice_candidates: offer.ice_candidates,
+        },
+    )?;
+
+    match next_signal(sig_rx).await? {
         WebRtcSignalingPayload::Answer {
             sdp,
             ice_candidates,
         } => {
-            wasm_rtc::apply_answer(&pc, &sdp, &ice_candidates).await?;
+            peer.apply_answer(SessionDescription {
+                sdp,
+                ice_candidates,
+            })
+            .await?;
         }
         _ => {
             return Err(std::io::Error::new(
@@ -88,34 +110,30 @@ pub(super) async fn hole_punch_initiator(
         }
     }
 
-    wasm_rtc::wait_for_datachannel_open(&dc).await?;
-    let unreliable = await_udp_channel_open(udp_dc).await;
+    let reliable = peer.open_channel(RtcChannelKind::Reliable).await?;
+    let unreliable = await_udp_channel_open(peer.as_ref(), udp_mode).await;
     Ok(EstablishedChannels {
-        reliable: dc,
+        reliable,
         unreliable,
-        pc: Arc::new(pc),
     })
 }
 
 /// Responder: wait for offer, create answer, send it, accept DataChannel(s).
 pub(super) async fn hole_punch_responder(
+    host: &dyn RtcHost,
     ice_servers: &[IceServerConfig],
-    send_signaling: &dyn Fn(WebRtcSignalingPayload) -> Result<(), crate::error::NetworkError>,
-    sig_rx: &mut citadel_io::tokio::sync::mpsc::UnboundedReceiver<WebRtcSignalingPayload>,
+    send_signaling: Signaling<'_>,
+    sig_rx: &mut SignalRx,
     udp_mode: UdpMode,
 ) -> std::io::Result<EstablishedChannels> {
-    let offer = sig_rx.recv().await.ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::ConnectionAborted,
-            "signaling channel closed",
-        )
-    })?;
-
-    let (remote_sdp, remote_candidates) = match offer {
+    let offer = match next_signal(sig_rx).await? {
         WebRtcSignalingPayload::Offer {
             sdp,
             ice_candidates,
-        } => (sdp, ice_candidates),
+        } => SessionDescription {
+            sdp,
+            ice_candidates,
+        },
         _ => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -124,23 +142,20 @@ pub(super) async fn hole_punch_responder(
         }
     };
 
-    let pc = wasm_rtc::create_peer_connection(ice_servers)?;
-    let udp_dc = maybe_create_udp_channel(&pc, udp_mode);
-    let (answer_sdp, answer_candidates) =
-        wasm_rtc::accept_offer_with_candidates(&pc, &remote_sdp, &remote_candidates).await?;
+    let peer = open_peer(host, ice_servers, RtcRole::Responder, udp_mode)?;
+    let answer = peer.accept_offer(offer).await?;
+    signal(
+        send_signaling,
+        WebRtcSignalingPayload::Answer {
+            sdp: answer.sdp,
+            ice_candidates: answer.ice_candidates,
+        },
+    )?;
 
-    send_signaling(WebRtcSignalingPayload::Answer {
-        sdp: answer_sdp,
-        ice_candidates: answer_candidates,
-    })
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-    let dc = wasm_rtc::wait_for_remote_datachannel(&pc).await?;
-    wasm_rtc::wait_for_datachannel_open(&dc).await?;
-    let unreliable = await_udp_channel_open(udp_dc).await;
+    let reliable = peer.open_channel(RtcChannelKind::Reliable).await?;
+    let unreliable = await_udp_channel_open(peer.as_ref(), udp_mode).await;
     Ok(EstablishedChannels {
-        reliable: dc,
+        reliable,
         unreliable,
-        pc: Arc::new(pc),
     })
 }

@@ -9,6 +9,7 @@ use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_io::tokio;
 use citadel_user::account_manager::AccountManager;
 use citadel_user::backend::BackendType;
+use citadel_user::device_cert::FIRST_DEVICE;
 
 const ALICE: u64 = 10;
 const BOB: u64 = 20;
@@ -36,7 +37,7 @@ async fn alice_deregisters_bob(layer: &CitadelNodePeerLayer<StackedRatchet>, tic
         .write()
         .await
         .post_deregistration(
-            ALICE,
+            SessionKey::new(ALICE, FIRST_DEVICE),
             ticket,
             PeerConnectionType::LocalGroupPeer {
                 session_cid: ALICE,
@@ -78,7 +79,7 @@ async fn a_deregistration_posting_lapses_after_its_window() {
 async fn a_sessions_crossed_dial_mappings_are_bounded_and_end_with_it() {
     let layer = layer().await;
     let at = Instant::now();
-    layer.admit(ALICE, at);
+    layer.admit(ALICE, citadel_user::device_cert::FIRST_DEVICE, at);
     {
         let mut inner = layer.inner.write().await;
         for n in 0..1_000u128 {
@@ -114,7 +115,7 @@ async fn a_session_cannot_have_more_requests_pending_than_the_cap() {
         if inner.admit_posting(ALICE).is_ok() {
             inner
                 .post_deregistration(
-                    ALICE,
+                    SessionKey::new(ALICE, FIRST_DEVICE),
                     Ticket(n),
                     PeerConnectionType::LocalGroupPeer {
                         session_cid: ALICE,

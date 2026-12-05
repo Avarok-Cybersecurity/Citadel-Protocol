@@ -61,7 +61,7 @@ pub(crate) async fn validate_stage0<R: Ratchet, T: PlatformOps>(
             let presented = stage0.resume_token;
             let username = cnac.get_username();
             let presented = presented.as_ref();
-            super::admission::legacy_sign_in(session, cid, &username, presented).await?;
+            super::admission::legacy_sign_in(session, &username, presented).await?;
             legacy_credentials(account_manager, cnac, &stage0).await?;
             Admission::legacy()
         }

@@ -66,7 +66,8 @@ mod tests {
             .with_node_type(node_type)
             .with_link_manager(crate::prelude::LinkManagerMode::Legacy)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
-            .with_stun_servers(LOCALHOST_STUN_SERVERS);
+            .with_stun_servers(LOCALHOST_STUN_SERVERS)
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE);
         if node_type.is_server() {
             let _ = builder
                 .with_path_policy(localhost_path_policy())

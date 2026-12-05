@@ -390,6 +390,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             direct_p2p_remote: None,
             p2p_path,
             direct_journal: Default::default(),
+            direct_probe: None,
             ratchet_manager,
             channel_signal: None,
             to_ordered_local_channel: to_channel,
@@ -422,6 +423,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             // Client side: this node never runs the server's peer teardown, so
             // there is no incarnation question to answer here.
             peer_session_init_time: None,
+            peer_device: None,
             forged: None,
         };
 
@@ -490,9 +492,10 @@ impl<R: Ratchet> StateContainerInner<R> {
         connection_type: VirtualConnectionType,
         target_udp_sender: Option<OutboundUdpSender>,
         target_tcp_sender: OutboundPrimaryStreamSender,
-        peer_session_init_time: Instant,
+        peer_session: (Instant, citadel_user::device_cert::DeviceId),
         forged: ForgedRoute,
     ) {
+        let (peer_session_init_time, peer_device) = peer_session;
         let val = VirtualConnection {
             last_delivered_message_timestamp: DualRwLock::from(None),
             endpoint_container: None,
@@ -502,6 +505,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             adjacent_nat_type: None, // Server doesn't have direct NAT info for clients
             p2p_connection_id: Ticket(0), // Server doesn't track P2P connection IDs
             peer_session_init_time: Some(peer_session_init_time),
+            peer_device: Some(peer_device),
             forged: Some(forged),
         };
         if self
