@@ -14,6 +14,10 @@
   once if WebTransport fails, keeping whichever connects first; the server stays keyed by its
   `WebSocketEndpoint`. Browsers refuse routes (`Unsupported`) until their dial lands. New
   dependency: `wtransport` 0.7 (native only, ring).
+- **A WebTransport edge (`WebEdge`).** Takes WebTransport sessions and relays each one's bytes to
+  the WebSocket of the server its authority maps to (for example a tenant Durable Object, which
+  has no QUIC). It holds no keys and parses nothing, relays only the authorities its `upstream`
+  maps (anything else gets 404), and holds at most `max_sessions` at once (429 beyond).
 
 - **Several devices of one account are signed in at once (protocol 0.12.11).** A server holds
   one session per signed-in device, keyed by `(cid, device)`, each with its own session crypto,

@@ -88,14 +88,7 @@ impl GenericNetworkListener {
     /// first bidirectional stream on as `GenericNetworkStream::WebTransport`. Like the WebSocket
     /// listener it sends no `FirstPacket`: the session's CONNECT is the negotiation.
     pub fn new_webtransport(listen: citadel_io::WebTransportListen) -> io::Result<Self> {
-        let config = wtransport::ServerConfig::builder()
-            .with_bind_address(listen.addr)
-            .with_identity(identity(&listen)?)
-            .keep_alive_interval(Some(listen.timings.keep_alive))
-            .max_idle_timeout(Some(listen.timings.max_idle))
-            .map_err(|err| generic_error(format!("WebTransport idle timeout: {err}")))?
-            .build();
-        let endpoint = Endpoint::server(config)?;
+        let endpoint = server_endpoint(&listen)?;
         let local_addr = endpoint.local_addr()?;
         let (send, recv) = citadel_io::tokio::sync::mpsc::channel(1024);
 
@@ -123,6 +116,20 @@ impl GenericNetworkListener {
         };
         Ok(Self::from_parts(Box::pin(future), recv, local_addr))
     }
+}
+
+/// A server endpoint taking WebTransport sessions as `listen` says.
+pub(crate) fn server_endpoint(
+    listen: &citadel_io::WebTransportListen,
+) -> io::Result<Endpoint<wtransport::endpoint::endpoint_side::Server>> {
+    let config = wtransport::ServerConfig::builder()
+        .with_bind_address(listen.addr)
+        .with_identity(identity(listen)?)
+        .keep_alive_interval(Some(listen.timings.keep_alive))
+        .max_idle_timeout(Some(listen.timings.max_idle))
+        .map_err(|err| generic_error(format!("WebTransport idle timeout: {err}")))?
+        .build();
+    Endpoint::server(config)
 }
 
 fn identity(listen: &citadel_io::WebTransportListen) -> io::Result<wtransport::Identity> {

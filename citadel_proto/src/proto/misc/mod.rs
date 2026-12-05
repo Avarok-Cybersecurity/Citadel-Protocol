@@ -113,6 +113,10 @@ pub mod udp_internal_interface;
 pub(crate) mod udp_restored;
 pub(crate) mod udp_session_loader;
 pub(crate) mod udp_session_tasks;
+#[cfg(not(target_family = "wasm"))]
+pub mod web_edge;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod web_edge_tests;
 pub mod ws_ping;
 // StateContainer lock-contention profiling. Compiled only under the opt-in `lock-profiling` feature;
 // the `inner_state!`/`inner_mut_state!` macros feed it. Diagnostics/benches only.

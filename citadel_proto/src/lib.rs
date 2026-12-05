@@ -583,8 +583,10 @@ pub mod prelude {
         crate::proto::misc::native_config::{
             NativeOrderedReliableConfig, NativeP2PConfig, NativeSecureConfig, NativeServerModeExt,
         },
+        crate::proto::misc::native_io::NativeClientConfig,
         crate::proto::misc::native_io::NativeIO,
         crate::proto::misc::native_upgrade::{QuicRedirectSignal, TcpToQuicUpgrade},
+        crate::proto::misc::web_edge::{BoundWebEdge, WebEdge},
     };
 
     // WASM-only prelude exports

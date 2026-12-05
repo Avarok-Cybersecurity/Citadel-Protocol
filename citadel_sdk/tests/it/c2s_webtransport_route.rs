@@ -8,6 +8,9 @@
 //! - The WebTransport route names a UDP port nothing listens on, so the WebSocket started at
 //!   the head start carries the session instead.
 //!
+//! - Through the edge: a WebSocket-only server behind a `WebEdge`, the client's WebSocket URL
+//!   closed, so the session crosses WebTransport to the edge and the WebSocket behind it.
+//!
 //! Control: routes that name no WebTransport route fail the first test, as the WebSocket port is
 //! closed.
 
@@ -180,5 +183,31 @@ mod tests {
         session_over(server, endpoint, routes_to(Some(free_udp_port())))
             .await
             .expect("the WebSocket carried the session after the head start");
+    }
+
+    #[citadel_io::tokio::test(flavor = "multi_thread")]
+    async fn a_session_crosses_the_edge_to_a_websocket_only_server() {
+        citadel_logging::setup_log();
+        let ((server, _tcp), ws_addr) = server_test_node_with_websocket(echo_server(), |builder| {
+            let _ = builder.with_backend(BackendType::InMemory);
+        });
+        let behind =
+            WebSocketEndpoint::parse(&format!("ws://127.0.0.1:{}/acme", ws_addr.port())).unwrap();
+        let edge = WebEdge {
+            listen: webtransport_listen(0),
+            upstream: Arc::new(move |_authority: &str| Some(behind.clone())),
+            max_sessions: 4,
+            upstream_client: NativeClientConfig::accepting_any_certificate(),
+            upstream_verification: CertVerification::SelfSignedAccepted,
+        }
+        .bind()
+        .unwrap();
+        let edge_port = edge.local_addr().unwrap().port();
+        let _edge = tokio::spawn(edge.run());
+        let closed = closed_tcp_port();
+        let endpoint = WebSocketEndpoint::parse(&format!("ws://127.0.0.1:{closed}/acme")).unwrap();
+        session_over(server, endpoint, routes_to(Some(edge_port)))
+            .await
+            .expect("the session crossed the edge");
     }
 }

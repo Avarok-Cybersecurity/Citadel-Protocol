@@ -21,7 +21,7 @@ pub(crate) const TEST_TIMINGS: WebTransportTimings = WebTransportTimings {
 
 /// A node's listeners spawn their per-connection work with `spawn!`, which is task-local in a
 /// single-threaded build, so the suite runs where a node does: in a `LocalSet`.
-fn run(test: impl std::future::Future<Output = ()>) {
+pub(crate) fn run(test: impl std::future::Future<Output = ()>) {
     citadel_io::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -29,7 +29,7 @@ fn run(test: impl std::future::Future<Output = ()>) {
         .block_on(citadel_io::tokio::task::LocalSet::new().run_until(test))
 }
 
-async fn accept_one(listener: &mut GenericNetworkListener) -> GenericNetworkStream {
+pub(crate) async fn accept_one(listener: &mut GenericNetworkListener) -> GenericNetworkStream {
     listener
         .next()
         .await
