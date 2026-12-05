@@ -154,6 +154,8 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         *inner_mut!(session.primary_stream_quic_conn) = Some(*quic);
     }
     *inner_mut!(session.ws_pinger) = T::ws_pinger(&stream);
+    // Until it closes, the node's stop waits on this stream (`OutboundDrain::stream`).
+    let _open = session.outbound_drain.stream();
     let (writer, mut reader) = misc::safe_split_stream(stream);
     let first = match preface {
         Some(Preface::Frame(frame)) => Some(frame),
@@ -201,7 +203,14 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
     citadel_io::tokio::select! {
         biased;
         res = &mut writer => match res {
-            Ok(()) => Ended::Finished,
+            // Every queued frame is out and this side has ended (FIN): read on until the peer
+            // closes too, so this end is not reset with its bytes unread (see the stop below).
+            Ok(()) => {
+                if citadel_io::time::timeout(DRAIN_DEADLINE, &mut reader).await.is_err() {
+                    log::warn!(target: "citadel", "The peer did not close within the drain's deadline");
+                }
+                Ended::Finished
+            }
             // A peer that closed after its last send breaks the pipe for what this end writes,
             // yet what it sent is still to be read: the reader takes it before the stream goes.
             Err(err) => {
