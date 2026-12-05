@@ -45,7 +45,6 @@ use crate::proto::pq_sign_in;
 use crate::proto::session_resume::{HeldSessionResume, ResumeToken};
 use crate::proto::session_resume_store;
 use citadel_crypt::ratchets::Ratchet;
-use citadel_crypt::toolset::Toolset;
 use citadel_io::{error, ErrorCode};
 use citadel_types::auth::SessionScope;
 use citadel_types::proto::ConnectMode;
@@ -213,8 +212,12 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                     pq_sign_in::mix_session_key(&mut state_container, key)?;
                                 }
                                 state_container.connect_state.pq.scope = admission.scope;
+                                let crypto = return_if_none!(
+                                    state_container.admitted_session_crypto(),
+                                    "The SYN's bundle and ratchet were not kept at connect SUCCESS"
+                                );
                                 let channel = state_container.init_new_c2s_virtual_connection(
-                                    &cnac,
+                                    crypto,
                                     kernel_ticket,
                                     header.session_cid.get(),
                                     session,
@@ -227,10 +230,14 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                 (udp_channel_rx, channel, session_security_settings)
                             };
 
-                            // Upgrade the connect BEFORE updating the CNAC
+                            // Upgrade the connect BEFORE updating the CNAC. The SYN named the device.
+                            let key = return_if_none!(
+                                session.session_key(),
+                                "The SYN's device was not kept at connect STAGE0"
+                            );
                             if !session
                                 .session_manager
-                                .upgrade_connection(&session.provisional_key, cid)
+                                .upgrade_connection(&session.provisional_key, key)
                             {
                                 return Ok(PrimaryProcessorResult::EndSession("Unable to upgrade from a provisional to a protected connection (Server)"));
                             }
@@ -296,6 +303,7 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                 let channel_signal = NodeResult::ConnectSuccess(ConnectSuccess {
                                     ticket: kernel_ticket,
                                     session_cid: cid,
+                                    device: session.session_key().map(|key| key.device).ok_or_else(|| NetworkError::msg("A server session reached CONNECT_SUCCESS without a device"))?,
                                     remote_addr: addr,
                                     is_personal,
                                     v_conn_type: cxn_type,
@@ -461,7 +469,7 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                 pq_sign_in::mix_session_key(&mut state_container, &key)?;
                             }
                             let channel = state_container.init_new_c2s_virtual_connection(
-                                &cnac,
+                                cnac.get_session_crypto().clone(),
                                 kernel_ticket,
                                 header.session_cid.get(),
                                 session,
@@ -479,10 +487,16 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                             let is_personal = !session.is_server;
 
                             // Upgrade the connect BEFORE updating the CNAC
-                            if !session
-                                .session_manager
-                                .upgrade_connection(&session.provisional_key, cid)
-                            {
+                            let device = citadel_user::device_cert::signed_in_as(
+                                inner_state!(session.state_container)
+                                    .connect_state
+                                    .pq
+                                    .device,
+                            );
+                            if !session.session_manager.upgrade_connection(
+                                &session.provisional_key,
+                                crate::proto::session_map::SessionKey::new(cid, device),
+                            ) {
                                 return Ok(PrimaryProcessorResult::EndSession("Unable to upgrade from a provisional to a protected connection (Client)"));
                             }
 
@@ -523,6 +537,7 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                             session.send_to_kernel(NodeResult::ConnectSuccess(ConnectSuccess {
                                 ticket: kernel_ticket,
                                 session_cid: cid,
+                                device,
                                 remote_addr: addr,
                                 is_personal,
                                 v_conn_type: cxn_type,
@@ -642,32 +657,31 @@ async fn admit_authenticated_login<R: Ratchet, T: PlatformOps>(
     cid: u64,
     presented: Option<ResumeToken>,
 ) -> Result<ResumeToken, NetworkError> {
-    let (force_login, generated_ratchet, (device, bundle)) = {
+    let (force_login, device) = {
         let state_container = inner_state!(session.state_container);
         let connect_mode = state_container
             .connect_state
             .connect_mode
             .ok_or_else(|| NetworkError::msg("Connect mode not loaded at connect STAGE0"))?;
-        let generated_ratchet = state_container
-            .pre_connect_state
-            .generated_ratchet
-            .clone()
-            .ok_or_else(|| NetworkError::msg("Session ratchet not generated at connect STAGE0"))?;
-        let bundle = state_container
+        let (device, _) = state_container
             .pre_connect_state
             .bundle
-            .clone()
+            .as_ref()
             .ok_or_else(|| NetworkError::msg("The SYN's bundle was not kept at connect STAGE0"))?;
-        (connect_mode.force_login(), generated_ratchet, bundle)
+        (connect_mode.force_login(), *device)
     };
+    let key = session
+        .session_key()
+        .ok_or_else(|| NetworkError::msg("The SYN's device was not kept at connect STAGE0"))?;
 
     session
         .session_manager
-        .displace_session_for_authenticated_login(cid, force_login, presented.as_ref())
+        .displace_session_for_authenticated_login(key, force_login, presented.as_ref())
         .await
         .map_err(NetworkError::msg)?;
 
-    cnac.on_session_init(Toolset::from((bundle, generated_ratchet)));
+    // The session's crypto is its own, built from the SYN's bundle and ratchet when its C2S
+    // channel opens (`admitted_session_crypto`): the account's other devices keep theirs.
     if let Some(device) = device {
         cnac.devices_mut()
             .seen(&device, citadel_user::misc::now_ms());

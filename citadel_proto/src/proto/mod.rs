@@ -79,8 +79,10 @@ pub mod server_limits;
 pub mod server_probe;
 pub(crate) mod session;
 mod session_abandon;
+pub(crate) mod session_end_devices;
 pub(crate) mod session_ledger;
 pub(crate) mod session_manager;
+pub(crate) mod session_map;
 mod session_probe;
 pub(crate) mod session_queue_handler;
 #[cfg(test)]

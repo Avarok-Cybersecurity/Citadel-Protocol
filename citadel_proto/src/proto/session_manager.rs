@@ -34,6 +34,7 @@
 //! * `AccountManager`: Manages user authentication and credentials
 //!
 
+use crate::proto::session_map::{AdmissionTarget, DeviceTarget, SessionKey, SessionMap};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -143,7 +144,9 @@ impl ProvisionalKey {
 #[allow(clippy::type_complexity)]
 pub struct HdpSessionManagerInner<R: Ratchet, T: PlatformOps> {
     local_node_type: NodeType,
-    pub(crate) sessions: HashMap<u64, (Sender<()>, CitadelSession<R, T>)>,
+    /// Admitted sessions by account and device: a server holds one per signed-in device, a
+    /// client one per account (see `session_map`).
+    pub(crate) sessions: SessionMap<(Sender<()>, CitadelSession<R, T>)>,
     account_manager: AccountManager<R, R>,
     pub(crate) hypernode_peer_layer: CitadelNodePeerLayer<R>,
     server_remote: Option<NodeRemote<R>>,
@@ -159,7 +162,7 @@ pub struct HdpSessionManagerInner<R: Ratchet, T: PlatformOps> {
     /// CID arriving on different sockets could both pass the check and race to commit. Entries are
     /// released on commit/failure and auto-expire as a safety net so a dropped attempt cannot
     /// permanently block the CID.
-    provisional_cid_reservations: HashMap<u64, Instant>,
+    provisional_cid_reservations: HashMap<SessionKey, Instant>,
     /// Client side: provisional keys whose connect is between admission and registration in
     /// `provisional_connections` (see `provisional_reservation`).
     pub(crate) provisional_reservations: HashMap<ProvisionalKey, Ticket>,
@@ -260,7 +263,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             ),
             server_remote: None,
             local_node_type,
-            sessions: HashMap::new(),
+            sessions: SessionMap::default(),
             incoming_cxn_count,
             account_manager,
             provisional_connections: HashMap::new(),
@@ -312,9 +315,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         inner!(self).disconnect_tracker.clone()
     }
 
-    /// Determines if `cid` is connected
-    /// `reserve`: when true (the server-side incoming-SYN path), the CID is reserved on success so a
-    /// concurrent same-CID SYN cannot also proceed; the reservation is released by the SYN handler on
+    /// Determines if `target` is connected: one device's session on a server, which holds every
+    /// signed-in device of an account at once, or the account's session on a client.
+    /// `reserve`: when true (the server-side incoming-SYN path), the device is reserved on success
+    /// so a concurrent SYN of the same device cannot also proceed; the reservation is released by the SYN handler on
     /// commit/failure. When false (the client-side outgoing-connect pre-check), this only *checks* for
     /// an existing/connecting session and never takes a reservation — taking one there would leak
     /// (nothing releases it) and block legitimate reconnects until the TTL expires.
@@ -325,9 +329,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// displaced later, by [`Self::displace_session_for_authenticated_login`].
     pub async fn can_proceed_with_new_incoming_connection(
         &self,
-        cid: u64,
+        target: AdmissionTarget,
         reserve: bool,
     ) -> CidAdmission {
+        let cid = target.cid();
         let await_for_drop_rx = {
             let mut this = inner_mut!(self);
 
@@ -336,10 +341,14 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             this.provisional_cid_reservations
                 .retain(|_, reserved_at| reserved_at.elapsed() < PROVISIONAL_CID_RESERVATION_TTL);
 
-            if let Some(sess) = this.sessions.get(&cid).map(|(_, sess)| sess).or_else(|| {
+            let held = match target {
+                AdmissionTarget::Device(key) => this.sessions.get(&key),
+                AdmissionTarget::Account(cid) => this.sessions.sole(cid),
+            };
+            if let Some(sess) = held.map(|(_, sess)| sess).or_else(|| {
                 this.provisional_connections
                     .values()
-                    .find(|(_, _, sess)| sess.session_cid.get().unwrap_or_default() == cid)
+                    .find(|(_, _, sess)| target.covers(sess.session_cid.get(), sess.device.get()))
                     .map(|(_, _, sess)| sess)
             }) {
                 let current_state = sess.state.get();
@@ -348,16 +357,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     // Session is firmly connected, and not in the process of disconnecting.
                     // Only an incoming SYN may go on to displace it, and only one at a time: a
                     // concurrent attempt for the same CID (reserved, or already provisional) wins.
-                    let competing_attempt = this.provisional_cid_reservations.contains_key(&cid)
-                        || this
-                            .provisional_connections
-                            .values()
-                            .any(|(_, _, sess)| sess.session_cid.get() == Some(cid));
+                    let competing_attempt = target.reserved(&this.provisional_cid_reservations)
+                        || this.provisional_connections.values().any(|(_, _, sess)| {
+                            target.covers(sess.session_cid.get(), sess.device.get())
+                        });
+                    let AdmissionTarget::Device(key) = target else {
+                        return CidAdmission::Refused;
+                    };
                     if !reserve || competing_attempt {
                         return CidAdmission::Refused;
                     }
                     this.provisional_cid_reservations
-                        .insert(cid, Instant::now());
+                        .insert(key, Instant::now());
                     return CidAdmission::HeldByConnectedSession;
                 }
 
@@ -389,13 +400,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 // guard against a concurrent SYN for the same CID (on another socket) that has not
                 // yet committed: if it already reserved the CID, yield to it; otherwise reserve and
                 // proceed. The client outgoing path (reserve == false) only checks and never reserves.
-                if reserve {
-                    if this.provisional_cid_reservations.contains_key(&cid) {
+                if let (true, AdmissionTarget::Device(key)) = (reserve, target) {
+                    if this.provisional_cid_reservations.contains_key(&key) {
                         citadel_logging::warn!(target: "citadel", "A concurrent connection attempt for {cid} is already in progress; yielding");
                         return CidAdmission::Refused;
                     }
                     this.provisional_cid_reservations
-                        .insert(cid, Instant::now());
+                        .insert(key, Instant::now());
                 }
                 return CidAdmission::Free;
             }
@@ -417,7 +428,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             _ = wait_for_drop => CidAdmission::Free,
             _ = timeout => {
                 citadel_logging::warn!(target: "citadel", "Session attempt for {cid} failed to disconnect within the timeout. Force clearing");
-                let _ = inner_mut!(self).stop_and_forget(cid);
+                let _ = inner_mut!(self).stop_and_forget(target);
                 CidAdmission::Free
             },
         }
@@ -437,13 +448,16 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// Returns `Err(reason)` when the login must be refused.
     pub(crate) async fn displace_session_for_authenticated_login(
         &self,
-        cid: u64,
+        key: SessionKey,
         force_login: bool,
         presented: Option<&ResumeToken>,
     ) -> Result<(), &'static str> {
+        let cid = key.cid;
         let (displaced, stopped, why) = {
             let this = inner!(self);
-            let Some((_, existing)) = this.sessions.get(&cid) else {
+            // Only this device's own session is displaced: another device of the account is
+            // admitted alongside it, with its own crypto.
+            let Some((_, existing)) = this.sessions.get(&key) else {
                 return Ok(());
             };
             let held = existing.resume.get();
@@ -459,7 +473,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 // Another login is already waiting on this session's teardown; it came first.
                 return Err(SESSION_ALREADY_CONNECTED);
             }
-            // Its teardown must not reset the account's session crypto under the new session.
+            // Its teardown must not touch the account's state under the new session.
             existing.do_static_hr_refresh_atexit.set(false);
             (existing.clone(), stopped_rx, why)
         };
@@ -472,7 +486,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             .is_err()
         {
             citadel_logging::warn!(target: "citadel", "Displaced session {cid} did not stop within {DISPLACED_SESSION_STOP_TIMEOUT:?}; removing it from the session map");
-            inner_mut!(self).clear_session(cid, displaced.init_time);
+            inner_mut!(self).clear_session(key, displaced.init_time);
         }
 
         Ok(())
@@ -493,16 +507,21 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// grace, was issued it. What memory does not recognise, the backend's durable copy may,
     /// when this node restarted since (see `session_resume_store`). Consulted only to skip the
     /// admission check; it admits nothing.
-    pub(crate) async fn resume_was_admitted(&self, cid: u64, presented: &ResumeToken) -> bool {
+    pub(crate) async fn resume_was_admitted(
+        &self,
+        key: SessionKey,
+        presented: &ResumeToken,
+    ) -> bool {
+        let cid = key.cid;
         let (pers, grace, started) = {
             let this = inner!(self);
             let in_memory = this
                 .sessions
-                .get(&cid)
+                .get(&key)
                 .is_some_and(|(_, held)| held.resume.get().is_own_client(Some(presented)))
                 || this
                     .ended_sessions
-                    .recognises(cid, presented, Instant::now());
+                    .recognises(key, presented, Instant::now());
             if in_memory {
                 return true;
             }
@@ -574,8 +593,8 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// [`Self::can_proceed_with_new_incoming_connection`]. Called once the SYN has committed (the
     /// provisional connection is now findable by CID) or when the attempt fails, so the CID is not
     /// blocked longer than necessary. Idempotent.
-    pub fn release_provisional_cid_reservation(&self, cid: u64) {
-        let _ = inner_mut!(self).provisional_cid_reservations.remove(&cid);
+    pub fn release_provisional_cid_reservation(&self, key: SessionKey) {
+        let _ = inner_mut!(self).provisional_cid_reservations.remove(&key);
     }
 
     /// Called by the higher-level [CitadelNode] async writer loop
@@ -738,7 +757,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     // Wait for any disconnecting session to clean up before proceeding
                     if let Some(cid) = cnac.as_ref().map(|c| c.get_cid()) {
                         if self
-                            .can_proceed_with_new_incoming_connection(cid, false)
+                            .can_proceed_with_new_incoming_connection(
+                                AdmissionTarget::Account(cid),
+                                false,
+                            )
                             .await
                             != CidAdmission::Free
                         {
@@ -981,7 +1003,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     if let Some(token) = new_session.resume.get().issued() {
                         session_manager.reattach_released(cid, &token);
                     }
-                    session_manager.clear_session(cid, init_time);
+                    if let Some(key) = new_session.session_key() {
+                        session_manager.clear_session(key, init_time);
+                    }
                     session_manager
                         .clear_provisional_session(&new_session.provisional_key, init_time);
                 } else {
@@ -1095,7 +1119,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     let peer_cid = peer_id;
                     // toggling this off ensures that any higher-level channels are disabled
                     vconn.is_active.store(false, Ordering::SeqCst);
-                    if peer_cid != session_cid && peer_cid != 0 {
+                    // The device at the other end of this route: a server forges every route
+                    // between two sessions, and names both.
+                    let peer = vconn.peer_device.map(|device| SessionKey::new(peer_cid, device));
+                    if let (true, Some(peer)) = (peer_cid != session_cid && peer_cid != 0, peer) {
                         let vconn = vconn.connection_type;
                         if let VirtualConnectionType::LocalGroupPeer { session_cid: _, peer_cid: _ } = vconn {
                             if peer_cid != session_cid {
@@ -1110,13 +1137,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                     disconnect_token: None,
                                     reason: None,
                                 };
-                                if let Err(_err) = sess_mgr.send_signal_to_peer_direct(peer_cid, |peer_ratchet| {
-                                    super::packet_crafter::peer_cmd::craft_peer_signal(peer_ratchet, signal, Ticket(0), timestamp, security_level)
+                                if let Err(_err) = sess_mgr.send_signal_to_peer_direct(DeviceTarget::One(peer), |peer_ratchet| {
+                                    super::packet_crafter::peer_cmd::craft_peer_signal(peer_ratchet, signal.clone(), Ticket(0), timestamp, security_level)
                                 }) {
                                     //log::error!(target: "citadel", "Unable to send shutdown signal to {}: {:?}", peer_cid, err);
                                 }
 
-                                if let Some(peer_sess) = sess_mgr.sessions.get(&peer_cid) {
+                                if let Some(peer_sess) = sess_mgr.sessions.get(&peer) {
                                     let peer_sess = &peer_sess.1;
                                     let mut peer_state_container = inner_mut_state!(peer_sess.state_container);
                                     // Remove the peer's vConn back to us ONLY if it is
@@ -1287,7 +1314,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         command: GroupBroadcast,
     ) -> Result<(), NetworkError> {
         let this = inner!(self);
-        if let Some(existing_session) = this.sessions.get(&session_cid) {
+        if let Some(existing_session) = this.sessions.sole(session_cid) {
             inner_mut_state!(existing_session.1.state_container)
                 .process_outbound_broadcast_command(ticket, &command, None)
         } else {
@@ -1314,7 +1341,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
 
         let local_encryption_level = None;
 
-        if let Some(existing_session) = this.sessions.get(&session_cid) {
+        if let Some(existing_session) = this.sessions.sole(session_cid) {
             existing_session.1.process_outbound_file(
                 ticket,
                 max_group_size,
@@ -1344,7 +1371,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         security_level: SecurityLevel,
     ) -> Result<(), NetworkError> {
         let lock = inner!(self);
-        if let Some((_, sess)) = lock.sessions.get(&session_cid) {
+        if let Some((_, sess)) = lock.sessions.sole(session_cid) {
             sess.revfs_pull(ticket, v_conn, virtual_path, delete_on_pull, security_level)
         } else {
             Err(error!(
@@ -1363,7 +1390,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         security_level: SecurityLevel,
     ) -> Result<(), NetworkError> {
         let lock = inner!(self);
-        if let Some((_, sess)) = lock.sessions.get(&session_cid) {
+        if let Some((_, sess)) = lock.sessions.sole(session_cid) {
             sess.revfs_delete(ticket, v_conn, virtual_path, security_level)
         } else {
             Err(error!(
@@ -1381,7 +1408,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     ) -> Result<(), NetworkError> {
         let session_cid = virtual_target.get_session_cid();
         let this = inner!(self);
-        if let Some(sess) = this.sessions.get(&session_cid) {
+        if let Some(sess) = this.sessions.sole(session_cid) {
             let sess = &sess.1;
             let mut state_container = inner_mut_state!(sess.state_container);
             state_container.initiate_rekey(virtual_target, Some(ticket))
@@ -1393,13 +1420,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         }
     }
 
-    /// The NAT type session `cid` reported at connect, while it is connected here.
+    /// The NAT type session `key` reported at connect, while it is connected here.
     pub(crate) fn adjacent_nat_type_of(
         &self,
-        cid: u64,
+        key: SessionKey,
     ) -> Option<citadel_wire::nat_identification::NatType> {
         let this = inner!(self);
-        this.sessions.get(&cid)?.1.adjacent_nat_type.clone()
+        this.sessions.get(&key)?.1.adjacent_nat_type.clone()
     }
 
     /// Stores (or clears) the TURN config the next P2P attempt with `peer_cid` will use.
@@ -1412,7 +1439,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let this = inner!(self);
         let sess = &this
             .sessions
-            .get(&session_cid)
+            .sole(session_cid)
             .ok_or_else(|| error!(ErrorCode::SessionManagerNotActiveSession, session_cid))?
             .1;
         let mut state_container = inner_mut_state!(sess.state_container);
@@ -1428,7 +1455,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     pub fn probe_server(&self, session_cid: u64, ticket: Ticket, timeout: std::time::Duration) {
         let session = inner!(self)
             .sessions
-            .get(&session_cid)
+            .sole(session_cid)
             .map(|(_, sess)| sess.clone());
         match session {
             Some(session) => session.probe_server(ticket, timeout),
@@ -1456,7 +1483,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         ticket: Ticket,
     ) -> Result<(), NetworkError> {
         let this = inner!(self);
-        if let Some(sess) = this.sessions.get(&session_cid) {
+        if let Some(sess) = this.sessions.sole(session_cid) {
             let sess = &sess.1;
             sess.initiate_deregister(connection_type, ticket)
         } else {
@@ -1471,7 +1498,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let this = inner!(self);
         users
             .iter()
-            .map(|user| this.sessions.contains_key(user))
+            .map(|user| this.sessions.contains_cid(*user))
             .collect()
     }
 
@@ -1486,7 +1513,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     ) -> Result<(), NetworkError> {
         let sess = {
             let this = inner!(self);
-            if let Some(sess) = this.sessions.get(&session_cid) {
+            if let Some(sess) = this.sessions.sole(session_cid) {
                 sess.1.clone()
             } else {
                 return Err(error!(
@@ -1505,7 +1532,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let this = inner!(self);
         this.sessions
             .iter()
-            .map(|(cid, session)| {
+            .map(|(key, session)| {
                 let state = inner!(session.1.state_container);
                 let connections = state
                     .active_virtual_connections
@@ -1526,7 +1553,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     .collect();
 
                 SessionInfo {
-                    cid: *cid,
+                    cid: key.cid,
                     connections,
                 }
             })
@@ -1539,14 +1566,16 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// DO_CONNECT stage
     /// This will return false if the provisional connection was already removed. This can happen to really
     /// slow connections, or during background execution on android/ios
-    pub fn upgrade_connection(&self, key: &ProvisionalKey, session_cid: u64) -> bool {
+    pub fn upgrade_connection(&self, key: &ProvisionalKey, admitted_as: SessionKey) -> bool {
+        let session_cid = admitted_as.cid;
         let mut this = inner_mut!(self);
         if let Some((_, stopper, session)) = this.provisional_connections.remove(key) {
             session.admitted.set(true);
+            session.device.set(Some(admitted_as.device));
             this.hypernode_peer_layer
-                .admit(session_cid, session.init_time);
-            this.ended_sessions.on_session_admitted(session_cid);
-            if let Some(lingering_conn) = this.sessions.insert(session_cid, (stopper, session)) {
+                .admit(session_cid, admitted_as.device, session.init_time);
+            this.ended_sessions.on_session_admitted(admitted_as);
+            if let Some(lingering_conn) = this.sessions.insert(admitted_as, (stopper, session)) {
                 // sometimes (especially on cellular networks), when the network changes due to
                 // changing cell towers (or between WIFI/Cellular modes), the session lingers
                 // without cleaning itself up. It will automatically drop by itself, however,
@@ -1573,7 +1602,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         ticket: Ticket,
     ) -> Result<bool, NetworkError> {
         let this = inner!(self);
-        let res = match this.sessions.get(&session_cid) {
+        let res = match this.sessions.sole(session_cid) {
             Some(session) => session.1.initiate_disconnect(ticket),
             None => Ok(false),
         };
@@ -1605,9 +1634,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     }
 
     /// Clears a session from the internal map
-    pub fn clear_session(&self, cid: u64, init_time: Instant) {
+    pub fn clear_session(&self, key: SessionKey, init_time: Instant) {
         let mut this = inner_mut!(self);
-        this.clear_session(cid, init_time);
+        this.clear_session(key, init_time);
     }
 
     /// When the registration process completes, and before sending the kernel a message, this should be called on BOTH ends
@@ -1684,20 +1713,22 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         // notify all the peers
         for peer_cid in peers_to_notify {
             let this = inner!(self);
-            if let Err(err) = this.send_signal_to_peer_direct(peer_cid, |peer_ratchet| {
-                let signal = GroupBroadcast::Invitation {
-                    sender: session_cid,
-                    key,
-                };
-                super::packet_crafter::peer_cmd::craft_group_message_packet(
-                    peer_ratchet,
-                    &signal,
-                    ticket,
-                    C2S_IDENTITY_CID,
-                    timestamp,
-                    security_level,
-                )
-            }) {
+            if let Err(err) =
+                this.send_signal_to_peer_direct(DeviceTarget::AllOf(peer_cid), |peer_ratchet| {
+                    let signal = GroupBroadcast::Invitation {
+                        sender: session_cid,
+                        key,
+                    };
+                    super::packet_crafter::peer_cmd::craft_group_message_packet(
+                        peer_ratchet,
+                        &signal,
+                        ticket,
+                        C2S_IDENTITY_CID,
+                        timestamp,
+                        security_level,
+                    )
+                })
+            {
                 log::warn!(target: "citadel", "Unable to send signal to peer {peer_cid}: {err}");
             }
         }
@@ -1705,16 +1736,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         // answer every session that asked to be told when this group exists
         for (watcher, watch_ticket) in peer_layer.take_group_watchers(key).await {
             let this = inner!(self);
-            if let Err(err) = this.send_signal_to_peer_direct(watcher, |peer_ratchet| {
-                super::packet_crafter::peer_cmd::craft_group_message_packet(
-                    peer_ratchet,
-                    &GroupBroadcast::GroupAvailable { key },
-                    watch_ticket,
-                    C2S_IDENTITY_CID,
-                    timestamp,
-                    security_level,
-                )
-            }) {
+            if let Err(err) =
+                this.send_signal_to_peer_direct(DeviceTarget::AllOf(watcher), |peer_ratchet| {
+                    super::packet_crafter::peer_cmd::craft_group_message_packet(
+                        peer_ratchet,
+                        &GroupBroadcast::GroupAvailable { key },
+                        watch_ticket,
+                        C2S_IDENTITY_CID,
+                        timestamp,
+                        security_level,
+                    )
+                })
+            {
                 log::warn!(target: "citadel", "Unable to tell watcher {watcher} that {key:?} exists: {err}");
             }
         }
@@ -1737,20 +1770,23 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             let this = inner!(self);
             for peer_cid in group.concurrent_peers.keys() {
                 if *peer_cid != cid_host {
-                    if let Err(err) = this.send_signal_to_peer_direct(*peer_cid, |peer_ratchet| {
-                        let signal = GroupBroadcast::Disconnected {
-                            key,
-                            reason: citadel_types::proto::GroupEndReason::ClosedByOwner,
-                        };
-                        super::packet_crafter::peer_cmd::craft_group_message_packet(
-                            peer_ratchet,
-                            &signal,
-                            ticket,
-                            C2S_IDENTITY_CID,
-                            timestamp,
-                            security_level,
-                        )
-                    }) {
+                    if let Err(err) = this.send_signal_to_peer_direct(
+                        DeviceTarget::AllOf(*peer_cid),
+                        |peer_ratchet| {
+                            let signal = GroupBroadcast::Disconnected {
+                                key,
+                                reason: citadel_types::proto::GroupEndReason::ClosedByOwner,
+                            };
+                            super::packet_crafter::peer_cmd::craft_group_message_packet(
+                                peer_ratchet,
+                                &signal,
+                                ticket,
+                                C2S_IDENTITY_CID,
+                                timestamp,
+                                security_level,
+                            )
+                        },
+                    ) {
                         log::warn!(target: "citadel", "Unable to send d/c signal to peer {peer_cid}: {err}");
                     }
                 }
@@ -1966,24 +2002,45 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
 
     /// sends a signal to the peer using the correct PQC and Drill cryptosystem
     /// NOTE: THIS WILL PANIC if `target_cid` == the implicated cid from the closure that calls this
+    /// Sends `signal` to each session `target` names; true if at least one took it.
     pub fn send_signal_to_peer(
         &self,
-        target_cid: u64,
+        target: DeviceTarget,
+        ticket: Ticket,
+        signal: PeerSignal,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> bool {
+        self.send_signal_to_sessions_since(target, None, ticket, signal, timestamp, security_level)
+    }
+
+    /// [`Self::send_signal_to_peer`], to only the sessions whose node announced `since` or later
+    /// when given: what an older node cannot read is not sent to it.
+    pub(crate) fn send_signal_to_sessions_since(
+        &self,
+        target: DeviceTarget,
+        since: Option<(u8, u8, u8)>,
         ticket: Ticket,
         signal: PeerSignal,
         timestamp: i64,
         security_level: SecurityLevel,
     ) -> bool {
         let this = inner!(self);
-        if let Some(sess) = this.sessions.get(&target_cid) {
-            let sess = &sess.1;
+        let mut sent = false;
+        for (_, (_, sess)) in this.sessions.targets(target) {
+            if let Some(since) = since {
+                let theirs = inner_state!(sess.state_container).adjacent_protocol_version;
+                if !crate::constants::protocol_version_at_least(theirs, since) {
+                    continue;
+                }
+            }
             if let Some(to_primary_stream) = sess.to_primary_stream.as_ref() {
                 let accessor = EndpointCryptoAccessor::C2S(sess.state_container.clone());
-                return accessor
+                sent |= accessor
                     .borrow_hr(None, |hr, _| {
                         let packet = super::packet_crafter::peer_cmd::craft_peer_signal(
                             hr,
-                            signal,
+                            signal.clone(),
                             ticket,
                             timestamp,
                             security_level,
@@ -1997,8 +2054,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     .unwrap_or(false);
             }
         }
-
-        false
+        sent
     }
 
     /// Ensures the mailbox and tracked event queue are loaded into the [PeerLayer]
@@ -2011,19 +2067,20 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         peer_layer.register_peer(session_cid).await
     }
 
-    /// Removes a virtual connection `session_cid` from `peer_cid`
+    /// Removes a virtual connection `session_cid` from `peer`, the session at the other end of
+    /// its route.
     pub fn disconnect_virtual_conn(
         &self,
         session_cid: u64,
-        peer_cid: u64,
+        peer: SessionKey,
         on_internal_disconnect: impl FnOnce(&R) -> Result<BytesMut, NetworkError>,
     ) -> Result<(), String> {
-        if session_cid == peer_cid {
+        if session_cid == peer.cid {
             return Err("Implicated CID cannot equal peer cid".to_string());
         }
 
         let this = inner!(self);
-        if let Some(peer_sess) = this.sessions.get(&peer_cid) {
+        if let Some(peer_sess) = this.sessions.get(&peer) {
             let sess = &peer_sess.1;
             let to_primary = sess.to_primary_stream.as_ref().unwrap();
 
@@ -2052,23 +2109,28 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         }
     }
 
+    /// Sends `packet`, sealed for each, to every session `target` names. Fails when none is
+    /// live, or when any send fails.
     pub fn route_packet_to(
         &self,
-        target_cid: u64,
-        packet: impl FnOnce(&R) -> Result<BytesMut, NetworkError>,
+        target: DeviceTarget,
+        packet: impl Fn(&R) -> Result<BytesMut, NetworkError>,
     ) -> Result<(), String> {
         let lock = inner!(self);
-        let (_, sess_ref) = lock
-            .sessions
-            .get(&target_cid)
-            .ok_or_else(|| format!("Target cid {target_cid} does not exist (route err)"))?;
-        let peer_sender = sess_ref.to_primary_stream.as_ref().unwrap();
-        let accessor = EndpointCryptoAccessor::C2S(sess_ref.state_container.clone());
-        accessor.borrow_hr(None, |hr, _| {
-            log::trace!(target: "citadel", "Routing packet through primary stream -> {target_cid}");
-            let packet = packet(hr).map_err(|err| err.into_string())?;
-            peer_sender.unbounded_send(packet).map_err(|err| err.to_string())
-        }).map_err(|err| err.into_string())?
+        let sessions = lock.sessions.targets(target);
+        if sessions.is_empty() {
+            return Err(format!("Target {target:?} does not exist (route err)"));
+        }
+        for (key, (_, sess_ref)) in sessions {
+            let peer_sender = sess_ref.to_primary_stream.as_ref().unwrap();
+            let accessor = EndpointCryptoAccessor::C2S(sess_ref.state_container.clone());
+            accessor.borrow_hr(None, |hr, _| {
+                log::trace!(target: "citadel", "Routing packet through primary stream -> {key:?}");
+                let packet = packet(hr).map_err(|err| err.into_string())?;
+                peer_sender.unbounded_send(packet).map_err(|err| err.to_string())
+            }).map_err(|err| err.into_string())??;
+        }
+        Ok(())
     }
 
     /// Stores the `signal` inside the internal timed-queue for `session_cid`, and then sends `packet` to `target_cid`.
@@ -2082,15 +2144,16 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         &self,
         peer_layer: &mut CitadelNodePeerLayerInner<R>,
         target_registration: Result<bool, String>,
-        session_cid: u64,
+        origin: SessionKey,
         target_cid: u64,
         ticket: Ticket,
         signal: PeerSignal,
-        packet: impl FnOnce(&R) -> Result<BytesMut, NetworkError>,
+        packet: impl Fn(&R) -> Result<BytesMut, NetworkError>,
         timeout: Duration,
         crossing: Crossing,
         on_timeout: impl Fn(PeerSignal) + SyncContextRequirements,
     ) -> Result<(), String> {
+        let session_cid = origin.cid;
         if session_cid == target_cid {
             return Err("Target CID cannot be equal to the implicated CID".to_string());
         }
@@ -2098,37 +2161,36 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             .admit_posting(session_cid)
             .map_err(|err| err.into_string())?;
 
-        let (account_manager, peer_sess) = {
+        // A request rings every signed-in device of the target: the first answer is the
+        // account's, and goes back to `origin` alone (`route_signal_response_primary`).
+        let (account_manager, peer_sessions) = {
             let this = inner!(self);
             (
                 this.account_manager.clone(),
-                this.sessions.get(&target_cid).map(|r| r.1.clone()),
+                this.sessions
+                    .of_cid(target_cid)
+                    .map(|(_, r)| r.1.clone())
+                    .collect::<Vec<_>>(),
             )
         };
 
         if target_registration? {
             let pers = account_manager.get_persistence_handler().clone();
 
-            // get the target cid's session
-            if let Some(ref sess_ref) = peer_sess {
+            if !peer_sessions.is_empty() {
                 peer_layer
-                    .insert_tracked_posting(
-                        session_cid,
-                        timeout,
-                        ticket,
-                        signal,
-                        crossing,
-                        on_timeout,
-                    )
+                    .insert_tracked_posting(origin, timeout, ticket, signal, crossing, on_timeout)
                     .await;
-                let peer_sender = sess_ref.to_primary_stream.as_ref().unwrap();
-                let accessor = EndpointCryptoAccessor::C2S(sess_ref.state_container.clone());
-
-                accessor.borrow_hr(None, |hr, _| {
-                    log::trace!(target: "citadel", "Routing packet through primary stream ({session_cid} -> {target_cid})");
-                    let packet = packet(hr).map_err(|err| err.into_string())?;
-                    peer_sender.unbounded_send(packet).map_err(|err| err.to_string())
-                }).map_err(|err| err.into_string())?
+                for sess_ref in &peer_sessions {
+                    let peer_sender = sess_ref.to_primary_stream.as_ref().unwrap();
+                    let accessor = EndpointCryptoAccessor::C2S(sess_ref.state_container.clone());
+                    accessor.borrow_hr(None, |hr, _| {
+                        log::trace!(target: "citadel", "Routing packet through primary stream ({session_cid} -> {target_cid})");
+                        let packet = packet(hr).map_err(|err| err.into_string())?;
+                        peer_sender.unbounded_send(packet).map_err(|err| err.to_string())
+                    }).map_err(|err| err.into_string())??;
+                }
+                Ok(())
             } else {
                 // The target is registered but offline. The signal is held for its next connect
                 // only if `mailbox` allows it; the return ticket is tracked only once it is held.
@@ -2141,14 +2203,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 .await
                 .map_err(|err| err.into_string())?;
                 peer_layer
-                    .insert_tracked_posting(
-                        session_cid,
-                        timeout,
-                        ticket,
-                        signal,
-                        crossing,
-                        on_timeout,
-                    )
+                    .insert_tracked_posting(origin, timeout, ticket, signal, crossing, on_timeout)
                     .await;
                 Ok(())
             }
@@ -2331,7 +2386,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 if is_registered {
                     if away
                         || this
-                            .send_signal_to_peer_direct(peer, |peer_ratchet| {
+                            .send_signal_to_peer_direct(DeviceTarget::AllOf(peer), |peer_ratchet| {
                                 super::packet_crafter::peer_cmd::craft_group_message_packet(
                                     peer_ratchet,
                                     &signal,
@@ -2424,7 +2479,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let this = inner!(self);
         cids.iter()
             .copied()
-            .filter(|cid| this.sessions.contains_key(cid))
+            .filter(|cid| this.sessions.contains_cid(*cid))
             .collect()
     }
 
@@ -2438,7 +2493,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     ) {
         let Settled { key, epoch, owner } = settled;
         let signal = GroupBroadcast::CommitSettled { key, epoch };
-        if let Err(err) = self.route_packet_to(owner, |ratchet| {
+        if let Err(err) = self.route_packet_to(DeviceTarget::AllOf(owner), |ratchet| {
             super::packet_crafter::peer_cmd::craft_group_message_packet(
                 ratchet,
                 &signal,
@@ -2481,10 +2536,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 .await
                 .remove_answered_posting(target_cid, ticket, session_cid, answer)
         };
-        if let Some(tracked_posting) = tracked_posting {
-            // since the posting was valid, we just need to forward the signal to `session_cid`
+        if let Some((tracked_posting, origin)) = tracked_posting {
+            // The answer goes to the device whose session posted the request.
             let this = inner!(self);
-            if let Some(target_sess) = this.sessions.get(&target_cid) {
+            if let Some(target_sess) = this.sessions.get(&SessionKey::new(target_cid, origin)) {
                 //let ret = target_sess.clone();
 
                 let sess_ref = &target_sess.1;
@@ -2532,8 +2587,8 @@ pub struct GroupFanOut {
 impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
     /// Marks `peer_cid`'s route back to `session_cid` ended, as the refusal relayed from
     /// `session_cid` ended its own route to `peer_cid` (`relay_route::end_refused_route`).
-    pub(crate) fn end_route_back(&self, session_cid: u64, peer_cid: u64) {
-        if let Some(peer_sess) = self.sessions.get(&peer_cid) {
+    pub(crate) fn end_route_back(&self, session_cid: u64, peer: SessionKey) {
+        if let Some(peer_sess) = self.sessions.get(&peer) {
             let state_container = inner_state!(peer_sess.1.state_container);
             if let Some(route) = state_container.active_virtual_connections.get(&session_cid) {
                 route.is_active.store(false, Ordering::SeqCst);
@@ -2547,32 +2602,44 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
     /// map entry alone left the session's task running, a zombie that still holds peer vconns and
     /// whose own teardown fires later, by which time the replacement session owns that CID -- and
     /// that teardown is keyed only by CID. Returns the admitted session, if there was one.
-    pub(crate) fn stop_and_forget(&mut self, cid: u64) -> Option<CitadelSession<R, T>> {
-        let admitted = self.sessions.remove(&cid).map(|(stopper, session)| {
-            self.remember_ended(cid, &session);
-            // Err means nothing is subscribed, i.e. it has already shut down. That is the good
-            // outcome, not a failure.
-            if stopper.send(()).is_err() {
-                citadel_logging::trace!(target: "citadel", "Stopped session {cid} had already ended");
+    pub(crate) fn stop_and_forget(
+        &mut self,
+        target: AdmissionTarget,
+    ) -> Option<CitadelSession<R, T>> {
+        let keys: Vec<SessionKey> = match target {
+            AdmissionTarget::Device(key) => vec![key],
+            AdmissionTarget::Account(cid) => self.sessions.of_cid(cid).map(|(k, _)| k).collect(),
+        };
+        let mut admitted = None;
+        for key in keys {
+            if let Some((stopper, session)) = self.sessions.remove(&key) {
+                self.remember_ended(key, &session);
+                // Err means nothing is subscribed, i.e. it has already shut down. That is the
+                // good outcome, not a failure.
+                if stopper.send(()).is_err() {
+                    citadel_logging::trace!(target: "citadel", "Stopped session {key:?} had already ended");
+                }
+                admitted = Some(session);
             }
-            session
-        });
+        }
         self.provisional_connections
             .retain(|_, (_, stopper, sess)| {
-                let ours = sess.session_cid.get() == Some(cid);
+                let ours = target.covers(sess.session_cid.get(), sess.device.get());
                 if ours {
                     let _ = stopper.send(());
                 }
                 !ours
             });
-        self.provisional_cid_reservations.remove(&cid);
+        self.provisional_cid_reservations
+            .retain(|key, _| !target.covers(Some(key.cid), Some(key.device)));
         admitted
     }
 
     /// Server side: keeps an ended session's resume token for the admission policy's grace,
     /// so its client's reconnect is not asked the check again (see `EndedSessions`), and
     /// records the end in the backend's durable copy (see `session_resume_store`).
-    fn remember_ended(&mut self, cid: u64, session: &CitadelSession<R, T>) {
+    fn remember_ended(&mut self, key: SessionKey, session: &CitadelSession<R, T>) {
+        let cid = key.cid;
         if !session.is_server {
             return;
         }
@@ -2583,7 +2650,7 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
             return;
         };
         self.ended_sessions
-            .on_session_end(cid, issued, Instant::now(), policy.resume_grace());
+            .on_session_end(key, issued, Instant::now(), policy.resume_grace());
         let pers = self.account_manager.get_persistence_handler().clone();
         // The end is now, not whenever the write below gets to run.
         let ended_ms = session_resume_store::now_ms();
@@ -2598,15 +2665,15 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
         });
     }
 
-    pub fn clear_session(&mut self, cid: u64, init_time: Instant) {
-        if let Some((_, session)) = self.sessions.get(&cid) {
+    pub fn clear_session(&mut self, key: SessionKey, init_time: Instant) {
+        if let Some((_, session)) = self.sessions.get(&key) {
             if session.init_time == init_time {
-                if let Some((_, session)) = self.sessions.remove(&cid) {
-                    self.remember_ended(cid, &session);
+                if let Some((_, session)) = self.sessions.remove(&key) {
+                    self.remember_ended(key, &session);
                 }
-                log::info!(target: "citadel", "Session for {cid} cleared");
+                log::info!(target: "citadel", "Session for {key:?} cleared");
             } else {
-                log::warn!(target: "citadel", "Attempted to remove a connection {cid:?} that was for a different process");
+                log::warn!(target: "citadel", "Attempted to remove a connection {key:?} that was for a different process");
             }
         }
     }
@@ -2614,28 +2681,29 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
     // for use by the server. This skips the whole ticket-tracking processes intermediate to the routing above
     pub fn send_signal_to_peer_direct(
         &self,
-        target_cid: u64,
-        packet: impl FnOnce(&R) -> Result<BytesMut, NetworkError>,
+        target: DeviceTarget,
+        packet: impl Fn(&R) -> Result<BytesMut, NetworkError>,
     ) -> Result<(), NetworkError> {
-        if let Some(peer_sess) = self.sessions.get(&target_cid) {
-            let peer_sess = &peer_sess.1;
+        let sessions = self.sessions.targets(target);
+        if sessions.is_empty() {
+            return Err(error!(
+                ErrorCode::SessionManagerPeerSessionNotFound,
+                target.cid()
+            ));
+        }
+        for (_, (_, peer_sess)) in sessions {
             let peer_sender = peer_sess
                 .to_primary_stream
                 .as_ref()
                 .ok_or(error!(ErrorCode::SessionManagerPeerStreamAbsent))?;
             let accessor = EndpointCryptoAccessor::C2S(peer_sess.state_container.clone());
-
             accessor.borrow_hr(None, |hr, _| {
                 let packet = packet(hr)?;
                 peer_sender
                     .unbounded_send(packet)
                     .map_err(|err| NetworkError::msg(err.to_string()))
-            })?
-        } else {
-            Err(error!(
-                ErrorCode::SessionManagerPeerSessionNotFound,
-                target_cid
-            ))
+            })??;
         }
+        Ok(())
     }
 }

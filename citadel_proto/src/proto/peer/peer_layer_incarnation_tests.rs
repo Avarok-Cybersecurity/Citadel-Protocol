@@ -30,7 +30,7 @@ async fn layer() -> CitadelNodePeerLayer<StackedRatchet> {
 
 /// `CID`'s session `at` admitted and registered, as a connect does.
 async fn connect(layer: &CitadelNodePeerLayer<StackedRatchet>, at: Instant) {
-    layer.admit(CID, at);
+    layer.admit(CID, citadel_user::device_cert::FIRST_DEVICE, at);
     let _ = layer.register_peer(CID).await.unwrap();
 }
 
@@ -130,7 +130,11 @@ async fn a_member_replaced_mid_commit_neither_stalls_nor_steals_a_wait() {
     let layer = layer().await;
     let replaced = Instant::now();
     let replacement = replaced + Duration::from_millis(1);
-    layer.admit(MEMBER, Instant::now());
+    layer.admit(
+        MEMBER,
+        citadel_user::device_cert::FIRST_DEVICE,
+        Instant::now(),
+    );
     connect(&layer, replaced).await;
     let owned_by_member = MessageGroupKey {
         cid: MEMBER,
@@ -180,4 +184,28 @@ async fn shut_down_waits(
     incarnation: Instant,
 ) -> Vec<crate::proto::peer::group_commit_gate::Settled> {
     layer.commit_gate_session_ended(CID, incarnation).await
+}
+
+/// Two devices of one account are live at once: the first to end leaves the account's postings
+/// to the other, and only the last one's shutdown releases them.
+#[tokio::test]
+async fn the_account_state_outlives_each_device_until_the_last() {
+    let layer = layer().await;
+    let (laptop, phone) = (Instant::now(), Instant::now() + Duration::from_millis(1));
+    connect(&layer, laptop).await;
+    layer.admit(CID, [2; 16], phone);
+    let _ = layer.register_peer(CID).await.unwrap();
+
+    let _ = shut_down(&layer, laptop).await;
+    assert!(
+        has_postings(&layer).await,
+        "the phone's session still needs them"
+    );
+    assert!(layer.inner.read().await.is_last_live_session(CID, phone));
+
+    let _ = shut_down(&layer, phone).await;
+    assert!(
+        !has_postings(&layer).await,
+        "the last session releases them"
+    );
 }

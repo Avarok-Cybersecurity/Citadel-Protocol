@@ -49,6 +49,9 @@ pub(crate) struct PqConnectState {
     /// Client: the resume credential this sign-in asks for or was told it may ask for (see
     /// `pq_sign_in::resume`).
     pub resume: super::resume::ClientResume,
+    /// Client: the device this sign-in presented, `None` when it presented none (the account's
+    /// first device: `device_cert::signed_in_as`).
+    pub device: Option<citadel_user::device_cert::DeviceId>,
 }
 
 impl Default for PqConnectState {
@@ -63,6 +66,7 @@ impl Default for PqConnectState {
             server: None,
             attempt: None,
             resume: Default::default(),
+            device: None,
         }
     }
 }

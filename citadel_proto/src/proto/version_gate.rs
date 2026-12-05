@@ -6,15 +6,13 @@
 //! translations for an older node. Each `*_SINCE` gate in [`crate::constants`] at or below the
 //! oldest admitted version therefore always holds for a node that got this far.
 
-use crate::constants::{MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION};
 use citadel_io::{error, ErrorCode, NetworkError};
 use embedded_semver::prelude::*;
 
-/// The oldest protocol version a node takes part with. Raised with every release while there are
-/// no deployments that must keep working across one; lowering it below the current version means
-/// every `*_SINCE` gate above it must handle the older node.
-pub const OLDEST_PEER_PROTOCOL_VERSION: (u8, u8, u8) =
-    (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION);
+/// The oldest protocol version a node takes part with. Pinned below the current version while
+/// installed agents update after the hosted server: every `*_SINCE` gate above it handles the
+/// older node (`MULTI_DEVICE_SESSIONS_SINCE`).
+pub const OLDEST_PEER_PROTOCOL_VERSION: (u8, u8, u8) = (0, 12, 9);
 
 /// `Ok` when this node takes part with a node announcing `version`; otherwise the named refusal.
 pub fn check_peer_protocol_version(version: u32) -> Result<(), NetworkError> {
@@ -92,6 +90,19 @@ mod tests {
         assert!(refused(version(major, minor + 1, 0)));
         assert!(refused(version(major, minor - 1, patch)));
         assert!(refused(version(major + 1, minor, patch)));
+    }
+
+    /// The floor is a released version, below this node's own and in its release: a node
+    /// that announces it is admitted alongside this node's version.
+    #[test]
+    fn the_floor_is_a_deployed_patch_of_this_release() {
+        use crate::constants::{MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION};
+        assert_eq!(OLDEST_PEER_PROTOCOL_VERSION, (0, 12, 9));
+        let ours = (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION);
+        assert!(OLDEST_PEER_PROTOCOL_VERSION < ours);
+        assert_eq!(OLDEST_PEER_PROTOCOL_VERSION.0, ours.0);
+        assert_eq!(OLDEST_PEER_PROTOCOL_VERSION.1, ours.1);
+        check_peer_protocol_version(version(0, 12, 9)).unwrap();
     }
 
     #[test]

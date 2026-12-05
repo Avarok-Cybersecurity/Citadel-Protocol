@@ -129,11 +129,27 @@ impl<R: Ratchet> StateContainerInner<R> {
         }
     }
 
+    /// Server: the crypto of a session admitted at connect STAGE0, built from the bundle its SYN
+    /// was sealed under and the ratchet the SYN negotiated. It is this session's alone: the
+    /// account's CNAC crypto, which a client's session uses, is never installed into, so a
+    /// second device's login cannot reset the first's ratchet.
+    pub(crate) fn admitted_session_crypto(&self) -> Option<PeerSessionCrypto<R>> {
+        let (_, bundle) = self.pre_connect_state.bundle.clone()?;
+        let generated = self.pre_connect_state.generated_ratchet.clone()?;
+        Some(PeerSessionCrypto::new(
+            citadel_crypt::toolset::Toolset::from((bundle, generated)),
+            false,
+        ))
+    }
+
     /// This should be ran at the beginning of a session to provide ordered delivery to clients
     #[allow(unused_results)]
+    /// `endpoint_crypto` is the session's own: on a client the account's (one device), on a
+    /// server [`Self::admitted_session_crypto`], since several devices of the account may be
+    /// signed in, each with its own crypto.
     pub fn init_new_c2s_virtual_connection<T: PlatformOps>(
         &mut self,
-        cnac: &ClientNetworkAccount<R, R>,
+        endpoint_crypto: PeerSessionCrypto<R>,
         channel_ticket: Ticket,
         session_cid: u64,
         session: &CitadelSession<R, T>,
@@ -143,8 +159,6 @@ impl<R: Ratchet> StateContainerInner<R> {
         let security_settings = self
             .session_security_settings
             .expect("Should be set at beginning of session or on first SYN packet");
-        // Reuse the latest one. During SYN/SYN_ACK process, toolsets should be reset inside the endpoint_crypto
-        let endpoint_crypto = cnac.get_session_crypto().clone();
 
         let channel = self
             .create_virtual_connection(

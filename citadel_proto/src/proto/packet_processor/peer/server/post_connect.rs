@@ -29,6 +29,7 @@
 //! - `VirtualConnectionType`: Connection types
 //! - `SecurityLevel`: Security settings
 
+use crate::constants::MULTI_DEVICE_SESSIONS_SINCE;
 use crate::error::NetworkError;
 use crate::prelude::{PeerConnectionType, PeerResponse, PeerSignal};
 use crate::proto::misc::platform_ops::PlatformOps;
@@ -38,6 +39,7 @@ use crate::proto::packet_processor::PrimaryProcessorResult;
 use crate::proto::peer::peer_layer::Answer;
 use crate::proto::remote::Ticket;
 use crate::proto::session::CitadelSession;
+use crate::proto::session_map::DeviceTarget;
 use crate::proto::state_container::relay_route::ForgedRoute;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_types::crypto::SecurityLevel;
@@ -104,15 +106,38 @@ pub(crate) async fn handle_response_phase_post_connect<R: Ratchet, T: PlatformOp
                                       // Each vConn records the incarnation of the session it points AT,
                                       // so a lingering session's teardown can tell its own vConn from a
                                       // replacement's. See VirtualConnection::peer_session_init_time.
+                                      // Each vConn also records the device it points at: the route binds
+                                      // the accepting device and the requesting one, among however many
+                                      // of either account are signed in.
+                                      let (Some(this_key), Some(peer_key)) = (this_sess.session_key(), peer_sess.session_key()) else {
+                                          log::error!(target: "citadel", "Not forging {session_cid} <-> {target_cid}: a session of the pair was never admitted");
+                                          return;
+                                      };
                                       let forged = ForgedRoute::forged(ticket, this_sess_state_container.active_virtual_connections.get(&target_cid));
-                                      this_sess_state_container.insert_new_virtual_connection_as_server(target_cid, virtual_conn_relative_to_this, peer_udp_sender, peer_tcp_sender, peer_sess.init_time, forged.clone());
-                                      peer_sess_state_container.insert_new_virtual_connection_as_server(session_cid, virtual_conn_relative_to_peer, this_udp_sender, this_tcp_sender, this_sess.init_time, forged);
-                                      log::trace!(target: "citadel", "Virtual connection between {session_cid} <-> {target_cid} forged");
+                                      this_sess_state_container.insert_new_virtual_connection_as_server(target_cid, virtual_conn_relative_to_this, peer_udp_sender, peer_tcp_sender, (peer_sess.init_time, peer_key.device), forged.clone());
+                                      peer_sess_state_container.insert_new_virtual_connection_as_server(session_cid, virtual_conn_relative_to_peer, this_udp_sender, this_tcp_sender, (this_sess.init_time, this_key.device), forged);
+                                      log::trace!(target: "citadel", "Virtual connection between {this_key:?} <-> {peer_key:?} forged");
+                                      // The request rang every device of this account; it is answered here. A
+                                      // node older than the multi-device release is not told: it is the account's
+                                      // first device and its ring ends as it did before (by the requester's timeout).
+                                      let answered_elsewhere = PeerSignal::PostConnect {
+                                          peer_conn_type: peer_conn_type.reverse(),
+                                          ticket_opt: Some(ticket),
+                                          invitee_response: Some(PeerResponse::Err(Some(ANSWERED_ON_ANOTHER_DEVICE.to_string()))),
+                                          session_security_settings: endpoint_security_level,
+                                          udp_mode: udp_enabled,
+                                          session_password: None,
+                                      };
+                                      let _ = this_sess.session_manager.send_signal_to_sessions_since(DeviceTarget::OthersOf(this_key), Some(MULTI_DEVICE_SESSIONS_SINCE), ticket, answered_elsewhere, timestamp, security_level);
                                       // TODO: Ensure that, upon disconnect, the corresponding entry gets dropped in the connection table of not the dropped peer
                                   }
                               }
                           }, security_level).await
 }
+
+/// What the other devices of an account that a connect request rang are told, once one device
+/// accepted it.
+pub const ANSWERED_ON_ANOTHER_DEVICE: &str = "Answered on another device";
 
 /// Whether a response to a connect request makes the server forge the pair's relay routes: only
 /// an acceptance does. A declined or failed request leaves the pair with no route.

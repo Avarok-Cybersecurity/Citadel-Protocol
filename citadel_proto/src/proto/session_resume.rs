@@ -20,6 +20,7 @@
 //! `resume_grace` ([`EndedSessions`]): a reconnect after a clean close or a keep-alive expiry
 //! finds no held session to recognise it, and without this would be asked the admission check
 //! (Turnstile) again. That memory exempts from admission only; it displaces nothing.
+use crate::proto::session_map::SessionKey;
 use citadel_io::time::{Duration, Instant};
 use citadel_io::RngCore;
 use serde::{Deserialize, Serialize};
@@ -159,39 +160,44 @@ impl ResumeTokens {
 /// reconnect at most. One entry per CID, and every write drops the expired ones.
 #[derive(Default)]
 pub(crate) struct EndedSessions {
-    by_cid: HashMap<u64, (ResumeToken, Instant)>,
+    by_key: HashMap<SessionKey, (ResumeToken, Instant)>,
 }
 
 impl EndedSessions {
-    /// `cid`'s session, issued `issued`, ended at `now`; its token counts for `grace`.
+    /// `key`'s session, issued `issued`, ended at `now`; its token counts for `grace`.
     pub(crate) fn on_session_end(
         &mut self,
-        cid: u64,
+        key: SessionKey,
         issued: ResumeToken,
         now: Instant,
         grace: Duration,
     ) {
-        self.by_cid.retain(|_, (_, expires)| *expires > now);
+        self.by_key.retain(|_, (_, expires)| *expires > now);
         if let Some(expires) = now.checked_add(grace).filter(|expires| *expires > now) {
-            let _ = self.by_cid.insert(cid, (issued, expires));
+            let _ = self.by_key.insert(key, (issued, expires));
         }
     }
 
     /// A session for `cid` was admitted: whatever ended before it is spent.
-    pub(crate) fn on_session_admitted(&mut self, cid: u64) {
-        let _ = self.by_cid.remove(&cid);
+    pub(crate) fn on_session_admitted(&mut self, key: SessionKey) {
+        let _ = self.by_key.remove(&key);
     }
 
-    /// Whether `presented`, at `now`, is the unexpired token of `cid`'s last ended session.
-    pub(crate) fn recognises(&self, cid: u64, presented: &ResumeToken, now: Instant) -> bool {
-        self.by_cid
-            .get(&cid)
+    /// Whether `presented`, at `now`, is the unexpired token of `key`'s last ended session.
+    pub(crate) fn recognises(
+        &self,
+        key: SessionKey,
+        presented: &ResumeToken,
+        now: Instant,
+    ) -> bool {
+        self.by_key
+            .get(&key)
             .is_some_and(|(token, expires)| now < *expires && token.same_as(presented))
     }
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.by_cid.len()
+        self.by_key.len()
     }
 }
 

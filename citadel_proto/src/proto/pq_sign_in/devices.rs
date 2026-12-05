@@ -64,6 +64,11 @@ async fn handle<R: Ratchet, T: PlatformOps>(
                 .await?;
             log::info!(target: "citadel", "Account {cid} published revocation list {epoch}; {} device(s) removed", removed.len());
             if !removed.is_empty() {
+                // Exactly the revoked devices' sessions end; the account's others stay.
+                let _ = session.session_manager.end_devices(
+                    cid,
+                    crate::proto::session_end_devices::DevicesToEnd::These(&removed),
+                );
                 let event = NodeResult::DevicesRevoked(DevicesRevoked {
                     cid,
                     devices: removed.clone(),

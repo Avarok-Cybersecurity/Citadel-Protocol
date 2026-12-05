@@ -28,7 +28,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 .provisional_connections
                 .values()
                 .any(|(_, _, sess)| sess.session_cid.get() == Some(cid));
-            (this.stop_and_forget(cid), had_provisional)
+            (
+                this.stop_and_forget(crate::proto::session_map::AdmissionTarget::Account(cid)),
+                had_provisional,
+            )
         };
         let dropped = match session {
             None if !had_provisional => {

@@ -158,6 +158,13 @@ pub(crate) enum SessionEnd {
 }
 
 impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
+    /// This session's key in the session map, once it is admitted.
+    pub(crate) fn session_key(&self) -> Option<crate::proto::session_map::SessionKey> {
+        let cid = self.session_cid.get()?;
+        let device = self.device.get()?;
+        Some(crate::proto::session_map::SessionKey::new(cid, device))
+    }
+
     pub fn strong_count(&self) -> usize {
         #[cfg(not(feature = "multi-threaded"))]
         {
@@ -281,6 +288,9 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     /// account-level teardown: it would reset the session crypto and peer-layer state of the
     /// account's admitted session, which it shares.
     pub(super) admitted: DualCell<bool>,
+    /// The device this session signed in as, set with `admitted`: with its CID, the session's
+    /// key in the session map (`session_map`).
+    pub(super) device: DualRwLock<Option<citadel_user::device_cert::DeviceId>>,
     /// Server side: the resume tokens that show a later login to be this session's own client.
     pub(super) resume: DualRwLock<HeldSessionResume>,
     pub(super) dc_signal_sender: DualRwLock<Option<UnboundedSender<NodeResult<R>>>>,
@@ -587,6 +597,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             adjacent_nat_type: DualLateInit::default(),
             do_static_hr_refresh_atexit: true.into(),
             admitted: false.into(),
+            device: DualRwLock::from(None),
             resume: DualRwLock::from(HeldSessionResume::default()),
             dc_signal_sender: DualRwLock::from(Some(kernel_tx.clone())),
             peer_only_connect_protocol,

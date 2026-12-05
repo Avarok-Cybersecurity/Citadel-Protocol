@@ -66,6 +66,7 @@ pub(crate) fn begin<R: Ratchet>(
         state.connect_state.pq.scope = SessionScope::Recovery;
     }
     let device = offered.device.as_ref();
+    state.connect_state.pq.device = device.map(|device| device.device_id);
     let (aux, packet) =
         super::device::craft_start(ratchet, &start, device, timestamp, security_level, ticket)?;
     state.connect_state.pq.client = Some((start, client, offered.security_key));
@@ -104,7 +105,7 @@ pub(crate) async fn on_auth_start<R: Ratchet, T: PlatformOps>(
             if start.resume_credential.is_some() {
                 super::resume::issue(session, cnac, ratchet.get_cid(), &start)
             } else {
-                let ctx = super::admission::sign_in(session, cnac.get_cid(), &start).await;
+                let ctx = super::admission::sign_in(session, &start).await;
                 let policy = super::admission::policy(session);
                 admission::then(policy.as_ref(), ctx, || {
                     super::challenge::issue(session, cnac, ratchet.get_cid(), &start)

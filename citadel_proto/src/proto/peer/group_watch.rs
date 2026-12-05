@@ -71,7 +71,8 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
     /// handed to nobody else, but the replacement's are its own.
     pub async fn drop_group_watches(&self, watcher: u64, incarnation: Instant) {
         let mut this = self.inner.write().await;
-        if this.is_current_session(watcher, incarnation) {
+        // Watches are the account's: another live device of `watcher` can still answer them.
+        if this.is_last_live_session(watcher, incarnation) {
             let _ = this.group_watches.remove(&watcher);
         }
     }
@@ -85,6 +86,7 @@ mod tests {
     use citadel_types::proto::MessageGroupOptions;
     use citadel_user::account_manager::AccountManager;
     use citadel_user::backend::BackendType;
+    use citadel_user::device_cert::FIRST_DEVICE;
 
     const OWNER: u64 = 10;
     /// The owner's session.
@@ -109,7 +111,7 @@ mod tests {
         .await
         .unwrap();
         let layer = CitadelNodePeerLayer::new(acc.get_persistence_handler().clone());
-        layer.admit(OWNER, *SESSION);
+        layer.admit(OWNER, FIRST_DEVICE, *SESSION);
         let _ = layer.register_peer(OWNER).await.unwrap();
         layer
     }
@@ -171,11 +173,27 @@ mod tests {
     #[citadel_io::tokio::test]
     async fn a_departed_watcher_is_not_answered() {
         let layer = layer().await;
-        layer.admit(JOINER, *SESSION);
+        layer.admit(JOINER, FIRST_DEVICE, *SESSION);
         let _ = layer.watch_group(JOINER, Ticket(1), key()).await;
         layer.drop_group_watches(JOINER, *SESSION).await;
         create(&layer).await;
         assert!(layer.take_group_watchers(key()).await.is_empty());
+    }
+
+    /// A watch is the account's: one device ending leaves it for the other device to answer.
+    #[citadel_io::tokio::test]
+    async fn a_watch_outlives_one_of_the_watchers_devices() {
+        let layer = layer().await;
+        let phone = *SESSION + std::time::Duration::from_millis(1);
+        layer.admit(JOINER, FIRST_DEVICE, *SESSION);
+        layer.admit(JOINER, [2; 16], phone);
+        let _ = layer.watch_group(JOINER, Ticket(1), key()).await;
+        layer.drop_group_watches(JOINER, *SESSION).await;
+        create(&layer).await;
+        assert_eq!(
+            layer.take_group_watchers(key()).await,
+            vec![(JOINER, Ticket(1))]
+        );
     }
 
     #[citadel_io::tokio::test]

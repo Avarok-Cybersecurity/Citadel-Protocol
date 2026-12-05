@@ -32,13 +32,16 @@ pub(crate) fn policy<R: Ratchet, T: PlatformOps>(
 /// What a post-quantum client's `AUTH_START` is asked, or `None` when it is not.
 pub(crate) async fn sign_in<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
-    cid: u64,
     start: &LoginStart,
 ) -> Option<AdmissionContext> {
-    if let Some(token) = start.resume.map(ResumeToken::from_bytes) {
+    // The device is known once the SYN is validated, before any sign-in message.
+    if let (Some(token), Some(key)) = (
+        start.resume.map(ResumeToken::from_bytes),
+        session.session_key(),
+    ) {
         if session
             .session_manager
-            .resume_was_admitted(cid, &token)
+            .resume_was_admitted(key, &token)
             .await
         {
             return None;
@@ -56,14 +59,13 @@ pub(crate) async fn sign_in<R: Ratchet, T: PlatformOps>(
 /// `presented` is the resume token its STAGE0 carried.
 pub(crate) async fn legacy_sign_in<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
-    cid: u64,
     username: &str,
     presented: Option<&ResumeToken>,
 ) -> Result<(), NetworkError> {
-    if let Some(token) = presented {
+    if let (Some(token), Some(key)) = (presented, session.session_key()) {
         if session
             .session_manager
-            .resume_was_admitted(cid, token)
+            .resume_was_admitted(key, token)
             .await
         {
             return Ok(());

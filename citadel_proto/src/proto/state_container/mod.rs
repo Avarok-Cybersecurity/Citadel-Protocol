@@ -420,6 +420,11 @@ pub struct VirtualConnection<R: Ratchet> {
     /// performs this teardown; `Some` on the server, which does and which holds
     /// both sessions when it forges the pair.
     pub peer_session_init_time: Option<Instant>,
+    /// The device of the session this vConn points AT, on the server, which forges both ends
+    /// of a route and so knows both sessions; `None` on endpoints. With the peer's CID, the
+    /// session a relayed packet or signal on this route goes to: several devices of the peer's
+    /// account may be signed in, and only this one is on the route.
+    pub peer_device: Option<citadel_user::device_cert::DeviceId>,
     /// The accept that forged this route, on the server; `None` on endpoints.
     pub(crate) forged: Option<relay_route::ForgedRoute>,
 }

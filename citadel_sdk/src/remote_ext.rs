@@ -181,6 +181,8 @@ pub struct CitadelClientServerConnection<R: Ratchet> {
     /// Contains the Google auth minted at the central server (if the central server enabled it), as well as any other services enabled by the central server
     pub services: ServicesObject,
     pub cid: u64,
+    /// The device this session is signed in as (see `ConnectSuccess::device`).
+    pub device: citadel_user::device_cert::DeviceId,
     pub session_security_settings: SessionSecuritySettings,
     /// The server's path policy: which paths this session's peer connections may use, in which
     /// order, for which traffic. `None` when the server sent none, or one that failed
@@ -530,6 +532,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
             NodeResult::ConnectSuccess(ConnectSuccess {
                 ticket: _,
                 session_cid: cid,
+                device,
                 remote_addr: _,
                 is_personal: _,
                 v_conn_type,
@@ -553,6 +556,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
                 udp_channel_rx,
                 services,
                 cid,
+                device,
                 session_security_settings,
                 path_policy,
                 resume,

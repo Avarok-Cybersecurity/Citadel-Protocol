@@ -102,6 +102,10 @@ pub struct DeRegistration {
 pub struct ConnectSuccess<R: Ratchet> {
     pub ticket: Ticket,
     pub session_cid: u64,
+    /// The device this session is signed in as: `FIRST_DEVICE` for an account's original
+    /// device and for a client that names none (see `citadel_user::device_cert::signed_in_as`).
+    /// A server holds one session per signed-in device of an account.
+    pub device: citadel_user::device_cert::DeviceId,
     pub remote_addr: SocketAddr,
     pub is_personal: bool,
     pub v_conn_type: VirtualConnectionType,
