@@ -169,14 +169,14 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         Ok(journal) => journal,
         Err(err) => return Ended::Unresumable(err),
     };
-    let writer = CitadelSession::<R, T>::write_outbound(
+    // Boxed, not pinned in place: a deliberate stop drops it before the reader is done.
+    let mut writer = Box::pin(CitadelSession::<R, T>::write_outbound(
         outbound,
         writer,
         obfuscator.clone(),
         meter.clone(),
         journal.writer(),
-    );
-    citadel_io::tokio::pin!(writer);
+    ));
     let reader = CitadelSession::execute_inbound_stream(
         reader,
         session.clone(),
@@ -212,11 +212,21 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         res = stopper.recv() => {
             // Stopped on purpose: the writer stays up while the senders send what they had
             // accepted and it has flushed all of it, within the drain's deadline (`link::drain`).
+            let deadline = citadel_io::time::Instant::now() + DRAIN_DEADLINE;
             let stream = session.to_primary_stream.clone();
             citadel_io::tokio::select! {
                 biased;
                 _ = &mut writer => {}
                 _ = session.outbound_drain.flushed(stream) => {}
+            }
+            // Closed, not reset. A socket closed with bytes it never read is reset, and a reset
+            // peer may discard what it had received but not yet read (Windows does): our last
+            // frames. Dropping the writer ends our side; the reader takes what still comes until
+            // the peer, having read to that end, closes too.
+            drop(writer);
+            let left = deadline.saturating_duration_since(citadel_io::time::Instant::now());
+            if citadel_io::time::timeout(left, &mut reader).await.is_err() {
+                log::warn!(target: "citadel", "The peer did not close within the drain's deadline");
             }
             Ended::Deliberate(res.map(|_| ()).map_err(|err| NetworkError::generic(err.to_string())))
         }
