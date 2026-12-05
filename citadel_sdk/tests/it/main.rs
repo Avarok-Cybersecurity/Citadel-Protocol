@@ -196,6 +196,7 @@ mod stress_tests;
 mod the_session_suite;
 mod turn_relay_p2p;
 mod two_accounts_on_one_node_sign_in_at_once;
+mod two_devices_are_signed_in_at_once;
 mod udp_media;
 mod udp_media_burst;
 mod udp_media_modes;

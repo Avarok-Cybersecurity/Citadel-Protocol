@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Several devices of one account are signed in at once (protocol 0.12.10).** A server holds
+  one session per signed-in device, keyed by `(cid, device)`, each with its own session crypto,
+  so a second device's login no longer displaces the first. Admission happens once the SYN has
+  named its device; a forced login displaces only its own device's session. A connect request
+  rings every device of the target account; the first to accept binds the route, and the
+  others (at 0.12.10 or later) are told `ANSWERED_ON_ANOTHER_DEVICE`. Account-wide state
+  (postings, group ownership, group watches) is released only by the account's last live
+  session. A published revocation ends exactly the revoked devices' sessions; a recovery ends
+  every session of the account. `ConnectSuccess` and `CitadelClientServerConnection` carry
+  `device`. The account's first device is `device_cert::FIRST_DEVICE`, and only it may issue
+  enrolment grants while no other device is enrolled. The floor stays at 0.12.9: a 0.12.9 node
+  is admitted as its account's first device. This is a patch, not a minor, because a deployed
+  0.12.9 node refuses any other minor. **Breaking:** `ConnectSuccess` and
+  `CitadelClientServerConnection` gain `device`.
 - **A device certificate vouches for the device's push wake key.** `DeviceCertificate` carries
   `wake_key_digest` (SHA3-256 of the ML-KEM-768 wake key) in its signed body; a `PairingOffer`
   names it and the approver certifies it. A server app checks a push registration with
@@ -41,8 +55,7 @@
   enrolled device. `publish_revocations` stores the identity-signed list (identity pinned on
   first publish, never older) and removes revoked devices; the server attaches it to the
   sender's relayed key-exchange stages when it is newer than the one sent. Records from before
-  load with one bundle. A device signing in while another device of the account is connected
-  follows the existing one-session-per-account rules. **Breaking:** `HdpSessionInitMode::Recover`
+  load with one bundle. **Breaking:** `HdpSessionInitMode::Recover`
   is `NewDevice(.., NewDeviceAsk)`; `ManagementMessage` gains `Devices`/`DevicesDone`. New error
   codes 692-696.
 - **A managed C2S session outlives its link (protocol 0.12.9).** On a node built with
