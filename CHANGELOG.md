@@ -4,17 +4,17 @@
 
 ### Added
 
-- **Several devices of one account are signed in at once (protocol 0.12.10).** A server holds
+- **Several devices of one account are signed in at once (protocol 0.12.11).** A server holds
   one session per signed-in device, keyed by `(cid, device)`, each with its own session crypto,
   so a second device's login no longer displaces the first. Admission happens once the SYN has
   named its device; a forced login displaces only its own device's session. A connect request
   rings every device of the target account; the first to accept binds the route, and the
-  others (at 0.12.10 or later) are told `ANSWERED_ON_ANOTHER_DEVICE`. Account-wide state
+  others (at 0.12.11 or later) are told `ANSWERED_ON_ANOTHER_DEVICE`. Account-wide state
   (postings, group ownership, group watches) is released only by the account's last live
   session. A published revocation ends exactly the revoked devices' sessions; a recovery ends
   every session of the account. `ConnectSuccess` and `CitadelClientServerConnection` carry
   `device`. The account's first device is `device_cert::FIRST_DEVICE`, and only it may issue
-  enrolment grants while no other device is enrolled. The floor stays at 0.12.9: a 0.12.9 node
+  enrolment grants while no other device is enrolled. The floor stays at 0.12.9: a 0.12.9 or 0.12.10 node
   is admitted as its account's first device. This is a patch, not a minor, because a deployed
   0.12.9 node refuses any other minor. **Breaking:** `ConnectSuccess` and
   `CitadelClientServerConnection` gain `device`.

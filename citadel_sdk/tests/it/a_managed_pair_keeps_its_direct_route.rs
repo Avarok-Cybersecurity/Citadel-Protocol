@@ -6,9 +6,8 @@
 //! A Managed node paired with a Legacy one runs the campaign on both ends (WIRE-A): the pair
 //! still goes direct.
 //!
-//! Which code ran is read from the kernel's events: the campaign reports every attempt as a
-//! `PeerPathOutcome`; the manager reports through its own events (lane L3 maps them), so a
-//! Managed pair's kernel sees none.
+//! Either way the kernel is told each attempt as a `PeerPathOutcome`: the manager reports its
+//! attempts as the campaign does (which of the two a pair runs is `agree`'s, tested there).
 #![cfg(not(target_family = "wasm"))]
 
 #[cfg(all(test, feature = "localhost-testing", unix))]
@@ -78,7 +77,6 @@ mod tests {
     async fn exercise(
         killer: bool,
         heal: bool,
-        campaign: bool,
         mut channel: PeerChannel<StackedRatchet>,
         offer: UdpOffer,
         events: &mut Events,
@@ -128,16 +126,11 @@ mod tests {
                 "a live connection was reported as ended: {event:?}"
             );
         }
-        assert_eq!(
-            outcomes > 0,
-            campaign,
-            "the pair ran the wrong link code ({outcomes} campaign outcomes)"
-        );
+        assert!(outcomes > 0, "the kernel was told no path outcome");
         wait_for_peers().await;
     }
 
     async fn pair(dialer_managed: bool, acceptor_managed: bool, heal: bool) {
-        let campaign = !(dialer_managed && acceptor_managed);
         citadel_logging::setup_log();
         TestBarrier::setup(2);
         let (server, addr) = server_test_node(EmptyKernel::<StackedRatchet>::default(), |_| {});
@@ -157,14 +150,14 @@ mod tests {
                 )
                 .await?;
             let offer = ok.udp_channel_rx.take();
-            exercise(true, heal, campaign, ok.channel, offer, &mut events).await;
+            exercise(true, heal, ok.channel, offer, &mut events).await;
             conn.shutdown_kernel().await
         });
         let (me, peer) = (acceptor, dialer);
         let acceptor_node = GroupTestKernel::new(move |remote, mut events: Events| async move {
             let conn = register_connect_and_befriend(&remote, addr, &me, &peer).await?;
             let (channel, offer) = accept_next(&mut events, &remote).await;
-            exercise(false, heal, campaign, channel, offer, &mut events).await;
+            exercise(false, heal, channel, offer, &mut events).await;
             conn.shutdown_kernel().await
         });
 

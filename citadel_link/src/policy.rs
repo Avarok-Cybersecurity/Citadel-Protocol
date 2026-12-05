@@ -35,6 +35,21 @@ pub struct FlapPolicy {
     pub hold: Duration,
 }
 
+/// How much of what a C2S link sent it keeps until the other end has counted it, to send again
+/// over the path a reattach brings (`ROBUST-CONNECTION-MANAGER.md` §5.2, the C2S journal). A
+/// reattach that would need a frame the journal no longer holds is refused, and the session signs
+/// in afresh.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct JournalPolicy {
+    /// The most frames kept.
+    pub max_frames: usize,
+    /// The most bytes kept, counted as the frames' bodies.
+    pub max_bytes: usize,
+    /// The receiver acknowledges every this many frames it counts. At most `max_frames`, or the
+    /// journal overflows before the first acknowledgement can trim it.
+    pub ack_every: u32,
+}
+
 /// Every bound of one link. Each field must be given explicitly: the type has no `Default`.
 ///
 /// ```compile_fail
@@ -60,6 +75,7 @@ pub struct LinkPolicy {
     pub loser_redial_wait: Duration,
     /// The wait between attempts to move a link off the server relay onto a P2P route.
     pub rearm: Backoff,
+    pub journal: JournalPolicy,
 }
 
 /// A policy that cannot bound a link.
@@ -71,6 +87,10 @@ pub enum PolicyError {
     ZeroMaxAttempts,
     ZeroFlapWindow,
     ZeroDeadline(&'static str),
+    /// A journal bound of zero: the journal could keep nothing.
+    ZeroJournal(&'static str),
+    /// `journal.ack_every` above `journal.max_frames`.
+    AckBeyondJournal,
 }
 
 impl Backoff {
@@ -137,7 +157,7 @@ impl LinkPolicy {
         for (span, name) in deadlines {
             nonzero(span, PolicyError::ZeroDeadline(name))?;
         }
-        Ok(())
+        self.journal.validate()
     }
 
     /// The wait before heal attempt `attempt` (1-based) for a side with `role`: the first is
@@ -152,5 +172,24 @@ impl LinkPolicy {
             crate::Role::Leader => backoff,
             crate::Role::Loser => backoff.saturating_add(self.loser_redial_wait),
         }
+    }
+}
+
+impl JournalPolicy {
+    fn validate(&self) -> Result<(), PolicyError> {
+        let bounds = [
+            (self.max_frames, "max_frames"),
+            (self.max_bytes, "max_bytes"),
+            (self.ack_every as usize, "ack_every"),
+        ];
+        for (bound, name) in bounds {
+            if bound == 0 {
+                return Err(PolicyError::ZeroJournal(name));
+            }
+        }
+        if self.ack_every as usize > self.max_frames {
+            return Err(PolicyError::AckBeyondJournal);
+        }
+        Ok(())
     }
 }

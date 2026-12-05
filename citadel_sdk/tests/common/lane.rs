@@ -135,7 +135,11 @@ where
     use citadel_sdk::test_common::{server_test_node, TestBarrier};
     citadel_logging::setup_log();
     TestBarrier::setup(2);
-    let (server, addr) = server_test_node(EmptyKernel::<StackedRatchet>::default(), |_| {});
+    // Legacy like the two ends: a managed server holds a session whose node vanished for its
+    // reattach grace, so the peer would hear of a lost link only once the grace ran out.
+    let (server, addr) = server_test_node(EmptyKernel::<StackedRatchet>::default(), |builder| {
+        let _ = builder.with_link_manager(LinkManagerMode::Legacy);
+    });
     let tag = uuid::Uuid::new_v4().to_string()[..8].to_string();
     let (a, b) = (format!("a_{tag}"), format!("b_{tag}"));
     let node = |me: String, peer: String| {

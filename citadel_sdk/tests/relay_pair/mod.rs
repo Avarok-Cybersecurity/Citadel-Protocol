@@ -1,8 +1,13 @@
 //! Two peers behind a localhost test server, and the helpers their path tests share.
 #![allow(dead_code)]
 
+#[cfg(all(test, feature = "localhost-testing", unix))]
+mod kill;
+
 #[cfg(all(test, feature = "localhost-testing"))]
 pub mod pair {
+    #[cfg(unix)]
+    pub use super::kill::kill_udp_socket;
     use citadel_io::tokio;
     use citadel_sdk::prefabs::client::peer_connection::PeerConnectionKernel;
     use citadel_sdk::prefabs::client::DefaultServerConnectionSettingsBuilder;
@@ -33,11 +38,24 @@ pub mod pair {
     /// [`run_pair`] behind the given test server, with every `NodeResult::PeerPathOutcome`
     /// either kernel receives shown to `observe` before the kernel handles it.
     pub async fn run_pair_on<K: NetKernel<StackedRatchet>>(
+        server: (NodeFuture<'static, K>, std::net::SocketAddr),
+        turn: Option<TurnRelayConfig>,
+        udp_mode: UdpMode,
+        peer: Peer,
+        observe: PathObserver,
+    ) {
+        let mode = citadel_sdk::test_common::link_mode;
+        run_pair_with(server, turn, udp_mode, peer, observe, mode).await
+    }
+
+    /// [`run_pair_on`] with each peer built on the link mode `mode` returns.
+    pub async fn run_pair_with<K: NetKernel<StackedRatchet>>(
         (server, server_addr): (NodeFuture<'static, K>, std::net::SocketAddr),
         turn: Option<TurnRelayConfig>,
         udp_mode: UdpMode,
         peer: Peer,
         observe: PathObserver,
+        mode: impl Fn() -> LinkManagerMode,
     ) {
         citadel_logging::setup_log();
         TestBarrier::setup(2);
@@ -78,7 +96,7 @@ pub mod pair {
                 observe: observe.clone(),
             };
             let client = citadel_sdk::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(mode())
                 .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
                 .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
                 .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
@@ -178,74 +196,5 @@ pub mod pair {
             .unwrap()],
             TurnPolicy::RelayOnly,
         )
-    }
-
-    /// Cuts a UDP path at the OS level: every descriptor in this process bound to `addr`'s port
-    /// is atomically replaced (`dup2`) by a fresh, unregistered socket on another port. The owner
-    /// keeps its descriptor number but nothing arrives on it again, and what it sends leaves from
-    /// a port nobody knows, which is what a dead network path looks like from both ends. Returns
-    /// how many descriptors were replaced.
-    #[cfg(unix)]
-    pub fn kill_udp_socket(addr: std::net::SocketAddr) -> usize {
-        use std::mem::{size_of, zeroed};
-        let family = if addr.is_ipv4() {
-            libc::AF_INET
-        } else {
-            libc::AF_INET6
-        };
-        let max_fd = unsafe {
-            let mut limit: libc::rlimit = zeroed();
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
-                (limit.rlim_cur as i64).min(65_536) as i32
-            } else {
-                4096
-            }
-        };
-        let mut replaced = 0;
-        for fd in 0..max_fd {
-            // SAFETY: getsockname/getsockopt only write into the buffers passed with their sizes;
-            // an fd that is not a socket (or not open) makes them fail, and it is skipped.
-            let bound_here = unsafe {
-                let mut storage: libc::sockaddr_storage = zeroed();
-                let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-                if libc::getsockname(fd, &mut storage as *mut _ as *mut libc::sockaddr, &mut len)
-                    != 0
-                    || storage.ss_family as i32 != family
-                {
-                    continue;
-                }
-                let mut kind: libc::c_int = 0;
-                let mut kind_len = size_of::<libc::c_int>() as libc::socklen_t;
-                if libc::getsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_TYPE,
-                    &mut kind as *mut _ as *mut libc::c_void,
-                    &mut kind_len,
-                ) != 0
-                    || kind != libc::SOCK_DGRAM
-                {
-                    continue;
-                }
-                let port = if family == libc::AF_INET {
-                    (*(&storage as *const _ as *const libc::sockaddr_in)).sin_port
-                } else {
-                    (*(&storage as *const _ as *const libc::sockaddr_in6)).sin6_port
-                };
-                u16::from_be(port) == addr.port()
-            };
-            if !bound_here {
-                continue;
-            }
-            let bind_to = std::net::SocketAddr::new(addr.ip(), 0);
-            let replacement = std::net::UdpSocket::bind(bind_to).expect("replacement socket");
-            replacement.set_nonblocking(true).unwrap();
-            use std::os::fd::AsRawFd;
-            // SAFETY: `fd` is an open socket in this process; dup2 atomically points it at the
-            // replacement, and `replacement` is closed on drop, leaving `fd` its only reference.
-            assert!(unsafe { libc::dup2(replacement.as_raw_fd(), fd) } == fd);
-            replaced += 1;
-        }
-        replaced
     }
 }

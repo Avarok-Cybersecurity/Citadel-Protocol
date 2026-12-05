@@ -87,6 +87,7 @@ mod session_probe;
 pub(crate) mod session_queue_handler;
 #[cfg(test)]
 mod session_queue_handler_tests;
+pub(crate) mod session_repath;
 pub(crate) mod session_resume;
 pub(crate) mod session_resume_store;
 /// For keeping track of the stages of different processes

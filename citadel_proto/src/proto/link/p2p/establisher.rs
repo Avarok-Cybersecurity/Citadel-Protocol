@@ -75,6 +75,8 @@ impl<R: Ratchet, T: PlatformOps> P2pEstablisher<R, T> {
         if at == PathStage::Relay {
             return Ok(OpenedRoute::Relay);
         }
+        // A P2P stage is an upgrade in progress, as a campaign's attempt is.
+        ctx.cell.resume_upgrading();
         let sync_time = self.meet(trigger, at).await?;
         match at {
             PathStage::Direct => {

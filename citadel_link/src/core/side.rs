@@ -41,6 +41,20 @@ impl LinkCore {
         self.side_stage(now, attempt, first, out);
     }
 
+    /// The application asked for a P2P route: a relayed live link with no side attempt running
+    /// starts one now, and its re-arm backoff starts afresh. Anything else has nothing to do.
+    pub(super) fn upgrade_requested(&mut self, now: Millis, out: &mut Vec<LinkCommand>) {
+        let LinkState::Up { route, .. } = self.state else {
+            return;
+        };
+        if !route.kind.is_relay() || self.side.is_some() {
+            return;
+        }
+        self.rearm_failures = 0;
+        self.rearm_at = None;
+        self.start_side(now, PathTrigger::Rearm, out);
+    }
+
     fn side_stage(
         &mut self,
         now: Millis,

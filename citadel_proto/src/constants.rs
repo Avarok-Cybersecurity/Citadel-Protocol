@@ -60,15 +60,17 @@ pub const MINOR_VERSION: u8 = 12;
 // messages carry an id, a group's options carry its replay setting, and the replay requests.
 // 7 -> 8: a client answers its server's liveness probe (`SERVER_LIVENESS_PROBE_SINCE`).
 // 8 -> 9: a server answers a held session's reattach over a fresh path (`LINK_REATTACH_SINCE`).
-// 9 -> 10: a server holds one session per signed-in device of an account
-// (`MULTI_DEVICE_SESSIONS_SINCE`). A patch, not a minor: a deployed 0.12.9 node's own gate
+// 9 -> 10: both ends of a managed C2S link journal what they send; a reattach carries each end's
+// count and resends what the dead stream lost (`LINK_JOURNAL_SINCE`).
+// 10 -> 11: a server holds one session per signed-in device of an account
+// (`MULTI_DEVICE_SESSIONS_SINCE`). Patches, not minors: a deployed 0.12.9 node's own gate
 // refuses any other minor, so a minor bump would cut every installed client off.
-pub const PATCH_VERSION: u8 = 10;
+pub const PATCH_VERSION: u8 = 11;
 
 /// A session is one device's: a server holds several devices of an account at once, and tells a
 /// revoked device's session why it ends (`ErrorCode::DeviceRevoked`). An older node is admitted
 /// as its account's first device and is only stopped, since it cannot read the new code.
-pub const MULTI_DEVICE_SESSIONS_SINCE: (u8, u8, u8) = (0, 12, 10);
+pub const MULTI_DEVICE_SESSIONS_SINCE: (u8, u8, u8) = (0, 12, 11);
 
 /// Media endpoints send and expect a transport offer as the first message on the reliable lane.
 pub const MEDIA_TRANSPORT_OFFER_SINCE: (u8, u8, u8) = (0, 10, 1);
@@ -143,6 +145,13 @@ pub const RECOVERY_SINCE: (u8, u8, u8) = (0, 12, 4);
 /// it (`proto::link::reattach`, `ROBUST-CONNECTION-MANAGER.md` §5.2). Its frames were defined in
 /// 0.12.4, but no server answered one before 0.12.9.
 pub const LINK_REATTACH_SINCE: (u8, u8, u8) = (0, 12, 9);
+
+/// Both ends of a managed C2S link journal the frames they send and acknowledge the frames they
+/// receive, and a reattach carries each end's count (`proto::link::journal`). A session is held
+/// for a reattach only between two such ends: an older one's reattach resends nothing, so the
+/// session it would keep could have lost a frame. With an older end, a dropped session ends and
+/// its client signs in afresh, as before managed links.
+pub const LINK_JOURNAL_SINCE: (u8, u8, u8) = (0, 12, 10);
 
 /// P2P pairs exchange their link-manager modes on the coordination endpoint before any path work
 /// (`link::p2p::agree`).
@@ -256,18 +265,20 @@ pub const MAX_OUTGOING_UNPROCESSED_REQUESTS: usize = 512;
 mod tests {
     use super::*;
 
-    /// The answered-elsewhere notice goes to 0.12.10 and later only: a 0.12.9 node, the
-    /// account's first device, keeps its single-device ring. Control: set
+    /// The answered-elsewhere notice goes to 0.12.11 and later only: a 0.12.9 or 0.12.10 node,
+    /// the account's first device, keeps its single-device ring. Control: set
     /// `MULTI_DEVICE_SESSIONS_SINCE` to the floor → the 0.12.9 case fails.
     #[test]
     fn only_a_multi_device_node_reads_the_multi_device_notices() {
         let at = |p: usize| Some(Semver::new(0, 12, p).to_u32().unwrap());
-        assert!(!protocol_version_at_least(
-            at(9),
-            MULTI_DEVICE_SESSIONS_SINCE
-        ));
+        for older in [9, 10] {
+            assert!(!protocol_version_at_least(
+                at(older),
+                MULTI_DEVICE_SESSIONS_SINCE
+            ));
+        }
         assert!(protocol_version_at_least(
-            at(10),
+            at(11),
             MULTI_DEVICE_SESSIONS_SINCE
         ));
         assert!(protocol_version_at_least(

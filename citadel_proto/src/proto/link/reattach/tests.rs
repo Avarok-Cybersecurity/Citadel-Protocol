@@ -43,6 +43,10 @@ fn binding(attempt: u64) -> ReattachBinding {
         cid: CID,
         attempt,
         ratchet_version: 0,
+        received: 9,
+        resend_floor: 3,
+        sent: 14,
+        rekey_abandoned: false,
     }
 }
 
@@ -192,7 +196,10 @@ fn the_frames_cross_the_wire_intact_and_are_told_from_a_key_frame() {
     assert!(sort_first_frame(garbled).is_err());
 
     let answers = [
-        ReattachAnswer::Reattached(Reattached { latest_version: 4 }),
+        ReattachAnswer::Reattached(Reattached {
+            latest_version: 4,
+            received: 12,
+        }),
         ReattachAnswer::Refused(ReattachRefused {
             reason: ReattachRefusal::GraceExpired,
         }),

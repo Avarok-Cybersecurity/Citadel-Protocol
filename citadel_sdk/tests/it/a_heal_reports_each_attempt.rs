@@ -218,7 +218,7 @@ mod tests {
     async fn a_server_that_let_the_session_go_refuses_and_the_heal_falls_back() {
         assert_eq!(
             heal(Script::RefusedOnceTheServerLetGo).await,
-            vec![failed(1, Some(2)), "2: Refused".into()]
+            vec![failed(1, Some(2)), "2: Refused { reason: NotHeld }".into()]
         );
     }
 }

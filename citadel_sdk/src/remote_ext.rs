@@ -805,6 +805,14 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
         crate::server_probe::abandon_session(self, cid).await
     }
 
+    /// Heals session `cid`'s path, found dead (after `probe_server` timed out), over a new one,
+    /// keeping the session: `Ok(true)` when it is healing, and its steps follow as
+    /// `NodeResult::LinkHeal`; `Ok(false)` when this node cannot heal it (legacy links), and
+    /// nothing was done. `Err` when this node holds no session for `cid`.
+    async fn repath_session(&self, cid: u64) -> Result<bool, NetworkError> {
+        crate::server_probe::repath_session(self, cid).await
+    }
+
     /// Returns all the active sessions in the protocol, including all P2P connections hierarchically placed as children to C2S
     /// connections
     async fn sessions(&self) -> Result<ActiveSessions, NetworkError> {

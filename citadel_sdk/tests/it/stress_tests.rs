@@ -317,7 +317,7 @@ mod tests {
 
         let client = spawner.spawn(
             citadel_sdk::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(citadel_sdk::test_common::link_mode())
                 .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
                 .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
                 .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
@@ -416,7 +416,7 @@ mod tests {
 
         let client = spawner.spawn(
             citadel_sdk::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(citadel_sdk::test_common::link_mode())
                 .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
                 .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
                 .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
@@ -572,14 +572,14 @@ mod tests {
         );
 
         let client0 = citadel_sdk::test_common::node_builder_for::<R>()
-            .with_link_manager(LinkManagerMode::Legacy)
+            .with_link_manager(citadel_sdk::test_common::link_mode())
             .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
             .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
             .build(client_kernel0)
             .unwrap();
         let client1 = citadel_sdk::test_common::node_builder_for::<R>()
-            .with_link_manager(LinkManagerMode::Legacy)
+            .with_link_manager(citadel_sdk::test_common::link_mode())
             .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
             .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
@@ -666,7 +666,7 @@ mod tests {
             );
 
             let client = citadel_sdk::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(citadel_sdk::test_common::link_mode())
                 .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
                 .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
                 .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())

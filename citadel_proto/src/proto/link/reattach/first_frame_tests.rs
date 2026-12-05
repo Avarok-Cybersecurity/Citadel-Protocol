@@ -26,7 +26,7 @@ async fn a_first_frame_too_long_for_a_reattach_is_not_refused_and_reaches_the_se
     assert_eq!(
         match first {
             FirstFrame::Other(preface) => preface,
-            FirstFrame::Reattach(_) => panic!("a long frame was taken for a reattach"),
+            other => panic!("a long frame was taken for a reattach: {other:?}"),
         },
         Preface::Prefix(prefix)
     );

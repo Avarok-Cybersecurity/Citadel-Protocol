@@ -156,7 +156,16 @@ impl<R: Ratchet> StateContainerInner<R> {
         adjacent_protocol_version: u32,
     ) -> PeerChannel<R> {
         self.adjacent_protocol_version = Some(adjacent_protocol_version);
-        self.c2s_journaled = session.session_manager.link_mode().managed().is_some();
+        // An end too old to journal neither keeps nor acknowledges frames; the session is then
+        // never held for a reattach (`link::swap::hold_for`).
+        if !crate::constants::protocol_version_at_least(
+            Some(adjacent_protocol_version),
+            crate::constants::LINK_JOURNAL_SINCE,
+        ) {
+            if let Some(ledger) = session.link.ledger() {
+                ledger.off();
+            }
+        }
         let security_settings = self
             .session_security_settings
             .expect("Should be set at beginning of session or on first SYN packet");
