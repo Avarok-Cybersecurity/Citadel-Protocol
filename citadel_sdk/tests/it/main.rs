@@ -119,6 +119,7 @@ mod c2s_register_abort;
 mod c2s_rekeys_past_the_window;
 mod c2s_server_holds_session;
 mod c2s_websocket_endpoint;
+mod c2s_webtransport_route;
 mod crossed_dials_take_the_stronger_offer;
 mod crossed_redials_after_a_refused_exchange_connect;
 mod deliberate_drop_is_not_a_lost_link;

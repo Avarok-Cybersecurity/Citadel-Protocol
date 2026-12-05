@@ -88,13 +88,26 @@ pub mod native_upgrade;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_websocket;
 #[cfg(not(target_family = "wasm"))]
+pub mod native_webtransport;
+#[cfg(not(target_family = "wasm"))]
 pub mod native_ws_connect;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_ws_transport;
 #[cfg(not(target_family = "wasm"))]
+pub mod native_wt_connect;
+#[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub(crate) mod platform_ops;
+// Native only until the browser dials WebTransport (R6 plan, S4); the race itself is pure.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod route_race;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod route_race_tests;
 pub(crate) mod server_endpoint_store;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod stream_conformance;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod stream_conformance_tests;
 pub(crate) mod threading;
 pub mod udp_internal_interface;
 pub(crate) mod udp_restored;

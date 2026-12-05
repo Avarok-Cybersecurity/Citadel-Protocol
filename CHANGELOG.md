@@ -4,6 +4,17 @@
 
 ### Added
 
+- **WebTransport carries C2S beside the WebSocket (native).** A server takes WebTransport
+  sessions with `NodeBuilder::with_webtransport_listener(WebTransportListen)` (UDP address,
+  certificate chain and PKCS#8 key as DER, keep-alive and idle timeout; no self-signed default).
+  Each session's one bidirectional stream carries the bytes a WebSocket carries, so the session
+  above is unchanged and no wire format changes. A client given
+  `with_webtransport_routes(WebTransportRoutes)` dials a server's WebTransport route (an
+  `https://` `WebTransportEndpoint`) first and its WebSocket after the routes' head start, or at
+  once if WebTransport fails, keeping whichever connects first; the server stays keyed by its
+  `WebSocketEndpoint`. Browsers refuse routes (`Unsupported`) until their dial lands. New
+  dependency: `wtransport` 0.7 (native only, ring).
+
 - **Several devices of one account are signed in at once (protocol 0.12.11).** A server holds
   one session per signed-in device, keyed by `(cid, device)`, each with its own session crypto,
   so a second device's login no longer displaces the first. Admission happens once the SYN has

@@ -61,6 +61,12 @@ pub use cert_verification::CertVerification;
 pub mod decode;
 pub mod endpoint;
 pub use endpoint::WebSocketEndpoint;
+pub mod endpoint_wt;
+pub use endpoint_wt::WebTransportEndpoint;
+pub mod webtransport;
+pub use webtransport::{
+    WebTransportListen, WebTransportRoutes, WebTransportSetup, WebTransportTimings,
+};
 
 pub mod proto_io;
 pub use proto_io::{

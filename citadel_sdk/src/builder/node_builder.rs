@@ -77,6 +77,7 @@ pub struct NodeBuilder<R: Ratchet = StackedRatchet, T: PlatformOps = DefaultTran
     revfs_keys: Option<citadel_proto::prelude::RevfsKeys>,
     p2p_kex_identity: Option<citadel_proto::prelude::P2pKexIdentities>,
     websocket_listener: Option<citadel_io::WebSocketListen>,
+    webtransport: citadel_io::WebTransportSetup,
     injected_listener: Option<T::Listener>,
     link_mode: Option<LinkManagerMode>,
     #[cfg(target_family = "wasm")]
@@ -116,6 +117,7 @@ impl<R: Ratchet, T: PlatformOps> Default for NodeBuilder<R, T> {
             revfs_keys: None,
             p2p_kex_identity: None,
             websocket_listener: None,
+            webtransport: citadel_io::WebTransportSetup::NONE,
             injected_listener: None,
             link_mode: None,
             #[cfg(target_family = "wasm")]
@@ -210,6 +212,8 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
             self.server_keep_alive.take(),
         );
         let websocket_listener = self.websocket_listener.take();
+        let webtransport =
+            std::mem::replace(&mut self.webtransport, citadel_io::WebTransportSetup::NONE);
         let injected_listener = self.injected_listener.take();
         let link_mode = required_link_mode(self.link_mode.take())?;
         #[cfg(target_family = "wasm")]
@@ -288,6 +292,7 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
                     p2p_kex_identity,
                     server_only_session_init_settings,
                     websocket_listener,
+                    webtransport,
                     pre_built_listener,
                     link_mode,
                 };
@@ -698,6 +703,8 @@ mod revfs;
 mod transient;
 #[path = "node_builder_web_endpoint.rs"]
 mod web_endpoint;
+#[path = "node_builder_webtransport.rs"]
+mod webtransport;
 use level_cap::required_max_security_level;
 use transient::{check_transient_accounts, with_transient_accounts};
 #[path = "node_builder_link_mode.rs"]

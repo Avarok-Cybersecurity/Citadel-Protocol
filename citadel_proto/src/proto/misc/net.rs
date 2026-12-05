@@ -65,6 +65,7 @@ pub enum GenericNetworkStream {
         SocketAddr,
     ),
     WebSocket(Box<super::native_websocket::WebSocketByteStream>),
+    WebTransport(Box<super::native_webtransport::WebTransportByteStream>),
 }
 
 impl Unpin for GenericNetworkStream {}
@@ -76,6 +77,7 @@ impl Debug for GenericNetworkStream {
             Self::OrderedReliableSecure(..) => "OrderedReliableSecure",
             Self::P2P(..) => "P2P",
             Self::WebSocket(..) => "WebSocket",
+            Self::WebTransport(..) => "WebTransport",
         };
 
         write!(f, "{tag}")
@@ -89,6 +91,7 @@ impl GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => TcpStream::peer_addr(stream.get_ref().0),
             Self::P2P(_, _, _, _, remote_addr) => Ok(*remote_addr),
             Self::WebSocket(ws) => ws.peer_addr(),
+            Self::WebTransport(wt) => wt.peer_addr(),
         }
     }
 
@@ -98,6 +101,7 @@ impl GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => TcpStream::local_addr(stream.get_ref().0),
             Self::P2P(_, _, endpoint, _, _) => endpoint.local_addr(),
             Self::WebSocket(ws) => ws.local_addr(),
+            Self::WebTransport(wt) => wt.local_addr(),
         }
     }
 
@@ -127,6 +131,7 @@ impl AsyncRead for GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_read(cx, buf),
             Self::P2P(_, recv, ..) => Pin::new(recv).poll_read(cx, buf),
             Self::WebSocket(ws) => Pin::new(ws).poll_read(cx, buf),
+            Self::WebTransport(wt) => Pin::new(wt).poll_read(cx, buf),
         }
     }
 }
@@ -142,6 +147,7 @@ impl AsyncWrite for GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_write(cx, buf),
             Self::P2P(sink, ..) => Pin::new(sink).poll_write(cx, buf).map_err(|err| err.into()),
             Self::WebSocket(ws) => Pin::new(ws).poll_write(cx, buf),
+            Self::WebTransport(wt) => Pin::new(wt).poll_write(cx, buf),
         }
     }
 
@@ -151,6 +157,7 @@ impl AsyncWrite for GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_flush(cx),
             Self::P2P(sink, ..) => Pin::new(sink).poll_flush(cx),
             Self::WebSocket(ws) => Pin::new(ws).poll_flush(cx),
+            Self::WebTransport(wt) => Pin::new(wt).poll_flush(cx),
         }
     }
 
@@ -160,6 +167,7 @@ impl AsyncWrite for GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => Pin::new(&mut *stream).poll_shutdown(cx),
             Self::P2P(sink, ..) => Pin::new(sink).poll_shutdown(cx),
             Self::WebSocket(ws) => Pin::new(ws).poll_shutdown(cx),
+            Self::WebTransport(wt) => Pin::new(wt).poll_shutdown(cx),
         }
     }
 }
@@ -411,6 +419,27 @@ impl GenericNetworkListener {
             redirect_to_quic: None,
             tls_domain: None,
         })
+    }
+}
+
+impl GenericNetworkListener {
+    /// A listener from an accept loop (`future`) feeding `recv`: how transports defined in their
+    /// own modules (WebTransport) build one.
+    pub(super) fn from_parts(
+        future: Pin<Box<dyn StreamOutputImpl>>,
+        recv: citadel_io::tokio::sync::mpsc::Receiver<
+            std::io::Result<(GenericNetworkStream, SocketAddr)>,
+        >,
+        local_addr: SocketAddr,
+    ) -> Self {
+        Self {
+            future: Some(future),
+            recv,
+            local_addr,
+            quic_endpoint: None,
+            redirect_to_quic: None,
+            tls_domain: None,
+        }
     }
 }
 
@@ -788,7 +817,10 @@ fn poll_listener<T>(
 
 // Always require Send so that listener types satisfy ProtocolIO::Listener bounds.
 // All futures stored here capture only Send types (TcpListener, channels, etc.).
-trait StreamOutputImpl: Future<Output = std::io::Result<()>> + Send + 'static {}
+pub(super) trait StreamOutputImpl:
+    Future<Output = std::io::Result<()>> + Send + 'static
+{
+}
 impl<T: Future<Output = std::io::Result<()>> + Send + 'static> StreamOutputImpl for T {}
 
 #[cfg(all(test, not(target_family = "wasm")))]
