@@ -82,6 +82,7 @@ mod a_members_group_messages_arrive_in_the_order_sent;
 mod a_message_lost_with_its_link_is_sent_again;
 mod a_message_sent_again_is_relayed_once;
 mod a_p2p_key_exchange_is_signed_by_each_identity;
+mod a_peer_that_stops_at_once_delivers_what_it_sent;
 mod a_reattach_completes_a_login_whose_ack_was_lost;
 mod a_reconnected_peer_can_send_files_again;
 mod a_refused_accept_is_not_left_as_a_dial;
