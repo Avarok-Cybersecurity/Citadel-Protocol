@@ -52,6 +52,7 @@ pub(crate) fn attach_p2p_stream<R: Ratchet, T: PlatformOps>(
         Some(inbound_handle),
         header_obfuscator,
         meter,
+        None,
     );
     let route_id = remote.route_id;
     let (p2p_dc_tx, p2p_dc_rx) = channel::<P2PDisconnectSignal>();

@@ -1,8 +1,6 @@
 //! The server's end of a login: telling its application of the session, once the client is known
-//! to hold the login's SUCCESS. The client says so with a `SUCCESS_ACK`. A client that reattaches
-//! (`proto::link::reattach`) proves it as well, since its reattach is sealed under the resume
-//! token only SUCCESS carried; its `SUCCESS_ACK` may have been lost with the link it was sent on,
-//! and then the reattach is all the server will hear.
+//! to hold the login's SUCCESS. The client says so with a `SUCCESS_ACK`. One lost with the link it
+//! was sent on is sent again over the link a reattach brings (`proto::link::journal`).
 
 use super::includes::*;
 use crate::error::NetworkError;
@@ -53,37 +51,6 @@ pub(crate) async fn conclude_login<R: Ratchet, T: PlatformOps>(
         prompt_member_to_restore_groups(session, ratchet, security_level).await?;
     }
     Ok(true)
-}
-
-/// Server side: a reattach of `session` was admitted. Concludes its login if the client's
-/// acknowledgement of it never arrived.
-pub(crate) async fn conclude_on_reattach<R: Ratchet, T: PlatformOps>(
-    session: &CitadelSession<R, T>,
-) {
-    let cid = session.session_cid.get();
-    let keys = {
-        let state = inner_state!(session.state_container);
-        let ratchet = state
-            .get_virtual_connection_crypto(C2S_IDENTITY_CID)
-            .and_then(|crypto| crypto.get_ratchet(None));
-        let level = state
-            .session_security_settings
-            .map(|settings| settings.security_level);
-        ratchet.zip(level)
-    };
-    let Some((ratchet, security_level)) = keys else {
-        log::warn!(target: "citadel", "C2S session {cid:?} reattached with no session keys to conclude its login under");
-        return;
-    };
-    match conclude_login(session, &ratchet, security_level).await {
-        Ok(true) => {
-            log::info!(target: "citadel", "C2S session {cid:?}: its login's acknowledgement was lost with its link; the reattach concluded it")
-        }
-        Ok(false) => {}
-        Err(err) => {
-            log::warn!(target: "citadel", "C2S session {cid:?}: could not conclude its login on its reattach: {err}")
-        }
-    }
 }
 
 /// Server side, once the client has acknowledged its connect (so it is ready to process group

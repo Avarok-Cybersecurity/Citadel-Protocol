@@ -191,6 +191,7 @@ pub fn inputs(fx: &Fixture) -> Vec<LinkInput> {
             report: report(12),
         },
         LinkInput::PeerReachable,
+        LinkInput::UpgradeRequested,
         LinkInput::ProbeResult { ok: true },
         LinkInput::ProbeResult { ok: false },
         LinkInput::Retired { incarnation: inc },

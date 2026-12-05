@@ -283,6 +283,8 @@ pub enum NodeResult<R: Ratchet> {
     SessionList(SessionList),
     /// How a server liveness probe ended
     ServerProbe(crate::proto::server_probe::ServerProbeResult),
+    /// Whether a C2S session's path found dead is being healed
+    Repath(crate::proto::session_repath::RepathResult),
     /// How one background P2P upgrade attempt ended (which path won, and why the others did
     /// not). Unsolicited, one per attempt; a kernel that does not measure paths can ignore it.
     PeerPathOutcome(crate::proto::peer::p2p_outcome::PeerPathOutcome),
@@ -442,6 +444,11 @@ impl<R: Ratchet> NodeResult<R> {
                 sessions: _,
             }) => Some(CallbackKey::ticket_only(*t)),
             NodeResult::ServerProbe(crate::proto::server_probe::ServerProbeResult {
+                ticket,
+                session_cid,
+                ..
+            }) => Some(CallbackKey::new(*ticket, *session_cid)),
+            NodeResult::Repath(crate::proto::session_repath::RepathResult {
                 ticket,
                 session_cid,
                 ..

@@ -53,6 +53,7 @@ pub enum InputKind {
     OfferHeld,
     OfferFresh,
     PeerReachable,
+    UpgradeRequested,
     ProbeOk,
     ProbeFailed,
     Retired,
@@ -60,7 +61,7 @@ pub enum InputKind {
     Shutdown,
 }
 
-pub const INPUTS: [InputKind; 27] = [
+pub const INPUTS: [InputKind; 28] = [
     InputKind::Start,
     InputKind::Met,
     InputKind::MeetFailed,
@@ -83,6 +84,7 @@ pub const INPUTS: [InputKind; 27] = [
     InputKind::OfferHeld,
     InputKind::OfferFresh,
     InputKind::PeerReachable,
+    InputKind::UpgradeRequested,
     InputKind::ProbeOk,
     InputKind::ProbeFailed,
     InputKind::Retired,

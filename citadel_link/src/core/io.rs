@@ -80,6 +80,9 @@ pub enum LinkInput {
     },
     /// P2P: the peer came online (an inbound PostRegister or PostConnect).
     PeerReachable,
+    /// P2P: an application on either end asked for a P2P route (`PathControl::upgrade`). A live
+    /// link on the server relay tries its plan's upgrade stages now, with a fresh re-arm backoff.
+    UpgradeRequested,
     /// The answer to `Probe`.
     ProbeResult {
         ok: bool,

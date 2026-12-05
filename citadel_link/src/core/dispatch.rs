@@ -52,6 +52,7 @@ impl LinkCore {
                 report,
             } => self.peer_offer(now, incarnation, report, out),
             LinkInput::PeerReachable => self.peer_reachable(now),
+            LinkInput::UpgradeRequested => self.upgrade_requested(now, out),
             LinkInput::ProbeResult { ok } => self.probe_result(now, ok, out),
             LinkInput::Retired { incarnation } => self.retired(incarnation, out),
             LinkInput::Tick => self.tick(now, out),

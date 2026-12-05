@@ -108,6 +108,34 @@ fn a_relayed_link_rearms_on_its_backoff_until_the_direct_path_works() {
     w.check().unwrap();
 }
 
+/// An application's upgrade (`PathControl::upgrade`, on either end) moves a relayed link off
+/// the relay now, not at its re-arm wake, however far that backoff has grown.
+#[test]
+fn an_upgrade_request_rearms_a_relayed_link_at_once() {
+    let mut w = world(ALL);
+    w.apply(Action::DirectDown);
+    w.apply(Action::Start(Side::A));
+    w.apply(Action::Start(Side::B));
+    w.run_to_quiescence(60).unwrap();
+    for _ in 0..3 {
+        w.apply(Action::Tick(Side::A));
+        w.apply(Action::Tick(Side::B));
+        w.run_to_quiescence(60).unwrap();
+    }
+    w.apply(Action::DirectUp);
+    for side in [Side::A, Side::B] {
+        w.step(side, citadel_link::LinkInput::UpgradeRequested);
+    }
+    w.run_to_quiescence(60).unwrap();
+    for side in [Side::A, Side::B] {
+        let LinkState::Up { route, .. } = w.state(side) else {
+            panic!("{side:?}: {:?}", w.state(side));
+        };
+        assert_eq!(route.kind, RouteKind::Direct, "{side:?}: still relayed");
+    }
+    w.check().unwrap();
+}
+
 #[test]
 fn a_flapping_link_holds_once_the_flap_budget_is_spent() {
     let mut w = up(ALL);

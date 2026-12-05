@@ -602,8 +602,10 @@ pub mod prelude {
     /// The RobustConnectionManager's protocol side: the node's link mode and its clock.
     pub use crate::proto::link;
     pub use crate::proto::link::reattach::heal_event::{HealFailure, HealStep, LinkHealEvent};
+    pub use crate::proto::link::reattach::ReattachRefusal;
     pub use crate::proto::link::{
         AbortGuard, LinkManagerMode, ManagedLinks, ManagedLinksError, RuntimeClock,
+        PRODUCTION_LINK_POLICY,
     };
     pub use crate::proto::misc::panic_future::ExplicitPanicFuture;
     #[doc(hidden)]
@@ -642,13 +644,16 @@ pub mod prelude {
     pub use crate::proto::remote::Ticket;
     pub use crate::proto::server_probe::{ServerProbeOutcome, ServerProbeResult};
     pub use crate::proto::session_ledger::SessionFootprint;
+    pub use crate::proto::session_repath::RepathResult;
     pub use crate::proto::state_container::VirtualTargetType;
     pub use crate::proto::traffic::{ByteCount, NodeTrafficSnapshot, PathBytesSnapshot};
     /// The oldest protocol version this build takes part with: a node on an older one is refused
     /// by name (`ErrorCode::ProtocolVersionUnsupported`) and must be updated.
     pub use crate::proto::version_gate::OLDEST_PEER_PROTOCOL_VERSION;
     pub use citadel_io::ServerMode;
-    pub use citadel_link::{Backoff, FlapPolicy, HealPolicy, LinkPolicy, PolicyError};
+    pub use citadel_link::{
+        Backoff, FlapPolicy, HealPolicy, JournalPolicy, LinkPolicy, PolicyError,
+    };
     pub use citadel_link::{CloseReason, ShutdownReason};
     pub use citadel_types::crypto::SecrecyMode;
     pub use citadel_types::proto::ClientConnectionType;

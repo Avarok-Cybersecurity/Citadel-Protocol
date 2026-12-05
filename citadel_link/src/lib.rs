@@ -48,7 +48,7 @@ pub use path::{
     StageOutcome,
 };
 pub use plan::{PathPlan, PathTrigger, PunchReuse, TimedStage, TurnConfig};
-pub use policy::{Backoff, FlapPolicy, HealPolicy, LinkPolicy, PolicyError};
+pub use policy::{Backoff, FlapPolicy, HealPolicy, JournalPolicy, LinkPolicy, PolicyError};
 pub use typestate::{
     Delivered, Link, PathFailure, Pathed, RetireReason, SealFailure, Sealed, Stage, Unpathed,
 };

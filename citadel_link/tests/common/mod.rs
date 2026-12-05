@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use citadel_link::schedule::{Net, World};
 use citadel_link::{
-    Backoff, ConnectionId, FlapPolicy, HealPolicy, LinkConfig, LinkKind, LinkPolicy, LinkSettings,
-    NatClass, PathPlan, PathStage, PeerCaps, TimedStage,
+    Backoff, ConnectionId, FlapPolicy, HealPolicy, JournalPolicy, LinkConfig, LinkKind, LinkPolicy,
+    LinkSettings, NatClass, PathPlan, PathStage, PeerCaps, TimedStage,
 };
 use citadel_types::crypto::{
     CryptoParameters, HeaderObfuscatorSettings, KemAlgorithm, SecrecyMode, SecurityLevel,
@@ -38,6 +38,11 @@ pub fn policy() -> LinkPolicy {
         },
         direct_rendezvous_budget: Duration::from_secs(5),
         rendezvous_deadline: Duration::from_secs(10),
+        journal: JournalPolicy {
+            max_frames: 64,
+            max_bytes: 1024 * 1024,
+            ack_every: 8,
+        },
         seal_deadline: Duration::from_secs(10),
         probe_interval: None,
         settings_deadline: Duration::from_secs(10),

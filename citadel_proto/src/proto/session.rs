@@ -399,6 +399,8 @@ pub(crate) struct SessionInitParams<R: Ratchet, T: PlatformOps> {
     pub p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
     pub init_time: Instant,
     pub login_deadline: crate::proto::link::LoginDeadline,
+    /// A managed node's C2S journal bounds (`proto::link::journal`); `None` on a legacy node.
+    pub journal: Option<citadel_link::JournalPolicy>,
     pub session_password: PreSharedKey,
     pub server_only_session_init_settings: Option<ServerOnlySessionInitSettings>,
     /// Disconnect signal tracker - passed in to avoid needing to lock session_manager during construction
@@ -529,6 +531,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         let connect_mode = client_only_settings.as_ref().and_then(|r| r.connect_mode);
         let link = crate::proto::link::swap::SessionLink::new(
             client_only_settings.as_ref().map(|r| r.heal_dial.clone()),
+            session_init_params
+                .journal
+                .map(crate::proto::link::journal::LinkLedger::new),
         );
         let local_nat_type = session_init_params.local_nat_type;
         let kernel_tx = session_init_params.kernel_tx;
@@ -1078,7 +1083,14 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
     ) -> Result<(), NetworkError> {
-        Self::write_outbound(&mut primary_outbound_rx, writer, header_obfuscator, meter).await
+        Self::write_outbound(
+            &mut primary_outbound_rx,
+            writer,
+            header_obfuscator,
+            meter,
+            None,
+        )
+        .await
     }
 
     /// Writes what `primary_outbound_rx` yields to `writer`, leaving the receiver to the caller so
@@ -1094,6 +1106,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         mut writer: misc::PrimaryStreamWriter<S>,
         mut header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
+        mut journal: Option<crate::proto::link::journal::WriterJournal<'_>>,
     ) -> Result<(), NetworkError> {
         let to_net_err = |err: std::io::Error| NetworkError::generic(err.to_string());
 
@@ -1116,8 +1129,33 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         // backpressure). 32 keeps writes batched while bounding reader starvation tightly.
         const OUTBOUND_FLUSH_BURST: usize = 32;
 
+        // A reattached stream first sends again what the other end had not received, as it was
+        // first sent (`proto::link::journal`).
+        let resend = journal
+            .as_mut()
+            .map(|j| j.take_resend())
+            .unwrap_or_default();
+        if !resend.is_empty() {
+            for packet in resend {
+                meter.sent(&packet);
+                writer
+                    .write_packet(packet, &header_obfuscator)
+                    .await
+                    .map_err(to_net_err)?;
+            }
+            writer.flush().await.map_err(to_net_err)?;
+        }
+        // A frame taken once a reattach fenced this stream is recorded, and goes out over the
+        // stream that replaced it; this writer writes nothing more and waits to be dropped.
+        let fenced = |packet: &crate::proto::outbound_sender::OutboundPacket| {
+            journal.as_ref().is_some_and(|j| !j.took(packet))
+        };
+
         let rx = &mut primary_outbound_rx.0;
         while let Some(packet) = rx.next().await {
+            if fenced(&packet) {
+                return std::future::pending().await;
+            }
             meter.sent(&packet);
             writer
                 .write_packet(packet, &header_obfuscator)
@@ -1129,6 +1167,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             while burst < OUTBOUND_FLUSH_BURST {
                 match rx.next().now_or_never() {
                     Some(Some(next)) => {
+                        if fenced(&next) {
+                            return std::future::pending().await;
+                        }
                         meter.sent(&next);
                         writer
                             .write_packet(next, &header_obfuscator)
@@ -1168,6 +1209,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         p2p_handle: Option<P2PInboundHandle<R>>,
         header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
+        link_generation: Option<u64>,
     ) -> Result<(), NetworkError> {
         let this_main = &this_main;
         let header_obfuscator = &header_obfuscator;
@@ -1372,10 +1414,24 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         let res = reader
             .try_for_each_concurrent(Some(INBOUND_CONCURRENCY_LIMIT), |mut packet| {
                 let deobfuscated = header_obfuscator.on_packet_received(&mut packet);
+                // Counted here, in arrival order, for the C2S journal; a frame read after a
+                // reattach fenced this stream is neither counted nor handled.
+                let counted = link_generation
+                    .filter(|_| matches!(deobfuscated, Ok(true)))
+                    .and_then(|generation| this_main.link.ledger().map(|l| l.count(generation)));
+                let fenced = matches!(counted, Some(None));
+                let ack = counted.flatten().and_then(|counted| counted.ack);
                 let turn = (matches!(deobfuscated, Ok(true))
+                    && !fenced
                     && crate::proto::group_lane::is_group_broadcast(&packet[..]))
                 .then(|| group_lane.take());
                 async move {
+                    if fenced {
+                        return Ok(());
+                    }
+                    if let Some(received) = ack {
+                        crate::proto::link::journal::ack::send(this_main, received);
+                    }
                     log::trace!(
                         "RECV Raw packet (header only | is_server: {is_server}): {:?} | Len: {}",
                         &packet.as_bytes()[..HDP_HEADER_BYTE_LEN.min(packet.len())],

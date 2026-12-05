@@ -780,7 +780,7 @@ mod tests {
             );
 
             let client = crate::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(crate::test_common::link_mode())
                 .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
                 .with_max_security_level(crate::test_common::localhost_max_security_level())
                 .build(client_kernel)
@@ -896,7 +896,7 @@ mod tests {
             );
 
             let client = crate::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(crate::test_common::link_mode())
                 .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
                 .with_max_security_level(crate::test_common::localhost_max_security_level())
                 .build(client_kernel)?;
@@ -1107,7 +1107,7 @@ mod tests {
             );
 
             let client = crate::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(crate::test_common::link_mode())
                 .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
                 .with_max_security_level(crate::test_common::localhost_max_security_level())
                 .build(client_kernel)
@@ -1217,7 +1217,7 @@ mod tests {
             );
 
             let client = crate::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(crate::test_common::link_mode())
                 .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
                 .with_max_security_level(crate::test_common::localhost_max_security_level())
                 .build(client_kernel)?;
@@ -1320,7 +1320,7 @@ mod tests {
             );
 
             let client = crate::test_common::node_builder()
-                .with_link_manager(LinkManagerMode::Legacy)
+                .with_link_manager(crate::test_common::link_mode())
                 .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
                 .with_max_security_level(crate::test_common::localhost_max_security_level())
                 .build(client_kernel)?;
@@ -1439,13 +1439,13 @@ mod tests {
         );
 
         let client0 = crate::test_common::node_builder()
-            .with_link_manager(LinkManagerMode::Legacy)
+            .with_link_manager(crate::test_common::link_mode())
             .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .build(client_kernel0)
             .unwrap();
         let client1 = crate::test_common::node_builder()
-            .with_link_manager(LinkManagerMode::Legacy)
+            .with_link_manager(crate::test_common::link_mode())
             .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .build(client_kernel1)

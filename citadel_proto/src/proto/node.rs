@@ -844,6 +844,25 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     Err(err) => send_error(&to_kernel_tx, ticket_id, request_cid, err)?,
                 },
 
+                NodeRequest::RepathSession(crate::proto::node_request::RepathSession {
+                    session_cid,
+                }) => match session_manager.repath_session(session_cid) {
+                    Ok(healing) => {
+                        let result = crate::proto::session_repath::RepathResult {
+                            ticket: ticket_id,
+                            session_cid,
+                            healing,
+                        };
+                        if to_kernel_tx
+                            .unbounded_send(NodeResult::Repath(result))
+                            .is_err()
+                        {
+                            log::warn!(target: "citadel", "Kernel gone before repath_session({session_cid}) could be answered");
+                        }
+                    }
+                    Err(err) => send_error(&to_kernel_tx, ticket_id, request_cid, err)?,
+                },
+
                 NodeRequest::AbortLink(crate::proto::node_request::AbortLink { ticket }) => {
                     if !in_flight_connects.is_managed() {
                         log::debug!(target: "citadel", "A legacy node does not abort connects; {ticket} runs on");

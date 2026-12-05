@@ -9,8 +9,9 @@
 
 use super::frame::{decode_answer, encode_reattach, read_frame, write_frame, MAX_FIRST_FRAME_LEN};
 use super::heal_event::{wait_until, HealFailure, HealStep, LinkHealEvent};
-use super::{seal_proof, Reattach, ReattachAnswer, ReattachBinding};
+use super::{seal_proof, Reattach, ReattachAnswer, ReattachBinding, ReattachRefusal};
 use crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor;
+use crate::proto::link::journal::resume::{client_journal, client_resumes};
 use crate::proto::link::{C2sEstablisher, C2sPath, ManagedLinks, Millis};
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::NodeResult;
@@ -53,7 +54,7 @@ pub(crate) fn next_attempt(
 /// What one attempt came to.
 enum Attempt<S> {
     Reattached(S),
-    Refused,
+    Refused(ReattachRefusal),
 }
 
 /// Why one attempt did not come to anything, as reported and as logged.
@@ -119,8 +120,8 @@ pub(crate) async fn client_heal<R: Ratchet, T: PlatformOps>(
                 report(session, cid, attempt, HealStep::Reattached);
                 return Some(stream);
             }
-            Ok(Attempt::Refused) => {
-                report(session, cid, attempt, HealStep::Refused);
+            Ok(Attempt::Refused(reason)) => {
+                report(session, cid, attempt, HealStep::Refused { reason });
                 return None;
             }
             Err(Failure { reason, err }) => {
@@ -148,6 +149,10 @@ async fn reattach_once<R: Ratchet, T: PlatformOps>(
     cid: u64,
     token: &ResumeToken,
 ) -> Result<Attempt<T::Stream>, Failure> {
+    let journal = match client_journal(session) {
+        Ok(journal) => journal,
+        Err(reason) => return Ok(Attempt::Refused(reason)),
+    };
     let attempt = session.link.next_attempt();
     let frame = EndpointCryptoAccessor::C2S(session.state_container.clone())
         .borrow_hr(None, |ratchet, _| {
@@ -155,6 +160,10 @@ async fn reattach_once<R: Ratchet, T: PlatformOps>(
                 cid,
                 attempt,
                 ratchet_version: ratchet.version(),
+                received: journal.received,
+                resend_floor: journal.resend_floor,
+                sent: journal.sent,
+                rekey_abandoned: journal.rekey_abandoned,
             };
             seal_proof(ratchet, &binding, token).map(|proof| Reattach { binding, proof })
         })
@@ -182,11 +191,14 @@ async fn reattach_once<R: Ratchet, T: PlatformOps>(
             if reattached.latest_version != frame.binding.ratchet_version {
                 log::info!(target: "citadel", "C2S session {cid} reattached at ratchet version {} (sealed under {})", reattached.latest_version, frame.binding.ratchet_version);
             }
-            Ok(Attempt::Reattached(stream))
+            Ok(match client_resumes(session, reattached.received) {
+                Ok(()) => Attempt::Reattached(stream),
+                Err(reason) => Attempt::Refused(reason),
+            })
         }
         ReattachAnswer::Refused(refused) => {
             log::warn!(target: "citadel", "C2S session {cid}: the server refused the reattach: {:?}", refused.reason);
-            Ok(Attempt::Refused)
+            Ok(Attempt::Refused(refused.reason))
         }
     }
 }
