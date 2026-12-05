@@ -27,6 +27,26 @@ mod tests {
         rig.proxy.accepted(links + 1).await;
     }
 
+    /// A rekey of the test's own, once none is running. Every message starts a rekey when it can
+    /// (`SecrecyMode::BestEffort`), so an echo can start a round on the server that this end is
+    /// still answering when the test asks; the SDK refuses a request made then (`None`, already
+    /// in progress), so it is asked again once that round ends.
+    async fn rekey_when_free(
+        conn: &CitadelClientServerConnection<StackedRatchet>,
+    ) -> Result<u32, NetworkError> {
+        let free = async {
+            loop {
+                if let Some(version) = conn.rekey().await? {
+                    return Ok(version);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, free)
+            .await
+            .expect("a rekey never became free")
+    }
+
     #[citadel_io::tokio::test(flavor = "multi_thread")]
     async fn a_hundred_lost_messages_arrive_once_and_in_order_across_two_cuts() {
         run(localhost_link_policy(), |mut conn, rig| async move {
@@ -77,6 +97,9 @@ mod tests {
                 Ok(())
             };
             echoed(b"before").await?;
+            // The rekeys "before" and its echo started end first: the round below must be the
+            // test's own, or the request is refused as already in progress.
+            let settled = rekey_when_free(&conn).await?;
 
             // The rekey's first frame dies with the link; the rekey finishes only if it is sent
             // again over the healed one.
@@ -88,15 +111,17 @@ mod tests {
             let version = version
                 .expect("the rekey never finished")?
                 .expect("the rekey reported no version");
+            assert!(version > settled, "the cut round did not move the key on");
             echoed(b"after the rekey").await?;
 
-            // Both ends moved to `version`: the next round starts from it on both, and what it
-            // seals opens on the other end.
-            let next = conn
-                .rekey()
-                .await?
-                .expect("the second rekey reported no version");
-            assert_eq!(next, version + 1, "the ends were a key version apart");
+            // Both ends moved to `version`: a later round starts from it on both, and what it
+            // seals opens on the other end. The echo above may have started rounds of its own,
+            // so the next free round is later than `version`, not necessarily the next one.
+            let next = rekey_when_free(&conn).await?;
+            assert!(
+                next > version,
+                "the second rekey did not move past the first"
+            );
             echoed(b"after the second rekey").await?;
             conn.shutdown_kernel().await
         })
