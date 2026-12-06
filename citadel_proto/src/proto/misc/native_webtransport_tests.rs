@@ -100,3 +100,16 @@ fn routes_that_name_no_webtransport_for_a_server_dial_its_websocket() {
         ));
     });
 }
+
+#[test]
+fn accept_on_a_closed_endpoint_ends_instead_of_panicking() {
+    run(async {
+        let quic = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let endpoint = super::native_wt_endpoint::ServerEndpoint::from_quic(quic.clone());
+        quic.close(0u32.into(), b"shutting down");
+        let next = citadel_io::tokio::time::timeout(Duration::from_secs(5), endpoint.accept())
+            .await
+            .expect("accept did not notice the endpoint closed");
+        assert!(next.is_none(), "a closed endpoint offered a session");
+    });
+}

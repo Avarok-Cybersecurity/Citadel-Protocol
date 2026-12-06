@@ -710,6 +710,7 @@ dependencies = [
  "log",
  "netbeam",
  "once_cell",
+ "quinn",
  "serde",
  "serde_json",
  "sha3",

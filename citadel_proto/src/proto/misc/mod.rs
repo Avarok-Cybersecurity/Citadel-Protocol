@@ -98,6 +98,8 @@ pub mod native_ws_transport;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_wt_connect;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod native_wt_endpoint;
+#[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub(crate) mod platform_ops;
 pub(crate) mod route_race;

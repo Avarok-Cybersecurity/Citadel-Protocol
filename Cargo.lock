@@ -908,6 +908,7 @@ dependencies = [
  "netbeam",
  "once_cell",
  "proptest",
+ "quinn",
  "rand 0.8.8",
  "rstest",
  "serde",

@@ -13,13 +13,11 @@ use std::sync::Arc;
 
 use citadel_io::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use citadel_io::{CertVerification, WebSocketEndpoint, WebTransportListen};
-use wtransport::endpoint::endpoint_side::Server;
-use wtransport::endpoint::IncomingSession;
 use wtransport::stream::BiStream;
-use wtransport::Endpoint;
 
 use super::native_io::NativeClientConfig;
 use super::native_webtransport::{server_endpoint, WebTransportByteStream};
+use super::native_wt_endpoint::{endpoint_closed, Incoming, ServerEndpoint};
 
 type Upstream = dyn Fn(&str) -> Option<WebSocketEndpoint> + Send + Sync;
 
@@ -39,7 +37,7 @@ pub struct WebEdge {
 
 /// An edge bound to its UDP port.
 pub struct BoundWebEdge {
-    endpoint: Endpoint<Server>,
+    endpoint: ServerEndpoint,
     settings: Arc<WebEdge>,
     sessions: Arc<Semaphore>,
 }
@@ -63,8 +61,7 @@ impl BoundWebEdge {
     /// Relays sessions until the task running this is dropped.
     pub async fn run(self) -> io::Result<()> {
         let local_addr = self.endpoint.local_addr()?;
-        loop {
-            let incoming = self.endpoint.accept().await;
+        while let Some(incoming) = self.endpoint.accept().await {
             let settings = self.settings.clone();
             let sessions = self.sessions.clone();
             citadel_io::tokio::spawn(async move {
@@ -74,11 +71,12 @@ impl BoundWebEdge {
                 }
             });
         }
+        Err(endpoint_closed())
     }
 }
 
 async fn relay(
-    incoming: IncomingSession,
+    incoming: Incoming,
     settings: &WebEdge,
     sessions: Arc<Semaphore>,
     local_addr: SocketAddr,

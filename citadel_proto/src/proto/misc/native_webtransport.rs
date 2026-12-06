@@ -16,6 +16,7 @@ use wtransport::stream::BiStream;
 use wtransport::{Connection, Endpoint};
 
 use super::accept_loop::within_handshake_deadline;
+use super::native_wt_endpoint::{endpoint_closed, ServerEndpoint};
 use super::net::{GenericNetworkListener, GenericNetworkStream};
 use crate::proto::peer::p2p_conn_handler::generic_error;
 
@@ -93,8 +94,7 @@ impl GenericNetworkListener {
         let (send, recv) = citadel_io::tokio::sync::mpsc::channel(1024);
 
         let future = async move {
-            loop {
-                let incoming = endpoint.accept().await;
+            while let Some(incoming) = endpoint.accept().await {
                 let send = send.clone();
                 // One task per session, so a slow handshake never holds up the next one.
                 spawn!(async move {
@@ -113,6 +113,7 @@ impl GenericNetworkListener {
                     }
                 });
             }
+            Err(endpoint_closed())
         };
         Ok(Self::from_parts(Box::pin(future), recv, local_addr))
     }
@@ -121,7 +122,7 @@ impl GenericNetworkListener {
 /// A server endpoint taking WebTransport sessions as `listen` says.
 pub(crate) fn server_endpoint(
     listen: &citadel_io::WebTransportListen,
-) -> io::Result<Endpoint<wtransport::endpoint::endpoint_side::Server>> {
+) -> io::Result<ServerEndpoint> {
     let config = wtransport::ServerConfig::builder()
         .with_bind_address(listen.addr)
         .with_identity(identity(listen)?)
@@ -129,7 +130,7 @@ pub(crate) fn server_endpoint(
         .max_idle_timeout(Some(listen.timings.max_idle))
         .map_err(|err| generic_error(format!("WebTransport idle timeout: {err}")))?
         .build();
-    Endpoint::server(config)
+    ServerEndpoint::bind(&config, listen.addr)
 }
 
 fn identity(listen: &citadel_io::WebTransportListen) -> io::Result<wtransport::Identity> {
@@ -150,7 +151,7 @@ fn identity(listen: &citadel_io::WebTransportListen) -> io::Result<wtransport::I
 }
 
 async fn accept_session(
-    incoming: wtransport::endpoint::IncomingSession,
+    incoming: super::native_wt_endpoint::Incoming,
     local_addr: SocketAddr,
 ) -> io::Result<WebTransportByteStream> {
     let request = incoming.await.map_err(io::Error::other)?;
