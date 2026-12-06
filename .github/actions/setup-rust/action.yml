@@ -86,6 +86,25 @@ runs:
         fi
         echo "OPENSSL_SRC_PERL=$perl" >> "$GITHUB_ENV"
 
+    # Git dependencies (the quinn fork) are fetched as this job, not anonymously. GitHub refuses
+    # anonymous fetches from runners at times, and git, run by cargo (`net.git-fetch-with-cli`),
+    # then asks for a username it cannot read: "could not read Username for
+    # 'https://github.com': Device not configured" (job 145908446975). The job's own token, which
+    # the runner masks in every log, goes into the runner's global git config, which the VM
+    # discards with the job; the job's environment never holds it.
+    - name: Authenticate git dependency fetches
+      shell: bash
+      env:
+        TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        if [ -z "$TOKEN" ]; then
+          echo "setup-rust: no job token to fetch git dependencies with" >&2
+          exit 1
+        fi
+        git config --global "url.https://x-access-token:${TOKEN}@github.com/.insteadOf" https://github.com/
+        echo "setup-rust: git dependency fetches from github.com use the job token"
+
     # The version is rust-toolchain.toml's, the one definition; rustup reads it from the checkout.
     - name: Install the pinned toolchain
       shell: bash
