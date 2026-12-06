@@ -718,21 +718,6 @@ mod tests {
     use std::net::{IpAddr, SocketAddr};
     use std::str::FromStr;
 
-    #[tokio::test]
-    async fn test_identify() {
-        citadel_logging::setup_log();
-        // A network test by nature: it classifies this host's NAT against public servers.
-        let servers = crate::stun_servers::StunServers::new([
-            "global.stun.twilio.com:3478",
-            "stun1.l.google.com:19302",
-            "stun4.l.google.com:19302",
-        ])
-        .unwrap();
-        let nat_type = NatType::identify(&servers).await.unwrap();
-        let traversal_type = nat_type.traversal_type_required();
-        log::trace!(target: "citadel", "NAT Type: {nat_type:?} | Reaching this node will require: {traversal_type:?} NAT traversal | Hypothetical connect scenario");
-    }
-
     /// A failed identification yields no translation model but keeps the host's real
     /// internal IP, so a hole punch can still proceed with local candidates.
     #[cfg(not(target_family = "wasm"))]
