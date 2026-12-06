@@ -579,6 +579,7 @@ pub mod prelude {
     pub use {
         crate::proto::misc::native_config::{
             NativeOrderedReliableConfig, NativeP2PConfig, NativeSecureConfig, NativeServerModeExt,
+            PresetTcpListener,
         },
         crate::proto::misc::native_io::NativeIO,
         crate::proto::misc::native_upgrade::{QuicRedirectSignal, TcpToQuicUpgrade},

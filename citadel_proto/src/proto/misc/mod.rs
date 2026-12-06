@@ -73,6 +73,8 @@ pub(crate) mod early_accept;
 pub mod local_rebind;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_bind;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod native_bind_tests;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_config;
 #[cfg(not(target_family = "wasm"))]
