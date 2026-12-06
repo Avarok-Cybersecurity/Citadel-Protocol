@@ -13,7 +13,8 @@ services:
       RUST_LOG: "citadel=trace"
       NAT_TYPE: ${NAT_TYPE_CLIENT_A:?err}
     depends_on:
-      - server
+      server:
+        condition: service_healthy
     networks:
       frontend:
     dns:
@@ -35,6 +36,12 @@ services:
       RUST_LOG: "citadel=trace"
       NAT_TYPE: "full_cone"
       ADJACENT_NAT_TYPE: ${NAT_TYPE_CLIENT_A:?err}
+    # Ready once it listens: a client started before then is refused and exits.
+    healthcheck:
+      test: ["CMD-SHELL", "ss -Hltn 'sport = :25000' | grep -q LISTEN"]
+      interval: 1s
+      timeout: 2s
+      retries: 300
     depends_on:
       - stun0
       - stun1
