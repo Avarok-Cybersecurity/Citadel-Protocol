@@ -4,6 +4,25 @@
 
 ### Added
 
+- **WebTransport carries C2S beside the WebSocket (native).** A server takes WebTransport
+  sessions with `NodeBuilder::with_webtransport_listener(WebTransportListen)` (UDP address,
+  certificate chain and PKCS#8 key as DER, keep-alive and idle timeout; no self-signed default).
+  Each session's one bidirectional stream carries the bytes a WebSocket carries, so the session
+  above is unchanged and no wire format changes. A client given
+  `with_webtransport_routes(WebTransportRoutes)` dials a server's WebTransport route (an
+  `https://` `WebTransportEndpoint`) first and its WebSocket after the routes' head start, or at
+  once if WebTransport fails, keeping whichever connects first; the server stays keyed by its
+  `WebSocketEndpoint`. New dependency: `wtransport` 0.7 (native only, ring).
+- **Browsers dial the WebTransport route too.** A wasm client given routes races the page's
+  `WebTransport` against its WebSocket the same way, where the page has WebTransport, and dials
+  the WebSocket alone where it has not. The browser verifies the TLS as it does for `wss://`.
+  `cargo make test-wasm-webtransport` proves a browser session over WebTransport with the
+  WebSocket closed.
+- **A WebTransport edge (`WebEdge`).** Takes WebTransport sessions and relays each one's bytes to
+  the WebSocket of the server its authority maps to (for example a tenant Durable Object, which
+  has no QUIC). It holds no keys and parses nothing, relays only the authorities its `upstream`
+  maps (anything else gets 404), and holds at most `max_sessions` at once (429 beyond).
+
 - **Several devices of one account are signed in at once (protocol 0.12.11).** A server holds
   one session per signed-in device, keyed by `(cid, device)`, each with its own session crypto,
   so a second device's login no longer displaces the first. Admission happens once the SYN has

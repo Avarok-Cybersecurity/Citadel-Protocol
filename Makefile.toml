@@ -378,6 +378,11 @@ wasm-pack test --headless --chrome --release -- --no-default-features --test was
 echo "WASM integration tests passed!"
 '''
 
+[tasks.test-wasm-webtransport]
+description = "Run the browser WebTransport test against a native server (requires Chrome)"
+command = "bash"
+args = ["ci/wasm-webtransport-test.sh"]
+
 [tasks.test-wasm-p2p-docker]
 description = "Run WASM P2P integration tests in Docker (native server + 2 WASM clients)"
 script_runner = "@shell"

@@ -20,6 +20,8 @@ pub struct NativeClientConfig {
     /// The rustls client configuration (verifier, roots, ALPN, etc.).
     pub config: Arc<ClientConfig>,
     accepts_any_certificate: bool,
+    /// Where servers also answer WebTransport; `None` dials the WebSocket alone.
+    pub(crate) webtransport: Option<citadel_io::WebTransportRoutes>,
 }
 
 impl NativeClientConfig {
@@ -28,6 +30,7 @@ impl NativeClientConfig {
         Self {
             config,
             accepts_any_certificate: false,
+            webtransport: None,
         }
     }
 
@@ -38,6 +41,7 @@ impl NativeClientConfig {
         Self {
             config: Arc::new(citadel_wire::quic::insecure::rustls_client_config()),
             accepts_any_certificate: true,
+            webtransport: None,
         }
     }
 
@@ -99,7 +103,15 @@ impl ProtocolIO for NativeIO {
         endpoint: citadel_io::WebSocketEndpoint,
         verification: citadel_io::CertVerification,
     ) -> io::Result<Self::Stream> {
-        super::native_ws_connect::c2s_connect_endpoint(None, &endpoint, config, verification).await
+        super::native_wt_connect::c2s_connect_web(config, &endpoint, verification).await
+    }
+
+    fn with_webtransport_routes(
+        mut config: Self::ClientConfig,
+        routes: citadel_io::WebTransportRoutes,
+    ) -> io::Result<Self::ClientConfig> {
+        config.webtransport = Some(routes);
+        Ok(config)
     }
 
     async fn bind_unreliable(addr: Self::Addr) -> io::Result<Self::UnreliableSocket> {
@@ -186,6 +198,18 @@ impl ProtocolIO for NativeIO {
         } else {
             Ok(primary)
         }
+    }
+
+    async fn bind_with_webtransport(
+        primary: Self::Listener,
+        webtransport: Option<citadel_io::WebTransportListen>,
+    ) -> io::Result<Self::Listener> {
+        let Some(listen) = webtransport else {
+            return Ok(primary);
+        };
+        let wt_listener = super::net::GenericNetworkListener::new_webtransport(listen)?;
+        log::info!(target: "citadel", "WebTransport listener bound on {}", wt_listener.local_addr()?);
+        Ok(primary.merge_with(wt_listener))
     }
 }
 
