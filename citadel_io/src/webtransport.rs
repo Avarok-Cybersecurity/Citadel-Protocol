@@ -105,3 +105,55 @@ impl fmt::Debug for WebTransportRoutes {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIMINGS: WebTransportTimings = WebTransportTimings {
+        keep_alive: Duration::from_secs(4),
+        max_idle: Duration::from_secs(30),
+    };
+
+    #[test]
+    fn a_listener_prints_its_address_and_certificate_count_never_its_key() {
+        let listen = WebTransportListen {
+            addr: "127.0.0.1:4433".parse().unwrap(),
+            certificate_chain_der: vec![vec![0x30, 0x82], vec![0x30, 0x83]],
+            private_key_pkcs8_der: b"PRIVATE-KEY-BYTES".to_vec(),
+            timings: TIMINGS,
+        };
+        let printed = format!("{listen:?}");
+        assert!(printed.contains("127.0.0.1:4433") && printed.contains("certificates: 2"));
+        assert!(
+            !printed.contains("80, 82, 73") && !printed.contains("PRIVATE"),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn routes_map_each_server_and_print_their_timing_only() {
+        let routes = WebTransportRoutes::new(
+            |ws: &WebSocketEndpoint| {
+                (ws.host() == "acme.work.example")
+                    .then(|| WebTransportEndpoint::parse("https://acme.wt.example/").unwrap())
+            },
+            Duration::from_millis(300),
+            TIMINGS,
+        );
+        let acme = WebSocketEndpoint::parse("wss://acme.work.example/").unwrap();
+        let other = WebSocketEndpoint::parse("wss://other.example/").unwrap();
+        let route = routes.route_for(&acme).expect("acme has a route");
+        assert_eq!(route.as_str(), "https://acme.wt.example/");
+        assert!(routes.route_for(&other).is_none());
+        assert_eq!(
+            (routes.head_start(), routes.timings()),
+            (Duration::from_millis(300), TIMINGS)
+        );
+        let printed = format!("{routes:?}");
+        assert!(
+            printed.contains("300ms") && printed.contains("max_idle"),
+            "{printed}"
+        );
+    }
+}

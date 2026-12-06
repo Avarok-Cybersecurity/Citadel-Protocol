@@ -142,6 +142,19 @@ impl ProtocolIO for WasmIO {
         Ok(config)
     }
 
+    async fn bind_with_webtransport(
+        primary: Self::Listener,
+        webtransport: Option<citadel_io::WebTransportListen>,
+    ) -> io::Result<Self::Listener> {
+        match webtransport {
+            None => Ok(primary),
+            Some(listen) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("a browser cannot serve WebTransport ({listen:?})"),
+            )),
+        }
+    }
+
     async fn bind_unreliable(_addr: SocketAddr) -> io::Result<Self::UnreliableSocket> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

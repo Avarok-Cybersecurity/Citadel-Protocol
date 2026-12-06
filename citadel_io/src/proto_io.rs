@@ -159,34 +159,20 @@ pub trait ProtocolIO: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = io::Result<Self::Listener>> + Send {
         async { Ok(primary) }
     }
-    /// Bind a WebTransport listener and merge it with the primary listener. A platform that
-    /// cannot serve WebTransport refuses (`Unsupported`), never ignores, a listener it was given.
+    /// Bind a WebTransport listener and merge it with the primary listener. Every platform states
+    /// its answer: one that cannot serve WebTransport refuses (`Unsupported`), never ignores, a
+    /// listener it was given.
     fn bind_with_webtransport(
         primary: Self::Listener,
         webtransport: Option<crate::WebTransportListen>,
-    ) -> impl Future<Output = io::Result<Self::Listener>> + Send {
-        async move {
-            match webtransport {
-                None => Ok(primary),
-                Some(listen) => Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("this platform cannot serve WebTransport ({listen:?})"),
-                )),
-            }
-        }
-    }
+    ) -> impl Future<Output = io::Result<Self::Listener>> + Send;
 
     /// `config` with `routes` attached: the client races each server's WebTransport route, when
     /// it has one, against its WebSocket. A platform that cannot dial WebTransport refuses.
     fn with_webtransport_routes(
-        _config: Self::ClientConfig,
+        config: Self::ClientConfig,
         routes: crate::WebTransportRoutes,
-    ) -> io::Result<Self::ClientConfig> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("this platform cannot dial WebTransport ({routes:?})"),
-        ))
-    }
+    ) -> io::Result<Self::ClientConfig>;
 }
 
 /// Where a server's additional WebSocket listener comes from.

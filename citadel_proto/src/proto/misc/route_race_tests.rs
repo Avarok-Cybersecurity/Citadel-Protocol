@@ -105,3 +105,27 @@ async fn both_failing_is_one_error_naming_both() {
     let err = run.result.expect_err("both routes failed").to_string();
     assert!(err.contains("udp blocked") && err.contains("dns"), "{err}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn webtransport_that_fails_after_its_head_start_leaves_the_websocket_to_finish() {
+    let wt_fails = HEAD_START + QUICK;
+    let run = run(
+        (wt_fails, refused("idle")),
+        (Duration::from_secs(1), Ok("ws")),
+    )
+    .await;
+    assert_eq!(run.result.unwrap(), ("ws", Route::WebSocket));
+    assert_eq!(run.took, HEAD_START + Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn both_failing_after_the_head_start_is_one_error_naming_both_whichever_fails_first() {
+    let late = HEAD_START + QUICK;
+    let later = HEAD_START + Duration::from_secs(1);
+    let wt_first = run((late, refused("udp idle")), (later, refused("tls"))).await;
+    let ws_first = run((later * 2, refused("udp idle")), (QUICK, refused("tls"))).await;
+    for run in [wt_first, ws_first] {
+        let err = run.result.expect_err("both routes failed").to_string();
+        assert!(err.contains("udp idle") && err.contains("tls"), "{err}");
+    }
+}

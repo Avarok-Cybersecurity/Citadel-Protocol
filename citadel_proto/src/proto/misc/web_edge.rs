@@ -84,19 +84,14 @@ async fn relay(
     local_addr: SocketAddr,
 ) -> io::Result<()> {
     let request = incoming.await.map_err(io::Error::other)?;
-    let authority = request.authority().to_string();
-    let Some(upstream) = (settings.upstream)(&authority) else {
-        request.not_found().await;
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{authority:?} is not relayed by this edge"),
-        ));
-    };
-    let _held: OwnedSemaphorePermit = match sessions.try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            request.too_many_requests().await;
-            return Err(io::Error::other("the edge is at its session limit"));
+    let (upstream, _held) = match admit(settings, request.authority(), sessions) {
+        Ok(admitted) => admitted,
+        Err(refusal) => {
+            match refusal.kind() {
+                io::ErrorKind::PermissionDenied => request.not_found().await,
+                _ => request.too_many_requests().await,
+            }
+            return Err(refusal);
         }
     };
     let connection = request.accept().await.map_err(io::Error::other)?;
@@ -113,4 +108,27 @@ async fn relay(
     citadel_io::tokio::io::copy_bidirectional(&mut client, &mut server)
         .await
         .map(|_| ())
+}
+
+/// Whether the edge relays a session for `authority`: to the upstream it maps, holding one of
+/// the edge's sessions. Refused as `PermissionDenied` (answered 404) for an authority it does
+/// not relay, and as `QuotaExceeded` (answered 429) when every session is in use.
+pub(crate) fn admit(
+    settings: &WebEdge,
+    authority: &str,
+    sessions: Arc<Semaphore>,
+) -> io::Result<(WebSocketEndpoint, OwnedSemaphorePermit)> {
+    let upstream = (settings.upstream)(authority).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{authority:?} is not relayed by this edge"),
+        )
+    })?;
+    let permit = sessions.try_acquire_owned().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::QuotaExceeded,
+            "the edge is at its session limit",
+        )
+    })?;
+    Ok((upstream, permit))
 }

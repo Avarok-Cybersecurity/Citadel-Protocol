@@ -89,6 +89,8 @@ pub mod native_upgrade;
 pub mod native_websocket;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_webtransport;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod native_webtransport_tests;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_ws_connect;
 #[cfg(not(target_family = "wasm"))]

@@ -8,9 +8,11 @@ use super::native_io::NativeClientConfig;
 use super::net::{GenericNetworkListener, GenericNetworkStream};
 use super::stream_conformance::{full_suite, Connect};
 use super::stream_conformance_tests::{accept_one, run, webtransport_listen, TEST_TIMINGS};
-use super::web_edge::WebEdge;
+use super::web_edge::{admit, WebEdge};
 use citadel_io::tokio::net::TcpListener;
+use citadel_io::tokio::sync::Semaphore;
 use citadel_io::{CertVerification, WebSocketEndpoint, WebTransportEndpoint};
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 /// A WebSocket-only server's listener and an edge in front of it that relays `relayed` only.
@@ -84,4 +86,52 @@ fn the_edge_refuses_an_authority_it_does_not_relay() {
             "the edge relayed an authority it was not given"
         );
     });
+}
+
+/// Edge settings relaying `acme.example` only, at most `max_sessions` at once.
+fn acme_only(max_sessions: usize) -> WebEdge {
+    let upstream = WebSocketEndpoint::parse("wss://acme.work.example/").unwrap();
+    WebEdge {
+        listen: webtransport_listen(),
+        upstream: Arc::new(move |authority: &str| {
+            (authority == "acme.example").then(|| upstream.clone())
+        }),
+        max_sessions,
+        upstream_client: NativeClientConfig::accepting_any_certificate(),
+        upstream_verification: CertVerification::SelfSignedAccepted,
+    }
+}
+
+#[test]
+fn admission_relays_a_mapped_authority_to_its_upstream_and_holds_a_session() {
+    let settings = acme_only(1);
+    let sessions = Arc::new(Semaphore::new(settings.max_sessions));
+    let (upstream, held) = admit(&settings, "acme.example", sessions.clone()).unwrap();
+    assert_eq!(upstream.as_str(), "wss://acme.work.example/");
+    assert_eq!(sessions.available_permits(), 0);
+    drop(held);
+    assert_eq!(
+        sessions.available_permits(),
+        1,
+        "an ended session frees its place"
+    );
+}
+
+#[test]
+fn admission_refuses_an_unmapped_authority_without_taking_a_session() {
+    let settings = acme_only(1);
+    let sessions = Arc::new(Semaphore::new(settings.max_sessions));
+    let refused = admit(&settings, "evil.example", sessions.clone()).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    assert!(refused.to_string().contains("evil.example"), "{refused}");
+    assert_eq!(sessions.available_permits(), 1);
+}
+
+#[test]
+fn admission_refuses_one_session_more_than_the_limit() {
+    let settings = acme_only(1);
+    let sessions = Arc::new(Semaphore::new(settings.max_sessions));
+    let _first = admit(&settings, "acme.example", sessions.clone()).unwrap();
+    let refused = admit(&settings, "acme.example", sessions).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::QuotaExceeded);
 }

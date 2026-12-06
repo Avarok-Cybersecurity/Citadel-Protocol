@@ -76,6 +76,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_from_a_str_and_displays_as_dialled() {
+        let ep: WebTransportEndpoint = "https://acme.wt.avarok.net:4433/x".parse().unwrap();
+        assert_eq!(ep.to_string(), "https://acme.wt.avarok.net:4433/x");
+        assert!("wss://acme.work.avarok.net/"
+            .parse::<WebTransportEndpoint>()
+            .is_err());
+    }
+
+    #[test]
     fn refuses_what_is_not_a_webtransport_url() {
         for bad in [
             "http://acme.wt.avarok.net/",
