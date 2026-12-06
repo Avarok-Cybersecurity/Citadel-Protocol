@@ -152,6 +152,7 @@ pub async fn with_client<F, Fut>(
         .with_link_manager(mode)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .with_stun_servers(LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .build(kernel)
         .unwrap();
     let result = citadel_io::time::runnable_timeout(Duration::from_secs(120), async move {

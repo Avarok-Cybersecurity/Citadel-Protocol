@@ -8,6 +8,8 @@
 
 #[cfg(all(not(target_family = "wasm"), feature = "localhost-testing"))]
 pub mod admission;
+#[cfg(all(not(target_family = "wasm"), feature = "localhost-testing"))]
+pub mod devices;
 #[cfg(not(target_family = "wasm"))]
 pub mod fixtures;
 #[cfg(not(target_family = "wasm"))]

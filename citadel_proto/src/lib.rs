@@ -594,7 +594,12 @@ pub mod prelude {
     #[cfg(target_family = "wasm")]
     pub use crate::proto::misc::wasm_io::*;
     #[cfg(target_family = "wasm")]
+    pub use crate::proto::misc::wasm_rtc_host::*;
+    #[cfg(target_family = "wasm")]
+    pub use crate::proto::misc::wasm_rtc_page::PageRtcHost;
+    #[cfg(target_family = "wasm")]
     pub use crate::proto::misc::wasm_stream::{WasmStream, WasmWebSocketStream};
+    pub use crate::proto::peer::direct_probe::{DirectPathPolicy, PRODUCTION_DIRECT_PATH_POLICY};
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 
@@ -623,9 +628,10 @@ pub mod prelude {
         GroupBroadcastPayload, GroupChannel, GroupChannelRecvHalf, GroupChannelSendHalf,
     };
     pub use crate::proto::peer::kex_auth::{
-        transcript_message, KexAuth, P2pKexIdentities, P2pKexIdentity, PeerKexIdentity,
-        KEX_TRANSCRIPT_DOMAIN,
+        transcript_message, KexAuth, P2pKexIdentities, P2pKexIdentity, PeerKexIdentity, PinUpdate,
+        KEX_DEVICE_DOMAIN, KEX_TRANSCRIPT_DOMAIN,
     };
+    pub use crate::proto::peer::kex_auth_device::device_transcript_message;
     pub use crate::proto::peer::kex_path::KexPath;
     /// The SDK adapters of the in-session negotiation layer (`citadel_negotiation`).
     pub use crate::proto::peer::negotiation;
@@ -664,6 +670,7 @@ pub mod prelude {
         PathRestrictions, PathRule, PlannedPath, MAX_ATTEMPT_TIMEOUT, MIN_ATTEMPT_TIMEOUT,
     };
     pub use citadel_user::backend::utils::{ObjectTransferHandler, ObjectTransferHandlerInner};
+    pub use citadel_user::device_cert::{DeviceCertificate, DeviceId, RevocationList};
     pub use citadel_user::serialization::SyncIO;
     pub use citadel_wire::nat_class::{IpTranslationClass, NatClass, PortTranslationClass};
     pub use citadel_wire::udp_traversal::turn_relay::{

@@ -177,12 +177,22 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
                 PersistenceHandler::create(backend).await?
             }
 
-            #[cfg(feature = "opfs")]
+            #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
             BackendType::Opfs(dir) => {
+                use crate::backend::browser::OpfsFileIO;
                 use crate::backend::file_io_backend::FileIOBackend;
-                use crate::backend::opfs_file_io::OpfsFileIO;
                 let file_io = std::sync::Arc::new(OpfsFileIO::new());
                 let backend = FileIOBackend::new(dir.clone(), file_io);
+                PersistenceHandler::create(backend).await?
+            }
+
+            #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+            BackendType::IndexedDb(name) => {
+                use crate::backend::browser::IdbFileIO;
+                use crate::backend::file_io_backend::FileIOBackend;
+                // The database is the store; the backend's directories are key prefixes in it.
+                let file_io = std::sync::Arc::new(IdbFileIO::new(name.clone()));
+                let backend = FileIOBackend::new("citadel".to_string(), file_io);
                 PersistenceHandler::create(backend).await?
             }
 

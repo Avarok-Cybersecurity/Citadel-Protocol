@@ -2,11 +2,13 @@
 //! registration, upgrading a legacy account, and changing a record under one lock.
 
 use super::AccountManager;
+use crate::account_signing_key::AccountSigningKey;
 use crate::auth::pq::record::PqAuthRecord;
 use crate::auth::pq::server::PqAuthServerSettings;
 use crate::auth::proposed_credentials::ProposedCredentials;
 use crate::auth::{DeclaredAuthenticationMode, PqAuthSide};
 use crate::client_account::ClientNetworkAccount;
+use crate::device_roster::PublishedRevocations;
 use crate::misc::{now_ms, AccountError};
 use crate::prelude::ConnectionInfo;
 use citadel_crypt::endpoint_crypto_container::PeerSessionCrypto;
@@ -90,6 +92,31 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         Ok(out)
     }
 
+    /// Server side: changes the account's devices under the record lock. The account is saved
+    /// whether or not `change` succeeds, since a refused enrolment still spends its grant.
+    pub async fn update_devices<T>(
+        &self,
+        cid: u64,
+        change: impl FnOnce(&ClientNetworkAccount<R, Fcm>) -> Result<T, AccountError>,
+    ) -> Result<T, AccountError> {
+        let _guard = self.pq_record_lock.lock().await;
+        let cnac = self.load(cid).await?;
+        let out = change(&cnac);
+        self.persistence_handler.save_cnac(&cnac).await?;
+        out
+    }
+
+    /// Server side: the identity key account `cid` pinned with its first published revocation
+    /// list, and the newest list kept since. `None` when the account never published one, or
+    /// this node holds no such account.
+    pub async fn published_device_identity(
+        &self,
+        cid: u64,
+    ) -> Result<Option<PublishedRevocations>, AccountError> {
+        let cnac = self.persistence_handler.get_cnac_by_cid(cid).await?;
+        Ok(cnac.and_then(|cnac| cnac.devices().revocations().cloned()))
+    }
+
     /// Server side: a verified login's factors get `last_used_ms`. Fails, saving nothing, if a
     /// factor was removed meanwhile.
     pub async fn record_pq_sign_in(&self, cid: u64, used: &[FactorId]) -> Result<(), AccountError> {
@@ -130,7 +157,7 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
 
     /// Server side, at the end of a verified recovery: spends what proved it (a code is consumed;
     /// a phrase only records its use), and makes `bundle` the account's device bundle, replacing
-    /// the one every other device holds. One write under the record lock. Returns the account.
+    /// the one every other device holds and every enrolled device's. One write under the record lock. Returns the account.
     pub async fn recover_pq_account(
         &self,
         cid: u64,
@@ -148,12 +175,16 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         record.record_use(used, now_ms())?;
         cnac.set_pq_record(record);
         cnac.on_session_init(bundle);
+        // The recovered bundle is the account's one bundle again: no enrolled device signs in.
+        cnac.devices_mut().clear_devices();
         self.persistence_handler.save_cnac(&cnac).await?;
         Ok(cnac)
     }
 
-    /// Client side, after a recovery: the account this device now holds the bundle of, in place
-    /// of any it had. Like a post-quantum registration's, it keeps no secret.
+    /// Client side, after a recovery or an enrolment: the account this device now holds the
+    /// bundle of, in place of any it had. Like a post-quantum registration's, it keeps no secret.
+    /// An enrolled device signs P2P with `signing_key`, the key its certificate names; `None`
+    /// draws a fresh one.
     pub async fn recover_personal_pq_server(
         &self,
         cid: u64,
@@ -161,6 +192,7 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         full_name: String,
         session_crypto_state: PeerSessionCrypto<R>,
         conn_info: ConnectionInfo,
+        signing_key: Option<AccountSigningKey>,
     ) -> Result<ClientNetworkAccount<R, Fcm>, AccountError> {
         if self.persistence_handler.get_cid_by_username(&username) != cid {
             return Err(error!(
@@ -180,6 +212,9 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
             conn_info,
         )
         .await?;
+        if let Some(key) = signing_key {
+            cnac.set_p2p_signing_key(key)?;
+        }
         self.persistence_handler.save_cnac(&cnac).await?;
         Ok(cnac)
     }

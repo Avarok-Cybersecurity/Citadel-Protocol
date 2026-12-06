@@ -49,6 +49,9 @@ pub struct PreConnectState<R: Ratchet> {
     pub(crate) udp_channel_oneshot_tx: UdpChannelSender<R>,
     pub(crate) success: bool,
     pub(crate) generated_ratchet: Option<R>,
+    /// Server: the bundle the SYN was sealed under, and the enrolled device it belongs to
+    /// (`None` while the account has one bundle). Connect STAGE0 installs it.
+    pub(crate) bundle: Option<(Option<citadel_user::device_cert::DeviceId>, R)>,
 }
 
 impl<R: Ratchet> PreConnectState<R> {
@@ -61,6 +64,7 @@ impl<R: Ratchet> Default for PreConnectState<R> {
     fn default() -> Self {
         Self {
             generated_ratchet: None,
+            bundle: None,
             udp_channel_oneshot_tx: UdpChannelSender::empty(),
             constructor: None,
             last_packet_time: None,

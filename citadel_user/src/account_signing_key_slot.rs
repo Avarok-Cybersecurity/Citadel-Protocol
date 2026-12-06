@@ -55,7 +55,7 @@ pub(crate) fn report(cid: u64, drawn: &KeyDrawn) -> Option<(log::Level, String)>
 
 /// bincode's errors for a read past the end of the record: what a record from before the key
 /// gives. Its messages are the only way to tell them from a malformed key.
-fn is_end_of_record(why: &str) -> bool {
+pub(crate) fn is_end_of_record(why: &str) -> bool {
     why.contains("unexpected end of file") || why.contains("size limit")
 }
 

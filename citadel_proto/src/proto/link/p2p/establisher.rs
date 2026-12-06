@@ -93,6 +93,10 @@ impl<R: Ratchet, T: PlatformOps> P2pEstablisher<R, T> {
                         ctx.peer_cid,
                     ),
                     stun_servers: session.stun_servers.clone(),
+                    liveness: session
+                        .direct_path
+                        .liveness()
+                        .map_err(|_| failed(at, StageFailure::Unsupported))?,
                     tls,
                     peer_nat_info: ctx.peer_nat_info.clone(),
                     budget: PunchBudget::within_stage(stage.timeout),

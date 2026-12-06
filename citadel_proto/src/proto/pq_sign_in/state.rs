@@ -12,6 +12,7 @@ use citadel_user::auth::pq::phrase::RecoveryPhrase;
 use citadel_user::auth::pq::resume::ResumeCredential;
 use citadel_user::auth::pq::server::{PendingLogin, PendingRegistration};
 use citadel_user::auth::pq::throttle::Attempt;
+use citadel_user::device_roster::DeviceSignIn;
 use zeroize::Zeroizing;
 
 /// The factors a client offers for one sign-in.
@@ -22,6 +23,7 @@ pub(crate) struct OfferedFactors {
     pub admission: Option<AdmissionToken>,
     pub resume: Option<ResumeCredential>,
     pub resume_lifetime_s: Option<u64>,
+    pub device: Option<DeviceSignIn>,
 }
 
 /// Kept in the connect state.
@@ -47,6 +49,9 @@ pub(crate) struct PqConnectState {
     /// Client: the resume credential this sign-in asks for or was told it may ask for (see
     /// `pq_sign_in::resume`).
     pub resume: super::resume::ClientResume,
+    /// Client: the device this sign-in presented, `None` when it presented none (the account's
+    /// first device: `device_cert::signed_in_as`).
+    pub device: Option<citadel_user::device_cert::DeviceId>,
 }
 
 impl Default for PqConnectState {
@@ -61,6 +66,7 @@ impl Default for PqConnectState {
             server: None,
             attempt: None,
             resume: Default::default(),
+            device: None,
         }
     }
 }
@@ -94,4 +100,6 @@ pub(crate) struct PqRegisterState {
     pub admitted: bool,
     /// Both sides: a recovery in place of a registration (see `pq_sign_in::recover`).
     pub recover: super::recover::state::RecoverState,
+    /// Client: an enrolment in place of a registration (see `pq_sign_in::enrol`).
+    pub enrol: super::enrol::EnrolState,
 }

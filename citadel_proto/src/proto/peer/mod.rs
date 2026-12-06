@@ -33,6 +33,7 @@ This module is the root of the peer-to-peer networking implementation in the Cit
 
 */
 
+pub(crate) mod incarnations;
 pub(crate) mod mailbox;
 /// For managing the state of peer-related activities
 pub mod peer_layer;
@@ -104,6 +105,8 @@ pub mod p2p_conn_handler;
 pub mod class_gates;
 /// End-to-end signatures over a P2P key exchange by each account's identity key.
 pub mod kex_auth;
+pub mod kex_auth_device;
+pub(crate) mod kex_auth_judge;
 pub mod kex_path;
 /// The SDK adapters of the in-session negotiation layer.
 pub mod negotiation;
@@ -116,6 +119,11 @@ pub mod p2p_outcome;
 pub(crate) mod p2p_outcome_context;
 
 pub(crate) mod direct_journal;
+/// Whether a direct route has earned, and keeps, the connection's traffic. Only the WebRTC route
+/// (wasm) is probed so far, so natively parts of it are unused.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub mod direct_probe;
+pub(crate) mod direct_probe_link;
 
 pub(crate) mod direct_route;
 pub(crate) mod disconnect_request;

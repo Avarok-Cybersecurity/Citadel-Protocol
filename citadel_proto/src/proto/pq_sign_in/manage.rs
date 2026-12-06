@@ -55,6 +55,11 @@ async fn handle<R: Ratchet, T: PlatformOps>(
         .session_cid
         .get()
         .ok_or_else(|| error!(ErrorCode::StateImplicatedCidNotLoaded))?;
+    // Device changes need no post-quantum settings: a list is published by any account.
+    if let ManagementMessage::Devices(request) = message {
+        let reply = super::devices::on_request(session, cid, request).await;
+        return Ok(ManagementMessage::DevicesDone(reply));
+    }
     let account_manager = &session.account_manager;
     let settings = account_manager.pq_settings().ok_or_else(|| {
         error!(

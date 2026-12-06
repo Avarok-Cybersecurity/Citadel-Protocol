@@ -62,6 +62,23 @@ pub struct RecoverOkay {
     pub cid: u64,
 }
 
+/// An enrolment succeeded: this device holds its own bundle for the account, beside every other
+/// device's, and signs in with `device` (`SignInFactors::device`). Keep `device` secret.
+#[derive(Debug)]
+pub struct EnrolOkay {
+    pub ticket: Ticket,
+    pub cid: u64,
+    pub device: citadel_user::device_roster::DeviceSignIn,
+}
+
+/// Server side: account `cid` published a revocation list that removed `devices`. Whatever the
+/// server app keeps per device (a push target, say) for these devices should go with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicesRevoked {
+    pub cid: u64,
+    pub devices: Vec<citadel_user::device_cert::DeviceId>,
+}
+
 #[derive(Debug)]
 pub struct RegisterFailure {
     pub ticket: Ticket,
@@ -85,6 +102,10 @@ pub struct DeRegistration {
 pub struct ConnectSuccess<R: Ratchet> {
     pub ticket: Ticket,
     pub session_cid: u64,
+    /// The device this session is signed in as: `FIRST_DEVICE` for an account's original
+    /// device and for a client that names none (see `citadel_user::device_cert::signed_in_as`).
+    /// A server holds one session per signed-in device of an account.
+    pub device: citadel_user::device_cert::DeviceId,
     pub remote_addr: SocketAddr,
     pub is_personal: bool,
     pub v_conn_type: VirtualConnectionType,
@@ -253,6 +274,8 @@ pub enum NodeResult<R: Ratchet> {
     RegisterFailure(RegisterFailure),
     /// A recovery installed this device's bundle
     RecoverOkay(RecoverOkay),
+    /// An enrolment added this device's bundle
+    EnrolOkay(EnrolOkay),
     /// When de-registration occurs. Third is_personal, Fourth is true if success, false otherwise
     DeRegistration(DeRegistration),
     /// Connection succeeded for the cid self.0. bool is "is personal"
@@ -291,6 +314,9 @@ pub enum NodeResult<R: Ratchet> {
     /// One step of a client healing its C2S link: each failed attempt, then how the heal ended.
     /// Unsolicited; a kernel that does not show it can ignore it.
     LinkHeal(crate::proto::link::reattach::heal_event::LinkHealEvent),
+    /// Server side, unsolicited: a published revocation list removed some of an account's
+    /// devices.
+    DevicesRevoked(DevicesRevoked),
     /// For shutdowns
     Shutdown,
 }
@@ -374,7 +400,8 @@ impl<R: Ratchet> NodeResult<R> {
             NodeResult::RegisterFailure(RegisterFailure { ticket: t, .. }) => {
                 Some(CallbackKey::ticket_only(*t))
             }
-            NodeResult::RecoverOkay(RecoverOkay { ticket: t, cid }) => {
+            NodeResult::RecoverOkay(RecoverOkay { ticket: t, cid })
+            | NodeResult::EnrolOkay(EnrolOkay { ticket: t, cid, .. }) => {
                 Some(CallbackKey::new(*t, *cid))
             }
             NodeResult::DeRegistration(DeRegistration {
@@ -453,7 +480,10 @@ impl<R: Ratchet> NodeResult<R> {
                 session_cid,
                 ..
             }) => Some(CallbackKey::new(*ticket, *session_cid)),
-            NodeResult::Shutdown | NodeResult::PeerPathOutcome(_) | NodeResult::LinkHeal(_) => None,
+            NodeResult::Shutdown
+            | NodeResult::PeerPathOutcome(_)
+            | NodeResult::LinkHeal(_)
+            | NodeResult::DevicesRevoked(_) => None,
             NodeResult::ReKeyResult(ReKeyResult {
                 ticket,
                 session_cid,

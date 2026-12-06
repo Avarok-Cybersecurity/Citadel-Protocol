@@ -29,4 +29,23 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
         }
         Ok(Some(key))
     }
+
+    /// Makes `key` account `cid`'s P2P signing key on this client and saves the account: what a
+    /// primary-device handover does with the identity it receives. Peers that pinned the old key
+    /// see a changed key unless the new one is the identity they pinned (or certifies this
+    /// device). Fails when this node holds no such account, or holds it as a server.
+    pub async fn replace_p2p_signing_key(
+        &self,
+        cid: u64,
+        key: AccountSigningKey,
+    ) -> Result<(), AccountError> {
+        let _guard = self.signing_key_lock.lock().await;
+        let cnac = self
+            .persistence_handler
+            .get_cnac_by_cid(cid)
+            .await?
+            .ok_or_else(|| AccountError::account_client_non_exists(cid))?;
+        cnac.set_p2p_signing_key(key)?;
+        self.persistence_handler.save_cnac(&cnac).await
+    }
 }

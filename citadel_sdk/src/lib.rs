@@ -142,7 +142,7 @@
 //! let server = DefaultNodeBuilder::default()
 //! .with_link_manager(LinkManagerMode::Legacy)
 //! .with_node_type(NodeType::server("127.0.0.1:25021")?)
-//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //! .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //! .with_path_policy(every_path_in_order())
 //! .with_server_limits(limits())
@@ -176,7 +176,7 @@
 //!
 //! let client = DefaultNodeBuilder::default()
 //!     .with_link_manager(LinkManagerMode::Legacy)
-//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //!     .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //!     .build(client_kernel)?;
 //! # async move {
@@ -221,7 +221,7 @@
 //! let server = DefaultNodeBuilder::default()
 //! .with_link_manager(LinkManagerMode::Legacy)
 //! .with_node_type(NodeType::server("127.0.0.1:25021")?)
-//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//! .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //! .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //! .with_path_policy(every_path_in_order())
 //! .with_server_limits(limits())
@@ -256,7 +256,7 @@
 //! let seed = [0u8; 32];
 //! let client = DefaultNodeBuilder::default()
 //!     .with_link_manager(LinkManagerMode::Legacy)
-//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //!     .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //!     .with_revfs_key_source(move |cid| RevfsKey::derive(&seed, "storage.example.com", cid).ok())
 //!     .build(client_kernel)?;
@@ -299,6 +299,8 @@
 pub mod prelude {
     pub use crate::backend_kv_store::BackendHandler;
     pub use crate::builder::node_builder::*;
+    pub use crate::devices::DeviceManagementExt;
+    pub use crate::enrol::{DeviceEnrolmentExt, EnrolSuccess};
     pub use crate::prefabs::client::peer_connection::PeerConnectionSetupAggregator;
     pub use crate::prefabs::client::PrefabFunctions;
     pub use crate::prefabs::client::{
@@ -331,6 +333,11 @@ pub mod prelude {
     pub use citadel_user::auth::pq::phrase::{RecoveryPhrase, RecoverySeed};
     pub use citadel_user::auth::pq::resume::{ResumeCredential, ResumePolicy};
     pub use citadel_user::auth::pq::throttle::ThrottlePolicy;
+    /// Device certificates and revocation lists (`citadel_user::device_cert`).
+    pub use citadel_user::device_cert;
+    /// Approving a new device from one in use, by QR code (`citadel_user::device_pairing`).
+    pub use citadel_user::device_pairing;
+    pub use citadel_user::device_roster::DeviceSignIn;
 }
 
 /// Store data to the backend using this library
@@ -350,6 +357,8 @@ pub mod remote_ext;
 /// For easy construction of replies to common message types
 pub mod responses;
 
+pub mod devices;
+pub mod enrol;
 /// Managing a post-quantum account's sign-in factors
 pub mod recover;
 mod resume;

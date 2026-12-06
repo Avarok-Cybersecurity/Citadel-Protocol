@@ -6,19 +6,28 @@
 //! the assigned role.
 
 use std::io;
-use std::sync::Arc;
 
 use super::signaling::{
     compute_identity_hash, derive_room_id, determine_is_server, HelloMessage, SdpExchange,
     SignalingService,
 };
 use super::wasm_io::IceServerConfig;
-use super::wasm_rtc::{
-    accept_offer_with_candidates, apply_answer, create_offer_with_candidates,
-    create_peer_connection, create_reliable_data_channel, wait_for_datachannel_open,
-    wait_for_remote_datachannel,
-};
+use super::wasm_rtc_host::{RtcChannelKind, RtcHost, RtcPeerSpec, RtcRole, SessionDescription};
+use super::wasm_rtc_page::PageRtcHost;
 use super::wasm_stream::{WasmDataChannelStream, WasmStream};
+
+/// Serverless mode runs on a page (it draws its nonce from `window.crypto`), so the page holds
+/// the connection.
+fn open_peer(
+    ice_servers: &[IceServerConfig],
+    role: RtcRole,
+) -> io::Result<Box<dyn super::wasm_rtc_host::RtcPeer>> {
+    PageRtcHost.create_peer(RtcPeerSpec {
+        ice_servers: ice_servers.to_vec(),
+        role,
+        unreliable: false,
+    })
+}
 
 /// Configuration for a serverless browser-to-browser connection.
 pub struct ServerlessConfig {
@@ -180,14 +189,13 @@ async fn alpha_flow(
     poll_interval_ms: u64,
     timeout_ms: u64,
 ) -> io::Result<WasmStream> {
-    let pc = create_peer_connection(ice_servers)?;
-    let dc = create_reliable_data_channel(&pc, "citadel-serverless");
+    let peer = open_peer(ice_servers, RtcRole::Initiator)?;
 
     // Create and publish offer.
-    let (sdp, candidates) = create_offer_with_candidates(&pc).await?;
+    let offer = peer.create_offer().await?;
     let exchange = SdpExchange {
-        sdp,
-        ice_candidates: candidates,
+        sdp: offer.sdp,
+        ice_candidates: offer.ice_candidates,
     };
     let offer_value =
         serde_json::to_value(&exchange).map_err(|e| io::Error::other(e.to_string()))?;
@@ -198,13 +206,13 @@ async fn alpha_flow(
         poll_for_key::<SdpExchange>(signaling, room, "answer", poll_interval_ms, timeout_ms)
             .await?;
 
-    apply_answer(&pc, &answer.sdp, &answer.ice_candidates).await?;
-    wait_for_datachannel_open(&dc).await?;
-
-    let pc_arc = Arc::new(pc);
-    Ok(WasmStream::DataChannel(WasmDataChannelStream::new(
-        dc, pc_arc,
-    )))
+    peer.apply_answer(SessionDescription {
+        sdp: answer.sdp,
+        ice_candidates: answer.ice_candidates,
+    })
+    .await?;
+    let channel = peer.open_channel(RtcChannelKind::Reliable).await?;
+    Ok(WasmStream::DataChannel(WasmDataChannelStream::new(channel)))
 }
 
 /// Client (Beta) flow: wait for offer, create answer, publish.
@@ -219,27 +227,26 @@ async fn beta_flow(
     let offer =
         poll_for_key::<SdpExchange>(signaling, room, "offer", poll_interval_ms, timeout_ms).await?;
 
-    let pc = create_peer_connection(ice_servers)?;
-    let (answer_sdp, answer_candidates) =
-        accept_offer_with_candidates(&pc, &offer.sdp, &offer.ice_candidates).await?;
+    let peer = open_peer(ice_servers, RtcRole::Responder)?;
+    let answer = peer
+        .accept_offer(SessionDescription {
+            sdp: offer.sdp,
+            ice_candidates: offer.ice_candidates,
+        })
+        .await?;
 
     // Publish answer.
     let exchange = SdpExchange {
-        sdp: answer_sdp,
-        ice_candidates: answer_candidates,
+        sdp: answer.sdp,
+        ice_candidates: answer.ice_candidates,
     };
     let answer_value =
         serde_json::to_value(&exchange).map_err(|e| io::Error::other(e.to_string()))?;
     signaling.publish(room, "answer", answer_value).await?;
 
     // Wait for the remote DataChannel.
-    let dc = wait_for_remote_datachannel(&pc).await?;
-    wait_for_datachannel_open(&dc).await?;
-
-    let pc_arc = Arc::new(pc);
-    Ok(WasmStream::DataChannel(WasmDataChannelStream::new(
-        dc, pc_arc,
-    )))
+    let channel = peer.open_channel(RtcChannelKind::Reliable).await?;
+    Ok(WasmStream::DataChannel(WasmDataChannelStream::new(channel)))
 }
 
 /// Poll the signaling service for a key, deserializing the value.

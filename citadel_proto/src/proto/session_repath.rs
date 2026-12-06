@@ -30,9 +30,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// Ends the stream of the C2S session `cid` so its path is healed, if this node heals it.
     /// `Err` when this node holds no session for `cid`.
     pub fn repath_session(&self, cid: u64) -> Result<bool, NetworkError> {
-        let session = inner!(self).sessions.get(&cid).map(|(_, s)| s.clone());
-        let session =
-            session.ok_or_else(|| error!(ErrorCode::SessionManagerNotActiveSession, cid))?;
+        // A client holds one session per account. A server may hold several devices of `cid`;
+        // it heals no path of its own, so it has nothing to do.
+        let (session, held) = {
+            let this = inner!(self);
+            let sole = this.sessions.sole(cid).map(|(_, s)| s.clone());
+            (sole, this.sessions.contains_cid(cid))
+        };
+        let session = match session {
+            Some(session) => session,
+            None if held => return Ok(false),
+            None => return Err(error!(ErrorCode::SessionManagerNotActiveSession, cid)),
+        };
         let heals = matches!(hold_for(&session), Some(Hold::Client { .. }));
         if heals {
             log::info!(target: "citadel", "C2S session {cid}'s path was found dead: healing it");

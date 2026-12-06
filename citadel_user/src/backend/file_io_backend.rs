@@ -104,6 +104,14 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         self.memory_backend.cid_is_registered(cid).await
     }
 
+    async fn stored_account_record(&self, cid: u64) -> Result<Option<Vec<u8>>, AccountError> {
+        self.stored_record(cid).await
+    }
+
+    async fn adopt_account_record(&self, record: Vec<u8>) -> Result<u64, AccountError> {
+        self.adopt_record(record).await
+    }
+
     async fn delete_cnac_by_cid(&self, cid: u64) -> Result<(), AccountError> {
         let (is_personal, peers) = {
             let read = self.memory_backend.clients.read();
@@ -500,7 +508,10 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         let metadata: VirtualObjectMetadata =
             VirtualObjectMetadata::deserialize_from_owned_vector(raw_metadata)?;
 
-        Ok((Box::new(file_path), metadata))
+        Ok((
+            stored_object(file_path, self.file_io.as_ref()).await?,
+            metadata,
+        ))
     }
 
     async fn revfs_delete(
@@ -595,6 +606,27 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
     }
 }
 
+/// A stored RE-VFS object as a source to send: the file itself where the SDK can open paths, its
+/// bytes read through the store where it cannot (a browser's OPFS or IndexedDB).
+#[cfg(not(target_family = "wasm"))]
+async fn stored_object(
+    path: PathBuf,
+    _file_io: &dyn FileIO,
+) -> Result<Box<dyn ObjectSource>, AccountError> {
+    Ok(Box::new(path))
+}
+
+#[cfg(target_family = "wasm")]
+async fn stored_object(
+    path: PathBuf,
+    file_io: &dyn FileIO,
+) -> Result<Box<dyn ObjectSource>, AccountError> {
+    let bytes = file_io.read_file(&path.to_string_lossy()).await?;
+    Ok(Box::new(
+        citadel_crypt::scramble::streaming_crypt_scrambler::BytesSource::from(bytes),
+    ))
+}
+
 /// Ensures a sender-supplied file-transfer name cannot be used for path traversal.
 ///
 /// The name must be non-empty and consist solely of normal path components (optionally `.`):
@@ -677,6 +709,9 @@ async fn delete_paths<T: AsRef<Path>>(
     }
     Ok(())
 }
+
+#[path = "file_io_backend_records.rs"]
+mod records;
 
 #[cfg(test)]
 mod file_transfer_name_tests {

@@ -204,6 +204,7 @@ pub(crate) mod pre_connect {
     use citadel_types::proto::ConnectMode;
     use citadel_types::proto::SessionSecuritySettings;
     use citadel_types::proto::UdpMode;
+    use citadel_user::device_cert::DeviceId;
     use citadel_user::prelude::ConnectProtocol;
     use citadel_user::serialization::SyncIO;
     use citadel_wire::nat_identification::NatType;
@@ -218,6 +219,7 @@ pub(crate) mod pre_connect {
         NatType,
         R,
         ConnectMode,
+        Option<DeviceId>,
     );
 
     /// Validates a SYN WITHOUT touching the account's session crypto.
@@ -243,13 +245,20 @@ pub(crate) mod pre_connect {
         // validating against the previous connection's anti-replay window would reject it. Only
         // the anti-replay state is reset — not the session crypto's rekey/group counters, which a
         // live session of this account is using.
-        let static_auxiliary_ratchet = cnac.get_static_auxiliary_ratchet();
-        static_auxiliary_ratchet.reset_ara();
         let (header, payload, _, _) = packet.decompose();
-        // After this point, we validate that the other end had the right static symmetric key. This proves device identity, thought not necessarily account identity
-        let (header, payload) =
-            super::aead::validate_custom(&static_auxiliary_ratchet, &header, payload)
-                .ok_or(error!(ErrorCode::ValidationInitialPacketFailed))?;
+        // After this point, we validate that the other end had the right static symmetric key.
+        // This proves device identity, though not necessarily account identity. An account with
+        // enrolled devices has one key per device, and the SYN names none: each is tried.
+        let (device, static_auxiliary_ratchet, (header, payload)) = syn_bundles(cnac)
+            .into_iter()
+            .find_map(|(device, ratchet)| {
+                ratchet.reset_ara();
+                let level = log::Level::Debug;
+                let opened =
+                    super::aead::validate_custom_trying(&ratchet, &header, payload.clone(), level)?;
+                Some((device, ratchet, opened))
+            })
+            .ok_or(error!(ErrorCode::ValidationInitialPacketFailed))?;
 
         let transfer = SynPacket::<R>::deserialize_from_vector(&payload)
             .map_err(|err| NetworkError::generic(err.into_string()))?;
@@ -295,7 +304,20 @@ pub(crate) mod pre_connect {
             nat_type,
             new_ratchet,
             connect_mode,
+            device,
         ))
+    }
+
+    /// The bundles a SYN for `cnac` may be sealed under: each enrolled device's, or the
+    /// account's one bundle while it has no enrolled devices.
+    fn syn_bundles<R: Ratchet>(cnac: &ClientNetworkAccount<R, R>) -> Vec<(Option<DeviceId>, R)> {
+        match cnac.devices().syn_candidates() {
+            Some(devices) => devices
+                .into_iter()
+                .map(|(device, ratchet)| (Some(device), ratchet))
+                .collect(),
+            None => vec![(None, cnac.get_static_auxiliary_ratchet())],
+        }
     }
 
     /// This returns an error if the packet is maliciously invalid (e.g., due to a false packet)
@@ -428,7 +450,18 @@ pub(crate) mod aead {
     pub(crate) fn validate_custom<'a, 'b: 'a, H: AsRef<[u8]> + 'b, R: Ratchet>(
         ratchet: &R,
         header: &'b H,
+        payload: BytesMut,
+    ) -> Option<(Ref<&'a [u8], HdpHeader>, BytesMut)> {
+        validate_custom_trying(ratchet, header, payload, log::Level::Error)
+    }
+
+    /// As [`validate_custom`], reporting a failure at `level`: a SYN tried against each of an
+    /// account's devices fails against all but one in the ordinary course.
+    pub(crate) fn validate_custom_trying<'a, 'b: 'a, H: AsRef<[u8]> + 'b, R: Ratchet>(
+        ratchet: &R,
+        header: &'b H,
         mut payload: BytesMut,
+        level: log::Level,
     ) -> Option<(Ref<&'a [u8], HdpHeader>, BytesMut)> {
         let header_bytes = header.as_ref();
         let header = Ref::new(header_bytes)? as Ref<&[u8], HdpHeader>;
@@ -437,7 +470,7 @@ pub(crate) mod aead {
             header_bytes,
             &mut payload,
         ) {
-            log::error!(target: "citadel", "AES-GCM stage failed: {:?}. Supplied Ratchet Version: {} | Expected Ratchet Version: {} | Header CID: {} | Target CID: {}\nPacket: {:?}\nPayload len: {}", err, ratchet.version(), header.entropy_bank_version.get(), header.session_cid.get(), header.target_cid.get(), header, payload.len());
+            log::log!(target: "citadel", level, "AES-GCM stage failed: {:?}. Supplied Ratchet Version: {} | Expected Ratchet Version: {} | Header CID: {} | Target CID: {}\nPacket: {:?}\nPayload len: {}", err, ratchet.version(), header.entropy_bank_version.get(), header.session_cid.get(), header.target_cid.get(), header, payload.len());
             return None;
         }
 

@@ -25,6 +25,7 @@
 //! - `CitadelSession`: Session management
 //! - `StateContainer`: State tracking
 
+pub(crate) mod kex_revocations;
 pub mod post_connect;
 pub mod post_register;
 pub(crate) mod relay_consent;

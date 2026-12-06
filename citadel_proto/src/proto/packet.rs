@@ -89,6 +89,8 @@ pub(crate) mod packet_flags {
                 pub(crate) const AUTH_START: u8 = 6;
                 /// Server → client: the `LoginChallenge` STAGE0 then answers.
                 pub(crate) const AUTH_CHALLENGE: u8 = 7;
+                /// Client → server, in place of `AUTH_START`: an enrolled device's sign-in.
+                pub(crate) const AUTH_DEVICE_START: u8 = 8;
             }
 
             pub(crate) mod do_register {
@@ -109,6 +111,10 @@ pub(crate) mod packet_flags {
                 pub(crate) const RECOVER_PROOF: u8 = 9;
                 /// Server → client: the exchange's ratchet is now the account's bundle.
                 pub(crate) const RECOVER_DONE: u8 = 10;
+                /// Client → server, after STAGE1, in place of STAGE2: an `EnrolStart`.
+                pub(crate) const ENROL_START: u8 = 11;
+                /// Server → client: the exchange's ratchet is now this device's bundle.
+                pub(crate) const ENROL_DONE: u8 = 12;
             }
 
             pub(crate) mod do_disconnect {
@@ -169,6 +175,13 @@ pub(crate) mod packet_flags {
                 pub(crate) const STREAM: u8 = 0;
                 pub(crate) const KEEP_ALIVE: u8 = 1;
                 pub(crate) const HOLE_PUNCH: u8 = 2;
+            }
+
+            /// Under `primary::HOLE_PUNCH`: a direct route's probe and its answer, each an
+            /// 8-byte nonce sealed under the peer session (see `peer::direct_probe`).
+            pub(crate) mod path_probe {
+                pub(crate) const PROBE: u8 = 3;
+                pub(crate) const PROBE_ACK: u8 = 4;
             }
         }
     }

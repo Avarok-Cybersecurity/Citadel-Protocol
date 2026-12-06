@@ -31,7 +31,8 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
         incarnation: Instant,
     ) -> Vec<DissolvedGroup> {
         let mut this = self.inner.write().await;
-        if !this.is_current_session(owner, incarnation) {
+        // Another device of the owner still signed in keeps the owner present.
+        if !this.is_last_live_session(owner, incarnation) {
             return Vec::new();
         }
         let hierarchical: Vec<MessageGroupKey> = this
@@ -80,6 +81,7 @@ mod tests {
     use citadel_types::proto::{MessageGroupOptions, ReadPolicy};
     use citadel_user::account_manager::AccountManager;
     use citadel_user::backend::BackendType;
+    use citadel_user::device_cert::FIRST_DEVICE;
     use std::time::Duration;
 
     const OWNER: u64 = 10;
@@ -99,7 +101,7 @@ mod tests {
         .await
         .unwrap();
         let layer = CitadelNodePeerLayer::new(acc.get_persistence_handler().clone());
-        layer.admit(OWNER, *SESSION);
+        layer.admit(OWNER, FIRST_DEVICE, *SESSION);
         let _ = layer.register_peer(OWNER).await.unwrap();
         let mut keys = Vec::new();
         for opts in options {
@@ -147,8 +149,22 @@ mod tests {
     #[tokio::test]
     async fn a_lingering_sessions_shutdown_leaves_the_replacements_groups_alone() {
         let (layer, keys) = layer_with_groups(&[hierarchical()]).await;
-        layer.admit(OWNER, *SESSION + Duration::from_millis(1));
+        layer.admit(OWNER, FIRST_DEVICE, *SESSION + Duration::from_millis(1));
         assert!(layer.on_owner_departure(OWNER, *SESSION).await.is_empty());
         assert!(layer.message_group_exists(keys[0]).await);
+    }
+
+    /// The owner's phone signs in beside its laptop: the laptop's session ending is not the
+    /// owner leaving, so its groups stay until the phone's ends too.
+    #[tokio::test]
+    async fn another_live_device_keeps_the_owners_groups() {
+        let (layer, keys) = layer_with_groups(&[hierarchical()]).await;
+        let phone = *SESSION + Duration::from_millis(1);
+        layer.admit(OWNER, [2; 16], phone);
+        assert!(layer.on_owner_departure(OWNER, *SESSION).await.is_empty());
+        assert!(layer.message_group_exists(keys[0]).await);
+        layer.retire(OWNER, *SESSION);
+        assert_eq!(layer.on_owner_departure(OWNER, phone).await.len(), 1);
+        assert!(!layer.message_group_exists(keys[0]).await);
     }
 }

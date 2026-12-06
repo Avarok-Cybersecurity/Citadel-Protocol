@@ -32,6 +32,8 @@
 //! - `StateContainer`: State management
 
 use crate::proto::peer::kex_path::{self, KexPath};
+use crate::proto::session_map::{DeviceTarget, SessionKey};
+use crate::proto::state_container::relay_route::route_end;
 use std::sync::atomic::Ordering;
 
 use bytes::BytesMut;
@@ -1647,6 +1649,10 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             path,
             auth,
         } => {
+            // The sender's identity's newest published revocations ride with its stage.
+            use super::server::kex_revocations;
+            let published = kex_revocations::published(session, authenticated_cid).await;
+            let auth = kex_revocations::attach(auth, published.as_ref());
             // before just routing the signals, we also need to add socket information into intercepted stage1 and stage2 signals
             // to allow for STUN-like NAT traversal
             // this gives peer A the socket of peer B and vice versa
@@ -1680,7 +1686,11 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
 
             let target_cid = conn.get_original_target_cid();
             let path = kex_path::stamp(session.path_policy.as_ref(), path, || {
-                let target_nat = session.session_manager.adjacent_nat_type_of(target_cid)?;
+                let target = route_end(
+                    &inner_state!(session.state_container).active_virtual_connections,
+                    target_cid,
+                )?;
+                let target_nat = session.session_manager.adjacent_nat_type_of(target)?;
                 Some(kex_path::pair_feasibility(&sender_nat, &target_nat))
             });
 
@@ -1688,7 +1698,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             let sess_mgr = inner!(session.session_manager);
             // Taken under the session manager's lock, which the accept that forges the route holds
             // until the route exists.
-            {
+            let route_to = {
                 let state_container = inner_state!(session.state_container);
                 let route = state_container.active_virtual_connections.get(&target_cid);
                 if !admits_key_exchange(&state_container.active_virtual_connections, target_cid) {
@@ -1701,7 +1711,12 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                         forged.complete();
                     }
                 }
-            }
+                // The device the accept bound this route to.
+                return_if_none!(route_end(
+                    &state_container.active_virtual_connections,
+                    target_cid
+                ))
+            };
             let signal_to = PeerSignal::Kex {
                 peer_conn_type: conn,
                 kex_payload: kep,
@@ -1714,17 +1729,18 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                 return Ok(PrimaryProcessorResult::Void);
             }
 
-            let peer_cid = conn.get_original_target_cid();
-
-            let res = sess_mgr.send_signal_to_peer_direct(peer_cid, move |peer_ratchet| {
-                packet_crafter::peer_cmd::craft_peer_signal(
-                    peer_ratchet,
-                    signal_to,
-                    ticket,
-                    timestamp,
-                    security_level,
-                )
-            });
+            let res = sess_mgr.send_signal_to_peer_direct(
+                DeviceTarget::One(route_to),
+                move |peer_ratchet| {
+                    packet_crafter::peer_cmd::craft_peer_signal(
+                        peer_ratchet,
+                        signal_to.clone(),
+                        ticket,
+                        timestamp,
+                        security_level,
+                    )
+                },
+            );
 
             if let Err(err) = res {
                 reply_to_sender_err(
@@ -1733,7 +1749,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                     ticket,
                     timestamp,
                     security_level,
-                    peer_cid,
+                    route_to.cid,
                 )
             } else {
                 Ok(PrimaryProcessorResult::Void)
@@ -1862,7 +1878,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                                     invitee_response: None,
                                 },
                                 TIMEOUT,
-                                session_cid,
+                                return_if_none!(session.session_key()),
                                 target_cid,
                                 timestamp,
                                 ticket,
@@ -1923,7 +1939,11 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                             if register_event {
                                 log::trace!(target: "citadel", "Registering dereg event");
                                 peer_layer_lock
-                                    .post_deregistration(session_cid, ticket, peer_conn_type)
+                                    .post_deregistration(
+                                        return_if_none!(session.session_key()),
+                                        ticket,
+                                        peer_conn_type,
+                                    )
                                     .await;
                             }
                             drop(peer_layer_lock);
@@ -1931,7 +1951,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                                 peer_conn_type: peer_conn_type.reverse(),
                             };
                             if !session_manager.send_signal_to_peer(
-                                target_cid,
+                                DeviceTarget::AllOf(target_cid),
                                 ticket,
                                 peer_alert_signal,
                                 timestamp,
@@ -2115,7 +2135,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                                 },
                                 TIMEOUT,
                                 crossing,
-                                session_cid,
+                                return_if_none!(session.session_key()),
                                 target_cid,
                                 timestamp,
                                 ticket,
@@ -2196,11 +2216,16 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                             reason,
                         };
 
-                        // now, remove target CID's v_conn to `session_cid`
+                        // now, remove the route's other end's v_conn to `session_cid`
+                        let peer =
+                            route_end(&state_container.active_virtual_connections, target_cid);
                         drop(state_container);
+                        let Some(peer) = peer else {
+                            return Ok(PrimaryProcessorResult::Void);
+                        };
                         let _ = session.session_manager.disconnect_virtual_conn(
                             session_cid,
-                            target_cid,
+                            peer,
                             move |peer_ratchet| {
                                 // send signal to peer
                                 packet_crafter::peer_cmd::craft_peer_signal(
@@ -2391,14 +2416,17 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             let peer_cid = peer_connection_type.get_original_target_cid();
             // Only along the pair's accepted route, as for a key exchange: every refusal a peer
             // sends answers a dial or an accept, and the accept forged the route.
-            if !admits_key_exchange(
-                &inner_state!(session.state_container).active_virtual_connections,
-                peer_cid,
-            ) {
+            let route_to = {
+                let routes = &inner_state!(session.state_container).active_virtual_connections;
+                admits_key_exchange(routes, peer_cid)
+                    .then(|| route_end(routes, peer_cid))
+                    .flatten()
+            };
+            let Some(route_to) = route_to else {
                 log::warn!(target: "citadel", "Not relaying an error from {authenticated_cid} to {peer_cid}: the pair has no accepted connection");
                 let refusal = unconsented_relay(authenticated_cid, peer_cid, ticket);
                 return reply_to_sender(refusal, &sess_ratchet, ticket, timestamp, security_level);
-            }
+            };
             // A refusal of the exchange the pair's routes were forged for, before one completed,
             // leaves the pair with no link and no exchange: the routes end with it, both ways.
             if end_refused_route(
@@ -2407,7 +2435,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                 ticket,
             ) {
                 log::trace!(target: "citadel", "{authenticated_cid} refused the exchange with {peer_cid} on {ticket}; the pair's routes end");
-                inner!(session.session_manager).end_route_back(authenticated_cid, peer_cid);
+                inner!(session.session_manager).end_route_back(authenticated_cid, route_to);
             }
             // If this was a simultaneous connect, we need to remap the ticket
             let mut peer_layer = session.hypernode_peer_layer.inner.write().await;
@@ -2431,11 +2459,11 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             };
 
             let res = inner!(session.session_manager).send_signal_to_peer_direct(
-                peer_cid,
+                DeviceTarget::One(route_to),
                 move |peer_ratchet| {
                     packet_crafter::peer_cmd::craft_peer_signal(
                         peer_ratchet,
-                        signal,
+                        signal.clone(),
                         ticket,
                         timestamp,
                         security_level,
@@ -2489,24 +2517,30 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             };
             let sess_mgr = inner!(session.session_manager);
             // Only along the pair's accepted route, as for a key exchange (and under the same lock).
-            if !admits_key_exchange(
-                &inner_state!(session.state_container).active_virtual_connections,
-                peer_cid,
-            ) {
+            let route_to = {
+                let routes = &inner_state!(session.state_container).active_virtual_connections;
+                admits_key_exchange(routes, peer_cid)
+                    .then(|| route_end(routes, peer_cid))
+                    .flatten()
+            };
+            let Some(route_to) = route_to else {
                 drop(sess_mgr);
                 log::warn!(target: "citadel", "Not relaying WebRTC signalling from {authenticated_cid} to {peer_cid}: the pair has no accepted connection");
                 let refusal = unconsented_relay(authenticated_cid, peer_cid, ticket);
                 return reply_to_sender(refusal, &sess_ratchet, ticket, timestamp, security_level);
-            }
-            let res = sess_mgr.send_signal_to_peer_direct(peer_cid, move |peer_ratchet| {
-                packet_crafter::peer_cmd::craft_peer_signal(
-                    peer_ratchet,
-                    signal_to,
-                    ticket,
-                    timestamp,
-                    security_level,
-                )
-            });
+            };
+            let res = sess_mgr.send_signal_to_peer_direct(
+                DeviceTarget::One(route_to),
+                move |peer_ratchet| {
+                    packet_crafter::peer_cmd::craft_peer_signal(
+                        peer_ratchet,
+                        signal_to.clone(),
+                        ticket,
+                        timestamp,
+                        security_level,
+                    )
+                },
+            );
 
             if let Err(err) = res {
                 reply_to_sender_err(
@@ -2595,7 +2629,7 @@ fn construct_error_signal<E: ToString, R: Ratchet>(
 pub(crate) async fn route_signal_and_register_ticket_forwards<R: Ratchet, T: PlatformOps>(
     signal: PeerSignal,
     timeout: Duration,
-    session_cid: u64,
+    origin: SessionKey,
     target_cid: u64,
     timestamp: i64,
     ticket: Ticket,
@@ -2606,11 +2640,12 @@ pub(crate) async fn route_signal_and_register_ticket_forwards<R: Ratchet, T: Pla
     peer_layer: &mut CitadelNodePeerLayerInner<R>,
     target_registration: Result<bool, String>,
 ) -> Result<PrimaryProcessorResult, NetworkError> {
+    let session_cid = origin.cid;
     let sess_ratchet_2 = sess_ratchet.clone();
     let to_primary_stream = to_primary_stream.clone();
 
     // Give the target_cid 10 seconds to respond
-    let res = sess_mgr.route_signal_primary(peer_layer, target_registration, session_cid, target_cid, ticket, signal.clone(), move |peer_ratchet| {
+    let res = sess_mgr.route_signal_primary(peer_layer, target_registration, origin, target_cid, ticket, signal.clone(), move |peer_ratchet| {
         packet_crafter::peer_cmd::craft_peer_signal(peer_ratchet, signal.clone(), ticket, timestamp, security_level)
     }, timeout, Crossing::Open /* a registration, not a dial: never consulted */, move |stale_signal| {
         // on timeout, run this
@@ -2653,7 +2688,7 @@ pub(crate) async fn route_signal_and_register_ticket_forwards_with_lock<
     signal: PeerSignal,
     timeout: Duration,
     crossing: Crossing,
-    session_cid: u64,
+    origin: SessionKey,
     target_cid: u64,
     timestamp: i64,
     ticket: Ticket,
@@ -2662,6 +2697,7 @@ pub(crate) async fn route_signal_and_register_ticket_forwards_with_lock<
     sess_ratchet: &R,
     security_level: SecurityLevel,
 ) -> Result<PrimaryProcessorResult, NetworkError> {
+    let session_cid = origin.cid;
     let sess_ratchet_2 = sess_ratchet.clone();
     let to_primary_stream = to_primary_stream.clone();
 
@@ -2669,7 +2705,7 @@ pub(crate) async fn route_signal_and_register_ticket_forwards_with_lock<
         .route_signal_primary(
             peer_layer,
             target_registration,
-            session_cid,
+            origin,
             target_cid,
             ticket,
             signal.clone(),

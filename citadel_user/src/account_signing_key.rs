@@ -4,9 +4,11 @@
 //! the client, and the server never holds one. An account registered before the key existed gets
 //! one the first time it is asked for ([`crate::account_manager::AccountManager::p2p_signing_key`]).
 //!
-//! Its only use today is signing the account's side of a P2P key exchange
-//! (`citadel_proto::proto::peer::kex_auth`, under the domain `"citadel-p2p-kex-v1"`), so a peer
-//! can pin it and a relaying server cannot substitute keys. It signs nothing else. It is
+//! It signs the account's side of a P2P key exchange (`citadel_proto::proto::peer::kex_auth`,
+//! under the domain `"citadel-p2p-kex-v1"`, or `"citadel-p2p-kex-v2"` as a certified device), so a
+//! peer can pin it and a relaying server cannot substitute keys; and, as the account's identity
+//! key, the certificates and revocation lists of its other devices (`crate::device_cert`, each
+//! under its own domain). It signs nothing else. It is
 //! independent of the static auxiliary ratchet's signature keypair, which exists only for an
 //! account registered with a signature algorithm, and may not be ML-DSA-65.
 //!
@@ -14,8 +16,9 @@
 //! with the account's CID (`account_signing_key_slot.rs`); a record from before the key gets one
 //! quietly.
 //!
-//! Each device holds its own account record, so each device has its own key: a peer sees a
-//! changed key when the person signs in on another device.
+//! Each device holds its own account record, so each device has its own key. The first device's
+//! key is the account's identity; another device shows as that identity once the identity has
+//! certified its key (`crate::device_pairing`), and as a changed key until then.
 
 use citadel_io::RngCore;
 use citadel_types::crypto::SigAlgorithm;

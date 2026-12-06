@@ -91,6 +91,7 @@ where
             NodeResult::ConnectSuccess(ConnectSuccess {
                 ticket: _,
                 session_cid: cid,
+                device,
                 remote_addr: _,
                 is_personal: _,
                 v_conn_type: conn_type,
@@ -116,6 +117,7 @@ where
                     udp_channel_rx,
                     services,
                     cid,
+                    device,
                     session_security_settings,
                     path_policy,
                     resume: None,
