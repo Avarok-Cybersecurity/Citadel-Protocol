@@ -3,7 +3,8 @@ name: Stack check
 # The parent's cheap gates (citadel-workspace's stack-check.yml) over this pull request's head, on
 # its first push rather than when a parent PR moves the SDK pin: the agent and the parent build on
 # this repository, and many of the parent's gates scan what they build. The rest of the stack is
-# ILM's master and the agent's master.
+# what the parent pins now (its agent submodule, and the ILM that agent pins), so the verdict is
+# this SDK's effect on what ships, not drift between the agent's master and the parent's pin.
 #
 # The types-sync App can send repository_dispatch but cannot post statuses, so the parent sends
 # its verdict back as repository_dispatch `stack-check-result`, and the `status` job below posts
@@ -32,12 +33,15 @@ jobs:
           APP_KEY: ${{ secrets.TYPES_SYNC_APP_PRIVATE_KEY }}
         run: |
           [ -n "$APP_ID" ] && [ -n "$APP_KEY" ] || { echo "::error::the types-sync App (TYPES_SYNC_APP_ID, TYPES_SYNC_APP_PRIVATE_KEY) is not configured"; exit 1; }
-      - name: The rest of the stack
+      - name: The rest of the stack, as the parent pins it
         id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          ilm=$(git ls-remote https://github.com/tbraun96/intersession-layer-messaging refs/heads/master | cut -f1)
-          agent=$(git ls-remote https://github.com/Avarok-Cybersecurity/citadel-agent refs/heads/master | cut -f1)
-          [ -n "$ilm" ] && [ -n "$agent" ] || { echo "::error::cannot read the masters of ILM ('$ilm') and the agent ('$agent')"; exit 1; }
+          pin() { gh api "repos/Avarok-Cybersecurity/$1/contents/$2?ref=$3" --jq 'select(.type == "submodule") | .sha'; }
+          agent=$(pin citadel-workspace citadel-internal-service master)
+          ilm=$(pin citadel-agent intersession-layer-messaging "$agent")
+          [[ "$agent" =~ ^[0-9a-f]{40}$ && "$ilm" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot read the parent's agent pin ('$agent') or that agent's ILM pin ('$ilm')"; exit 1; }
           printf 'ilm=%s\nagent=%s\n' "$ilm" "$agent" | tee -a "$GITHUB_OUTPUT"
       - name: Pending
         env:
