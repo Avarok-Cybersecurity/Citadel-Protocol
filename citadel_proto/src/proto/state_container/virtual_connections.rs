@@ -2,7 +2,7 @@
 //! lookup, direct-P2P upgrade, and stream selection.
 
 use super::includes::*;
-use super::relay_route::ForgedRoute;
+use super::relay_route::{self, ForgedRoute};
 use crate::proto::peer::direct_journal::{DirectJournal, JournaledMessage};
 use crate::proto::peer::direct_route;
 use crate::proto::peer::negotiation::floor::MessageFloor;
@@ -501,12 +501,8 @@ impl<R: Ratchet> StateContainerInner<R> {
             peer_device: Some(peer_device),
             forged: Some(forged),
         };
-        if self
-            .active_virtual_connections
-            .insert(target_cid, val)
-            .is_some()
-        {
-            log::warn!(target: "citadel", "Inserted a virtual connection. but overwrote one in the process. Report to developers");
+        if relay_route::forge_route(&mut self.active_virtual_connections, target_cid, val) {
+            log::info!(target: "citadel", "Route to {target_cid} forged over the existing one, keeping its is_active");
         }
 
         log::trace!(target: "citadel", "Vconn {} -> {} established", connection_type.get_session_cid(), target_cid);

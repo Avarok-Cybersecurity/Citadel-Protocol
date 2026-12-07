@@ -79,7 +79,9 @@ use crate::proto::peer::peer_layer::{
 use crate::proto::pq_sign_in;
 use crate::proto::remote::Ticket;
 use crate::proto::session_manager::CitadelSessionManager;
-use crate::proto::state_container::relay_route::{admits_key_exchange, end_refused_route};
+use crate::proto::state_container::relay_route::{
+    admits_key_exchange, already_connected, end_refused_route,
+};
 use crate::proto::state_subcontainers::peer_kem_state_container::PeerKemStateContainer;
 use crate::proto::version_gate::check_peer_protocol_version;
 use citadel_io::tokio::sync::oneshot;
@@ -399,9 +401,7 @@ pub async fn process_peer_cmd<R: Ratchet, T: PlatformOps>(
                                             drop(state_container);
                                             let dial_ticket =
                                                 dial.map_or(ticket, |dial| dial.ticket);
-                                            let error = format!(
-                                                "Already connected to peer {original_session_cid}"
-                                            );
+                                            let error = already_connected(*original_session_cid);
                                             log::info!(target: "citadel", "Dual-connect race: {original_target_cid} is already connected to {original_session_cid}; not starting a second exchange");
                                             session.send_to_kernel(NodeResult::PeerEvent(
                                                 PeerEvent {
@@ -2086,8 +2086,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                         if let Some(ticket_new) =
                             peer_layer.check_simultaneous_connect(session_cid, target_cid)
                         {
-                            log::trace!(target: "citadel", "Simultaneous connect detected! Simulating session_cid={session_cid} sent an accept_connect to target={target_cid}");
-                            log::trace!(target: "citadel", "Simultaneous connect: first_ticket: {ticket_new} | sender expected ticket: {ticket}");
+                            log::info!(target: "citadel", "Simultaneous connect detected! Simulating {session_cid} accepted {target_cid}'s dial on {ticket_new} (its own dial: {ticket})");
                             // Neither agent was asked to accept: both dialled. The link takes
                             // the stronger offer, not whichever was processed second.
                             let first_offer = peer_layer
@@ -2197,7 +2196,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                     if let Some(vconn) = state_container.active_virtual_connections.get(&target_cid)
                     {
                         vconn.is_active.store(false, Ordering::SeqCst);
-                        log::trace!(target: "citadel", "[Peer Vconn @ Server] marking virtual connection inactive");
+                        log::info!(target: "citadel", "[Peer Vconn @ Server] {session_cid} disconnected from {target_cid} ({disconnect_token:?}); marking virtual connection inactive");
                         let resp = Some(resp.unwrap_or(PeerResponse::Disconnected(format!(
                             "Peer {session_cid} closed the virtual connection to {target_cid}"
                         ))));
@@ -2402,7 +2401,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
             // in this case, we delegate the error to the higher-level kernel to determine what to do
             let signal = PeerSignal::SignalError {
                 ticket,
-                error,
+                error: error.clone(),
                 peer_connection_type,
             };
             session
@@ -2433,8 +2432,8 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                 &inner_state!(session.state_container).active_virtual_connections,
                 peer_cid,
                 ticket,
+                &error,
             ) {
-                log::trace!(target: "citadel", "{authenticated_cid} refused the exchange with {peer_cid} on {ticket}; the pair's routes end");
                 inner!(session.session_manager).end_route_back(authenticated_cid, route_to);
             }
             // If this was a simultaneous connect, we need to remap the ticket

@@ -114,9 +114,10 @@ pub(crate) async fn handle_response_phase_post_connect<R: Ratchet, T: PlatformOp
                                           return;
                                       };
                                       let forged = ForgedRoute::forged(ticket, this_sess_state_container.active_virtual_connections.get(&target_cid));
+                                      let record = if forged.by() == ticket { "fresh".to_string() } else { format!("kept from the accept on {}", forged.by()) };
+                                      log::info!(target: "citadel", "Routes {this_key:?} <-> {peer_key:?} forged by the accept on {ticket}; record {record}");
                                       this_sess_state_container.insert_new_virtual_connection_as_server(target_cid, virtual_conn_relative_to_this, peer_udp_sender, peer_tcp_sender, (peer_sess.init_time, peer_key.device), forged.clone());
                                       peer_sess_state_container.insert_new_virtual_connection_as_server(session_cid, virtual_conn_relative_to_peer, this_udp_sender, this_tcp_sender, (this_sess.init_time, this_key.device), forged);
-                                      log::trace!(target: "citadel", "Virtual connection between {this_key:?} <-> {peer_key:?} forged");
                                       // The request rang every device of this account; it is answered here. A
                                       // node older than the multi-device release is not told: it is the account's
                                       // first device and its ring ends as it did before (by the requester's timeout).

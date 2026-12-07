@@ -39,6 +39,11 @@ impl ForgedRoute {
             })
     }
 
+    /// The ticket of the accept these routes were forged for.
+    pub(crate) fn by(&self) -> Ticket {
+        self.by
+    }
+
     /// A key exchange reached its last stage on these routes.
     pub(crate) fn complete(&self) {
         self.completed.store(true, Ordering::SeqCst);
@@ -50,26 +55,64 @@ impl ForgedRoute {
     }
 }
 
+/// How an end that is already connected to the peer begins its refusal of a second accept
+/// ("not starting a second exchange"): the one refusal that is never of the pair's link.
+pub(crate) const ALREADY_CONNECTED: &str = "Already connected to peer";
+
+/// The refusal an end already connected to `peer_cid` gives a second accept.
+pub(crate) fn already_connected(peer_cid: u64) -> String {
+    format!("{ALREADY_CONNECTED} {peer_cid}")
+}
+
 /// Ends this session's live route to `peer_cid` if `refused` refuses the exchange it was forged
 /// for and none has completed on it: the pair holds no link and no exchange, so a later dial is
-/// not one over a live link. Returns whether it ended.
+/// not one over a live link. Never on a refusal whose `error` says the refusing end is already
+/// connected to the peer: its link rides these routes (workspace #382, where such a refusal ended
+/// a live channel's relay). Returns whether it ended.
 pub(crate) fn end_refused_route<R: Ratchet>(
     routes: &HashMap<u64, VirtualConnection<R>>,
     peer_cid: u64,
     refused: Ticket,
+    error: &str,
 ) -> bool {
     let Some(route) = routes.get(&peer_cid) else {
         return false;
     };
-    let ends = route.relay_route().is_some()
-        && route
-            .forged
-            .as_ref()
-            .is_some_and(|forged| forged.refused_by(refused));
-    if ends {
-        route.is_active.store(false, Ordering::SeqCst);
+    let Some(forged) = route.forged.as_ref() else {
+        return false;
+    };
+    let session_cid = route.connection_type.get_session_cid();
+    if route.relay_route().is_none() || !forged.refused_by(refused) {
+        return false;
     }
-    ends
+    if error.starts_with(ALREADY_CONNECTED) {
+        log::info!(target: "citadel", "{session_cid} refused the accept on {refused} as already connected to {peer_cid}; the pair's routes are kept");
+        return false;
+    }
+    log::info!(target: "citadel", "{session_cid} refused the exchange with {peer_cid} on {refused} before one completed; the pair's routes end");
+    route.is_active.store(false, Ordering::SeqCst);
+    true
+}
+
+/// Puts `route` in `routes` as the route to `peer_cid`, which a server forged. Over an existing
+/// route it updates that route in place, keeping its `is_active`: replacing the entry dropped the
+/// old route, and a route's drop marks its `is_active` ended. Returns whether one existed.
+pub(crate) fn forge_route<R: Ratchet>(
+    routes: &mut HashMap<u64, VirtualConnection<R>>,
+    peer_cid: u64,
+    mut route: VirtualConnection<R>,
+) -> bool {
+    let Some(existing) = routes.get_mut(&peer_cid) else {
+        routes.insert(peer_cid, route);
+        return false;
+    };
+    existing.connection_type = route.connection_type;
+    existing.sender = route.sender.take();
+    existing.peer_session_init_time = route.peer_session_init_time.take();
+    existing.peer_device = route.peer_device.take();
+    existing.forged = route.forged.take();
+    existing.is_active.store(true, Ordering::SeqCst);
+    true
 }
 
 impl<R: Ratchet> VirtualConnection<R> {
@@ -108,93 +151,4 @@ pub(crate) fn admits_key_exchange<R: Ratchet>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::proto::misc::dual_rwlock::DualRwLock;
-    use citadel_crypt::ratchets::stacked::StackedRatchet;
-    use citadel_types::proto::VirtualConnectionType;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    const PEER: u64 = 20;
-
-    fn route(forged: bool, live: bool) -> VirtualConnection<StackedRatchet> {
-        let (tx, _rx) = crate::proto::outbound_sender::unbounded();
-        VirtualConnection {
-            connection_type: VirtualConnectionType::LocalGroupPeer {
-                session_cid: 10,
-                peer_cid: PEER,
-            },
-            last_delivered_message_timestamp: DualRwLock::from(None),
-            is_active: Arc::new(AtomicBool::new(live)),
-            sender: forged.then(|| (None, OutboundPrimaryStreamSender::from(tx))),
-            endpoint_container: None,
-            adjacent_nat_type: None,
-            p2p_connection_id: Ticket(0),
-            peer_session_init_time: None,
-            peer_device: None,
-            forged: forged.then(|| ForgedRoute::forged::<StackedRatchet>(ACCEPT, None)),
-        }
-    }
-
-    fn routes(forged: bool, live: bool) -> HashMap<u64, VirtualConnection<StackedRatchet>> {
-        HashMap::from([(PEER, route(forged, live))])
-    }
-
-    #[test]
-    fn a_live_forged_route_carries_the_pairs_traffic() {
-        assert!(route(true, true).relay_route().is_some());
-        assert!(admits_key_exchange(&routes(true, true), PEER));
-    }
-
-    #[test]
-    fn an_ended_connection_relays_nothing() {
-        assert!(route(true, false).relay_route().is_none());
-        assert!(!admits_key_exchange(&routes(true, false), PEER));
-    }
-
-    #[test]
-    fn a_route_the_server_did_not_forge_relays_nothing() {
-        assert!(route(false, true).relay_route().is_none());
-        assert!(!admits_key_exchange(&routes(false, true), PEER));
-    }
-
-    const ACCEPT: Ticket = Ticket(1);
-
-    #[test]
-    fn a_refusal_of_the_forging_accept_s_exchange_ends_the_route() {
-        let routes = routes(true, true);
-        assert!(
-            !end_refused_route(&routes, PEER, Ticket(2)),
-            "another exchange's refusal"
-        );
-        assert!(admits_key_exchange(&routes, PEER));
-        assert!(end_refused_route(&routes, PEER, ACCEPT));
-        assert!(!admits_key_exchange(&routes, PEER));
-    }
-
-    #[test]
-    fn a_route_an_exchange_completed_on_outlives_a_refusal() {
-        let routes = routes(true, true);
-        routes[&PEER].forged.as_ref().unwrap().complete();
-        assert!(!end_refused_route(&routes, PEER, ACCEPT));
-        assert!(admits_key_exchange(&routes, PEER));
-    }
-
-    #[test]
-    fn an_accept_over_a_live_route_keeps_its_record_and_over_an_ended_one_starts_anew() {
-        let live = route(true, true);
-        let kept = ForgedRoute::forged(Ticket(5), Some(&live));
-        assert!(kept.refused_by(ACCEPT) && !kept.refused_by(Ticket(5)));
-        live.forged.as_ref().unwrap().complete();
-        assert!(!kept.refused_by(ACCEPT), "the record is shared, not copied");
-        let ended = route(true, false);
-        let fresh = ForgedRoute::forged(Ticket(5), Some(&ended));
-        assert!(fresh.refused_by(Ticket(5)) && !fresh.refused_by(ACCEPT));
-    }
-
-    #[test]
-    fn a_key_exchange_with_a_peer_that_never_accepted_is_not_relayed() {
-        assert!(!admits_key_exchange(&routes(true, true), PEER + 1));
-    }
-}
+mod tests;
