@@ -59,7 +59,9 @@ mod tests {
         let _ = builder
             .with_node_type(node_type)
             .with_stun_servers(LOCALHOST_STUN_SERVERS)
-            .with_max_security_level(crate::test_common::localhost_max_security_level());
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE)
+            .with_max_security_level(crate::test_common::localhost_max_security_level())
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE);
         if with_policy {
             let _ = builder.with_path_policy(localhost_path_policy());
         }

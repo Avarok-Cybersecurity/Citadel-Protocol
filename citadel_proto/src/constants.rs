@@ -35,11 +35,10 @@ use lazy_static::lazy_static;
 //
 // The version a node announces in its handshake. A node takes part only with a node at or above
 // `version_gate::OLDEST_PEER_PROTOCOL_VERSION`, and refuses anything else by name. Each
-// `*_SINCE` constant below records the release a feature arrived in. Every one of them is at or
-// below the oldest admitted version, so each always holds for a node this node takes part with,
-// and no code path serves a node below one. They stay as the place a later gate is added: when a
-// release must keep working with the one before it, lower the oldest admitted version and give
-// each newer gate its older-node path there.
+// `*_SINCE` constant below records the release a feature arrived in. Every one but
+// `MULTI_DEVICE_SESSIONS_SINCE` is at or below the oldest admitted version, so each always holds
+// for a node this node takes part with. `MULTI_DEVICE_SESSIONS_SINCE` is above it: its gate has
+// an older-node path, which is how a release keeps working with the one before it.
 pub const MAJOR_VERSION: u8 = 0;
 // 9 -> 10: the per-message nonce KDF moved from SHA3-256 to a BLAKE3 keyed-hash PRF.
 // 10 -> 11: the hole-punch coordination stream carries attempt-numbered frames; key-exchange
@@ -63,7 +62,15 @@ pub const MINOR_VERSION: u8 = 12;
 // 8 -> 9: a server answers a held session's reattach over a fresh path (`LINK_REATTACH_SINCE`).
 // 9 -> 10: both ends of a managed C2S link journal what they send; a reattach carries each end's
 // count and resends what the dead stream lost (`LINK_JOURNAL_SINCE`).
-pub const PATCH_VERSION: u8 = 10;
+// 10 -> 11: a server holds one session per signed-in device of an account
+// (`MULTI_DEVICE_SESSIONS_SINCE`). Patches, not minors: a deployed 0.12.9 node's own gate
+// refuses any other minor, so a minor bump would cut every installed client off.
+pub const PATCH_VERSION: u8 = 11;
+
+/// A session is one device's: a server holds several devices of an account at once, and tells a
+/// revoked device's session why it ends (`ErrorCode::DeviceRevoked`). An older node is admitted
+/// as its account's first device and is only stopped, since it cannot read the new code.
+pub const MULTI_DEVICE_SESSIONS_SINCE: (u8, u8, u8) = (0, 12, 11);
 
 /// Media endpoints send and expect a transport offer as the first message on the reliable lane.
 pub const MEDIA_TRANSPORT_OFFER_SINCE: (u8, u8, u8) = (0, 10, 1);
@@ -257,6 +264,28 @@ pub const MAX_OUTGOING_UNPROCESSED_REQUESTS: usize = 512;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answered-elsewhere notice goes to 0.12.11 and later only: a 0.12.9 or 0.12.10 node,
+    /// the account's first device, keeps its single-device ring. Control: set
+    /// `MULTI_DEVICE_SESSIONS_SINCE` to the floor → the 0.12.9 case fails.
+    #[test]
+    fn only_a_multi_device_node_reads_the_multi_device_notices() {
+        let at = |p: usize| Some(Semver::new(0, 12, p).to_u32().unwrap());
+        for older in [9, 10] {
+            assert!(!protocol_version_at_least(
+                at(older),
+                MULTI_DEVICE_SESSIONS_SINCE
+            ));
+        }
+        assert!(protocol_version_at_least(
+            at(11),
+            MULTI_DEVICE_SESSIONS_SINCE
+        ));
+        assert!(protocol_version_at_least(
+            Some(*PROTOCOL_VERSION),
+            MULTI_DEVICE_SESSIONS_SINCE
+        ));
+    }
 
     fn version(major: usize, minor: usize, patch: usize) -> Option<u32> {
         Some(Semver::new(major, minor, patch).to_u32().unwrap())

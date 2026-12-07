@@ -125,27 +125,42 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             return (refused(ReattachRefusal::NotHeld), None);
         };
         let binding = frame.binding;
-        let session = inner!(self)
+        // Each signed-in device of the account holds its own session; the proof opens under
+        // the one this client's link belongs to.
+        let sessions: Vec<_> = inner!(self)
             .sessions
-            .get(&binding.cid)
-            .map(|(_, session)| session.clone());
-        let Some(session) = session else {
+            .of_cid(binding.cid)
+            .map(|(_, (_, session))| session.clone())
+            .collect();
+        if sessions.is_empty() {
             return (refused(ReattachRefusal::NotHeld), None);
-        };
-        let token = session.resume.get().issued();
+        }
         let now = links.clock().now();
-        // Opened before the manager's lock is taken: the session's state is never locked under it.
-        let opened = token.and_then(|token| {
-            EndpointCryptoAccessor::C2S(session.state_container.clone())
-                .borrow_hr(Some(binding.ratchet_version), |ratchet, state| {
-                    let latest = state
-                        .get_virtual_connection_crypto(C2S_IDENTITY_CID)
-                        .and_then(|crypto| crypto.get_ratchet(None))
-                        .map(|latest| latest.version());
-                    (proof_opens(ratchet, &binding, &token, &frame.proof), latest)
-                })
-                .ok()
+        let mut tried = sessions.into_iter().map(|session| {
+            let token = session.resume.get().issued();
+            // Opened before the manager's lock is taken: the session's state is never locked
+            // under it.
+            let opened = token.and_then(|token| {
+                EndpointCryptoAccessor::C2S(session.state_container.clone())
+                    .borrow_hr(Some(binding.ratchet_version), |ratchet, state| {
+                        let latest = state
+                            .get_virtual_connection_crypto(C2S_IDENTITY_CID)
+                            .and_then(|crypto| crypto.get_ratchet(None))
+                            .map(|latest| latest.version());
+                        (proof_opens(ratchet, &binding, &token, &frame.proof), latest)
+                    })
+                    .ok()
+            });
+            (session, token, opened)
         });
+        let first = tried.next().expect("at least one session");
+        let (session, token, opened) = if first.2.is_some_and(|(opens, _)| opens) {
+            first
+        } else {
+            tried
+                .find(|(_, _, opened)| opened.is_some_and(|(opens, _)| opens))
+                .unwrap_or(first)
+        };
         let (opens, latest_version) = opened.unwrap_or((false, None));
         let admitted = inner_mut!(self)
             .reattach_holds

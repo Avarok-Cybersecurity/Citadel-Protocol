@@ -58,7 +58,7 @@ async fn a_session_ending_before_its_ack_keeps_its_mail() {
 
     let layer = restarted(&manager);
     let incarnation = Instant::now();
-    layer.admit(target, incarnation);
+    layer.admit(target, citadel_user::device_cert::FIRST_DEVICE, incarnation);
     assert_eq!(signals(layer.register_peer(target).await.unwrap()).len(), 1);
     layer
         .on_session_shutdown(target, incarnation)

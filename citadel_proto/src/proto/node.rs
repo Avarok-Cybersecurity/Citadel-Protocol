@@ -37,6 +37,7 @@ use std::sync::Arc;
 use crate::proto::link::{until_aborted, InFlightConnects};
 use crate::proto::misc::local_rebind::LocalRebinder;
 use crate::proto::misc::platform_ops::PlatformOps;
+use crate::proto::node_request_device::NewDevice;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::Mutex;
 use citadel_io::{error, ErrorCode};
@@ -58,7 +59,7 @@ use crate::prelude::ActiveSessions;
 use crate::prelude::{DeleteObject, PullObject};
 use crate::proto::node_request::{
     ConnectToHypernode, DeregisterFromHypernode, DisconnectFromHypernode, GroupBroadcastCommand,
-    NodeRequest, PeerCommand, ReKey, RecoverAccount, RegisterToHypernode, SendObject,
+    NodeRequest, PeerCommand, ReKey, RegisterToHypernode, SendObject,
 };
 use crate::proto::node_result::{InternalServerError, NodeResult, SessionList};
 use crate::proto::outbound_sender::{BoundedReceiver, BoundedSender, UnboundedSender};
@@ -105,11 +106,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
         client_config: Option<T::ClientConfig>,
         stun_servers: citadel_wire::stun_servers::StunServers,
         turn_servers: Option<Vec<crate::proto::session::TurnServerConfig>>,
+        direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
         max_security_level: citadel_types::crypto::MaxSecurityLevel,
         revfs_keys: Option<citadel_crypt::revfs_seal::RevfsKeys>,
         p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
         server_only_session_init_settings: Option<ServerOnlySessionInitSettings>,
         websocket_listener: Option<citadel_io::WebSocketListen>,
+        webtransport: citadel_io::WebTransportSetup,
         pre_built_listener: Option<T::Listener>,
         link_mode: crate::proto::link::LinkManagerMode,
     ) -> io::Result<(
@@ -129,6 +132,8 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     let (listener, addr) =
                         T::bind(underlying_proto.clone(), T::from_socket_addr(bind_addr)).await?;
                     let listener = T::bind_with_websocket(listener, websocket_listener).await?;
+                    let listener =
+                        T::bind_with_webtransport(listener, webtransport.listener).await?;
                     (Some(listener), Some(addr))
                 }
             }
@@ -142,10 +147,15 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
             log::info!(target: "citadel", "Citadel client established")
         }
 
+        let webtransport_routes = webtransport.routes;
         let startup = async {
             let client_config = match client_config {
                 Some(config) => config,
                 None => T::default_client_config().await?,
+            };
+            let client_config = match webtransport_routes {
+                Some(routes) => T::with_webtransport_routes(client_config, routes)?,
+                None => client_config,
             };
             let nat_type = T::identify_nat_type(stun_servers.clone()).await?;
             Ok::<_, io::Error>((client_config, nat_type))
@@ -185,6 +195,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
             client_config.clone(),
             stun_servers.clone(),
             turn_servers,
+            direct_path,
             max_security_level,
             revfs_keys,
             p2p_kex_identity,
@@ -309,6 +320,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     res1 = peer_container => res1,
                 }
             };
+
+            // The sessions stop, and drain what they accepted (`link::drain`), before the kernel
+            // is told: a message one could not send is reported while the kernel still reads.
+            sess_mgr.stop_and_drain().await;
 
             if kernel_tx.unbounded_send(NodeResult::Shutdown).is_err() {
                 log::warn!(target: "citadel", "Unable to send shutdown result to kernel (kernel died prematurely?)");
@@ -613,14 +628,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     });
                 }
 
-                NodeRequest::RecoverAccount(RecoverAccount {
-                    remote_addr: peer_addr,
-                    endpoint,
-                    static_security_settings: security_settings,
-                    session_password,
-                    cert_verification,
-                    recovery,
-                }) => {
+                request @ (NodeRequest::RecoverAccount(_) | NodeRequest::EnrolDevice(_)) => {
+                    let Some(NewDevice {
+                        remote_addr: peer_addr,
+                        endpoint,
+                        static_security_settings: security_settings,
+                        session_password,
+                        cert_verification,
+                        ask,
+                    }) = request.into_new_device()
+                    else {
+                        unreachable!("matched as a new device's request")
+                    };
                     let (session_manager, local_nat_type, listener_underlying_proto) = (
                         session_manager.clone(),
                         local_nat_type.clone(),
@@ -628,13 +647,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     );
                     let (default_client_config, to_kernel_tx) =
                         (default_client_config.clone(), to_kernel_tx.clone());
-                    // As a registration: a recovery whose caller stopped waiting is aborted.
+                    // As a registration: a new device whose caller stopped waiting is aborted.
                     let mut in_flight = in_flight_connects.register(ticket_id);
                     spawn!(async move {
                         let initiate = session_manager.initiate_connection(
                             local_node_type,
                             local_nat_type,
-                            HdpSessionInitMode::Recover(peer_addr, endpoint, recovery),
+                            HdpSessionInitMode::NewDevice(peer_addr, endpoint, ask),
                             ticket_id,
                             None,
                             listener_underlying_proto,

@@ -4,6 +4,89 @@
 
 ### Added
 
+- **WebTransport carries C2S beside the WebSocket (native).** A server takes WebTransport
+  sessions with `NodeBuilder::with_webtransport_listener(WebTransportListen)` (UDP address,
+  certificate chain and PKCS#8 key as DER, keep-alive and idle timeout; no self-signed default).
+  Each session's one bidirectional stream carries the bytes a WebSocket carries, so the session
+  above is unchanged and no wire format changes. A client given
+  `with_webtransport_routes(WebTransportRoutes)` dials a server's WebTransport route (an
+  `https://` `WebTransportEndpoint`) first and its WebSocket after the routes' head start, or at
+  once if WebTransport fails, keeping whichever connects first; the server stays keyed by its
+  `WebSocketEndpoint`. New dependency: `wtransport` 0.7 (native only, ring).
+- **Browsers dial the WebTransport route too.** A wasm client given routes races the page's
+  `WebTransport` against its WebSocket the same way, where the page has WebTransport, and dials
+  the WebSocket alone where it has not. The browser verifies the TLS as it does for `wss://`.
+  `cargo make test-wasm-webtransport` proves a browser session over WebTransport with the
+  WebSocket closed.
+- **A WebTransport edge (`WebEdge`).** Takes WebTransport sessions and relays each one's bytes to
+  the WebSocket of the server its authority maps to (for example a tenant Durable Object, which
+  has no QUIC). It holds no keys and parses nothing, relays only the authorities its `upstream`
+  maps (anything else gets 404), and holds at most `max_sessions` at once (429 beyond).
+
+- **Several devices of one account are signed in at once (protocol 0.12.11).** A server holds
+  one session per signed-in device, keyed by `(cid, device)`, each with its own session crypto,
+  so a second device's login no longer displaces the first. Admission happens once the SYN has
+  named its device; a forced login displaces only its own device's session. A connect request
+  rings every device of the target account; the first to accept binds the route, and the
+  others (at 0.12.11 or later) are told `ANSWERED_ON_ANOTHER_DEVICE`. Account-wide state
+  (postings, group ownership, group watches) is released only by the account's last live
+  session. A published revocation ends exactly the revoked devices' sessions; a recovery ends
+  every session of the account. `ConnectSuccess` and `CitadelClientServerConnection` carry
+  `device`. The account's first device is `device_cert::FIRST_DEVICE`, and only it may issue
+  enrolment grants while no other device is enrolled. The floor stays at 0.12.9: a 0.12.9 or 0.12.10 node
+  is admitted as its account's first device. This is a patch, not a minor, because a deployed
+  0.12.9 node refuses any other minor. **Breaking:** `ConnectSuccess` and
+  `CitadelClientServerConnection` gain `device`.
+- **A device certificate vouches for the device's push wake key.** `DeviceCertificate` carries
+  `wake_key_digest` (SHA3-256 of the ML-KEM-768 wake key) in its signed body; a `PairingOffer`
+  names it and the approver certifies it. A server app checks a push registration with
+  `device_cert_wake::verify_wake_key` against the identity key and list the account published
+  (`AccountManager::published_device_identity`), and hears `NodeResult::DevicesRevoked` when a
+  published list removes devices. Breaking: `DeviceCertificate::issue`, `JoiningDevice::new`
+  and `JoiningDevice::from_parts` take the wake digest explicitly.
+
+- **One identity across an account's devices.** The account's signing key is its identity: it
+  certifies another device's ML-DSA-65 key (`citadel_user::device_cert::DeviceCertificate`) and
+  revokes devices with a signed, epoch-numbered `RevocationList`. A certified device signs its
+  P2P key-exchange stages with its own key under `"citadel-p2p-kex-v2"`, bound to the identity
+  key and the certificate, and presents the certificate in `KexAuth::device`; peers pin the
+  identity and accept every device it certified and has not revoked. A peer keeps the
+  highest-epoch list it has verified, so a replayed older list never undoes a revocation. A
+  peer that pinned a device's own key before certificates moves its pin to the identity that
+  certified that key. `citadel_user::device_pairing` approves a new device by QR code: the code
+  commits to an offer (device key, ML-KEM-1024 key, nonce) carried by a relay, both screens show
+  a short code derived from the ML-KEM secret, and only after both confirmations is the
+  certificate sealed (ChaCha20-Poly1305) to the new device. **Breaking:** `KexAuth` gains
+  `device` and `revocations`; `KexAuth::sign_with` takes the revocation list;
+  `P2pKexIdentity::pin_first_key` is replaced by `save_pin(&PinUpdate)` and `revocations`;
+  `PeerKexIdentity::Signed` gains `device`. New error codes 690 (`P2pKexDeviceRevoked`) and 691
+  (`P2pKexRevocationsInvalid`).
+- **One bundle per device.** The server's account record keeps each enrolled device's bundle
+  (at most 16), and a SYN is tried against each, so devices no longer share one. A signed-in,
+  full-scope session asks for a one-time enrolment grant (`DeviceManagementExt::
+  issue_device_enrolment`): ten minutes, spent on first presentation, kept by the server only as
+  a hash and bound to the new device's id and ML-DSA key. The new device enrols with it
+  (`DeviceEnrolmentExt::enrol_device`, register-shaped `ENROL_START`/`ENROL_DONE`), signing the
+  exchange's channel binding with that key, and gets its own bundle and a `DeviceSignIn` key;
+  it signs in with `SignInFactors::device`, with no password and no phrase (`AUTH_DEVICE_START`).
+  Other devices stay enrolled; the account's first bundle becomes device #1. An account whose
+  policy needs a password and a security key refuses devices (694). Recovery clears every
+  enrolled device. `publish_revocations` stores the identity-signed list (identity pinned on
+  first publish, never older) and removes revoked devices; the server attaches it to the
+  sender's relayed key-exchange stages when it is newer than the one sent. Records from before
+  load with one bundle. **Breaking:** `HdpSessionInitMode::Recover`
+  is `NewDevice(.., NewDeviceAsk)`; `ManagementMessage` gains `Devices`/`DevicesDone`. New error
+  codes 692-696.
+- **Every node is built with a direct-path policy (breaking).** `NodeBuilder::with_direct_path`
+  is required for every node type; `build` refuses a builder without one (`NodeDirectPathMissing`,
+  394) or with one the platform cannot hold a path with (`NodeDirectPathInvalid`, 395), whatever
+  order it comes in relative to the TLS roots. Production nodes pass
+  `PRODUCTION_DIRECT_PATH_POLICY` (probe every 2 s, give a route up after 10 s). The policy now
+  lives on the session, not the client config: `WasmClientConfig::direct_path` is gone, and
+  `BrowserConnection::new` takes the policy. In a browser it gates and watches the probed data
+  channel; natively it sets the P2P QUIC keep-alive and idle timeout on both the listener and the
+  dialer, so a blackholed direct route is demoted within the policy's timeout and what it
+  swallowed is re-sent over the relay.
 - **A managed C2S session outlives its link (protocol 0.12.9).** On a node built with
   `LinkManagerMode::Managed`, a connected session whose stream ends is held rather than ended:
   the server keeps it for `reattach_grace`, and the client dials a fresh path on the heal schedule

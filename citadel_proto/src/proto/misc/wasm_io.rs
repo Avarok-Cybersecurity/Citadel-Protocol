@@ -7,91 +7,16 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
 use citadel_io::{ProtocolIO, ServerMode, UnreliableDatagram};
 
-use super::wasm_stream::{SendFuture, WasmStream, WasmWebSocketStream};
+use super::wasm_stream::{SendFuture, WasmStream};
 
-/// ProtocolIO for WebAssembly targets.
-///
-/// Uses browser WebSocket for C2S connections.
-/// Uses WebRTC DataChannels for P2P connections.
+/// ProtocolIO for WebAssembly targets: browser WebSockets for C2S, WebRTC DataChannels for P2P.
 #[derive(Clone)]
 pub struct WasmIO;
 
-// ── Listener ────────────────────────────────────────────────────────
-
-/// WASM listener — yields completed WebRTC DataChannel connections.
-pub enum WasmListener {
-    /// Client-only stub; never yields connections.
-    Stub,
-    /// WebRTC-backed listener yielding DataChannel connections via signaling.
-    Rtc(WasmRtcListener),
-}
-
-impl futures::Stream for WasmListener {
-    type Item = io::Result<(WasmStream, SocketAddr)>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match self.get_mut() {
-            Self::Stub => Poll::Pending,
-            Self::Rtc(rtc) => Pin::new(rtc).poll_next(cx),
-        }
-    }
-}
-
-impl Unpin for WasmListener {}
-
-/// Receives completed WebRTC DataChannel connections from the signaling layer.
-pub struct WasmRtcListener {
-    pub rx: citadel_io::tokio::sync::mpsc::UnboundedReceiver<io::Result<(WasmStream, SocketAddr)>>,
-}
-
-impl futures::Stream for WasmRtcListener {
-    type Item = io::Result<(WasmStream, SocketAddr)>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx)
-    }
-}
-
-impl Unpin for WasmRtcListener {}
-
-impl WasmListener {
-    /// A listener fed by the host rather than by signaling: every stream handed to the returned
-    /// [`WasmConnectionInjector`] is yielded as an inbound connection. This is how a server node
-    /// runs where the host accepts sockets itself (a Workers Durable Object accepting the server
-    /// half of a `WebSocketPair`). The listener ends — and the node with it — once every injector
-    /// is dropped, so the host keeps one for as long as the node should accept connections.
-    pub fn injected() -> (WasmConnectionInjector, Self) {
-        let (tx, rx) = citadel_io::tokio::sync::mpsc::unbounded_channel();
-        (
-            WasmConnectionInjector { tx },
-            Self::Rtc(WasmRtcListener { rx }),
-        )
-    }
-}
-
-/// The sending half of [`WasmListener::injected`].
-#[derive(Clone)]
-pub struct WasmConnectionInjector {
-    tx: citadel_io::tokio::sync::mpsc::UnboundedSender<io::Result<(WasmStream, SocketAddr)>>,
-}
-
-impl WasmConnectionInjector {
-    /// Hand the node an accepted stream. `peer_addr` is what the node records as the remote end;
-    /// a host that cannot see one passes a sentinel. Fails once the node has stopped listening.
-    pub fn inject(&self, stream: WasmStream, peer_addr: SocketAddr) -> io::Result<()> {
-        self.tx.send(Ok((stream, peer_addr))).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "the node is no longer accepting connections",
-            )
-        })
-    }
-}
+pub use super::wasm_listener::{WasmConnectionInjector, WasmListener, WasmRtcListener};
 
 // ── Unreliable socket ───────────────────────────────────────────────
 
@@ -123,47 +48,20 @@ impl UnreliableDatagram for WasmUnreliableSocket {
     }
 }
 
-// ── Configuration types ─────────────────────────────────────────────
-
-/// Client configuration for WASM WebSocket transport.
-#[derive(Clone)]
-pub struct WasmClientConfig {
-    /// Use `wss://` (true) or `ws://` (false). Ignored when `endpoint` is set.
-    pub use_tls: bool,
-    /// The full WebSocket URL to dial (`wss://org.example.net/citadel`), for a server reached by
-    /// hostname and path rather than by the `SocketAddr` the connection settings carry — a server
-    /// behind an HTTP edge has no address of its own to dial. When set it wins over `use_tls` and
-    /// the address.
-    pub endpoint: Option<String>,
-    /// Pre-established stream for serverless client mode.
-    /// First `connect()` call takes it; subsequent calls use normal WebSocket.
-    pub pre_built_stream: Option<std::sync::Arc<std::sync::Mutex<Option<WasmStream>>>>,
-}
-
-#[derive(Clone, Debug)]
-pub struct WasmOrderedReliableConfig;
-
-#[derive(Clone, Debug)]
-pub struct WasmSecureConfig;
-
-/// ICE server configuration for WebRTC connections (STUN and/or TURN).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct IceServerConfig {
-    /// URLs, e.g. `["stun:stun.l.google.com:19302"]` or `["turn:turn.example.com:3478"]`
-    pub urls: Vec<String>,
-    /// Username (required for TURN, absent for STUN).
-    pub username: Option<String>,
-    /// Credential (required for TURN, absent for STUN).
-    pub credential: Option<String>,
-}
-
-/// P2P configuration for WASM — carries ICE servers for WebRTC.
-#[derive(Clone, Debug)]
-pub struct WasmP2PConfig {
-    pub ice_servers: Vec<IceServerConfig>,
-}
+pub use super::wasm_config::*;
 
 // ── ProtocolIO impl ─────────────────────────────────────────────────
+
+/// A connection that requires a verified certificate dials `wss://` only.
+fn refuse_plaintext(url: &str, verification: citadel_io::CertVerification) -> io::Result<()> {
+    if verification.is_required() && !url.starts_with("wss://") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            citadel_io::error!(citadel_io::ErrorCode::PlaintextOfferRefused).into_string(),
+        ));
+    }
+    Ok(())
+}
 
 impl ProtocolIO for WasmIO {
     type Addr = SocketAddr;
@@ -209,20 +107,52 @@ impl ProtocolIO for WasmIO {
             let scheme = if config.use_tls { "wss" } else { "ws" };
             format!("{scheme}://{addr}")
         });
+        let routes = config.webtransport.clone();
         SendFuture(async move {
             if let Some(stream) = pre_built {
                 return Ok(stream);
             }
-            if verification.is_required() && !url.starts_with("wss://") {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    citadel_io::error!(citadel_io::ErrorCode::PlaintextOfferRefused).into_string(),
-                ));
-            }
-            WasmWebSocketStream::connect(&url)
-                .await
-                .map(WasmStream::WebSocket)
+            refuse_plaintext(&url, verification)?;
+            let endpoint = citadel_io::WebSocketEndpoint::parse(&url)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.into_string()))?;
+            super::wasm_stream_wt::connect_web(routes, &endpoint).await
         })
+    }
+
+    /// The browser resolves the URL's hostname and verifies its `wss://` certificate itself; a
+    /// connection that requires a verified certificate refuses a `ws://` URL, which has none.
+    fn connect_endpoint(
+        config: &Self::ClientConfig,
+        _addr: SocketAddr,
+        endpoint: citadel_io::WebSocketEndpoint,
+        verification: citadel_io::CertVerification,
+    ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+        let routes = config.webtransport.clone();
+        SendFuture(async move {
+            refuse_plaintext(endpoint.as_str(), verification)?;
+            super::wasm_stream_wt::connect_web(routes, &endpoint).await
+        })
+    }
+
+    fn with_webtransport_routes(
+        mut config: Self::ClientConfig,
+        routes: citadel_io::WebTransportRoutes,
+    ) -> io::Result<Self::ClientConfig> {
+        config.webtransport = Some(routes);
+        Ok(config)
+    }
+
+    async fn bind_with_webtransport(
+        primary: Self::Listener,
+        webtransport: Option<citadel_io::WebTransportListen>,
+    ) -> io::Result<Self::Listener> {
+        match webtransport {
+            None => Ok(primary),
+            Some(listen) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("a browser cannot serve WebTransport ({listen:?})"),
+            )),
+        }
     }
 
     async fn bind_unreliable(_addr: SocketAddr) -> io::Result<Self::UnreliableSocket> {
@@ -241,6 +171,11 @@ impl ProtocolIO for WasmIO {
             use_tls: false,
             endpoint: None,
             pre_built_stream: None,
+            // The SDK's browser default has always held WebRTC in the node's own realm. A node
+            // in a Worker has no RtcPeerConnection and must configure its host explicitly.
+            rtc_host: std::sync::Arc::new(super::wasm_rtc_page::PageRtcHost),
+            // WebTransport routes come only from `with_webtransport_routes`.
+            webtransport: None,
         })
     }
 

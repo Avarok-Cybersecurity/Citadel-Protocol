@@ -1,6 +1,6 @@
 use crate::tokio::io::{AsyncRead, AsyncWrite};
 use bytes::Bytes;
-use std::fmt::{self, Debug};
+use std::fmt::Debug;
 use std::future::Future;
 use std::hash::Hash;
 use std::io;
@@ -159,6 +159,20 @@ pub trait ProtocolIO: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = io::Result<Self::Listener>> + Send {
         async { Ok(primary) }
     }
+    /// Bind a WebTransport listener and merge it with the primary listener. Every platform states
+    /// its answer: one that cannot serve WebTransport refuses (`Unsupported`), never ignores, a
+    /// listener it was given.
+    fn bind_with_webtransport(
+        primary: Self::Listener,
+        webtransport: Option<crate::WebTransportListen>,
+    ) -> impl Future<Output = io::Result<Self::Listener>> + Send;
+
+    /// `config` with `routes` attached: the client races each server's WebTransport route, when
+    /// it has one, against its WebSocket. A platform that cannot dial WebTransport refuses.
+    fn with_webtransport_routes(
+        config: Self::ClientConfig,
+        routes: crate::WebTransportRoutes,
+    ) -> io::Result<Self::ClientConfig>;
 }
 
 /// Where a server's additional WebSocket listener comes from.
@@ -171,52 +185,7 @@ pub enum WebSocketListen {
     Bound(std::net::TcpListener),
 }
 
-/// Capability-based server configuration.
-///
-/// Each variant describes a transport *capability* rather than a specific
-/// protocol. The concrete transport is determined by the [`ProtocolIO`]
-/// implementation (e.g. `NativeIO` maps `OrderedReliableSecure` to TLS,
-/// while a future `WasmIO` would map it to WSS).
-pub enum ServerMode<T: ProtocolIO> {
-    /// Ordered reliable stream without transport-level encryption
-    /// (TCP in native, ws:// WebSocket in WASM).
-    OrderedReliable(T::OrderedReliableConfig),
-
-    /// Ordered reliable stream with transport-level encryption
-    /// (TLS in native, wss:// WebSocket in WASM).
-    OrderedReliableSecure(T::SecureConfig),
-
-    /// P2P-capable transport with multiplexed streams
-    /// (QUIC in native, WebRTC in WASM).
-    P2P(T::P2PConfig),
-}
-
-impl<T: ProtocolIO> Clone for ServerMode<T> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::OrderedReliable(c) => Self::OrderedReliable(c.clone()),
-            Self::OrderedReliableSecure(c) => Self::OrderedReliableSecure(c.clone()),
-            Self::P2P(c) => Self::P2P(c.clone()),
-        }
-    }
-}
-
-impl<T: ProtocolIO> Debug for ServerMode<T>
-where
-    T::OrderedReliableConfig: Debug,
-    T::SecureConfig: Debug,
-    T::P2PConfig: Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OrderedReliable(c) => f.debug_tuple("OrderedReliable").field(c).finish(),
-            Self::OrderedReliableSecure(c) => {
-                f.debug_tuple("OrderedReliableSecure").field(c).finish()
-            }
-            Self::P2P(c) => f.debug_tuple("P2P").field(c).finish(),
-        }
-    }
-}
+pub use crate::server_mode::ServerMode;
 
 /// Abstraction over UDP-like unreliable datagram transport.
 pub trait UnreliableDatagram: Send + Sync {

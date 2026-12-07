@@ -23,7 +23,7 @@
 //! let builder = DefaultNodeBuilder::default()
 //!     .with_link_manager(LinkManagerMode::Legacy)
 //!     .with_node_type(NodeType::Server(SocketAddr::from_str("0.0.0.0:25021").unwrap()))
-//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"])
+//!     .with_stun_servers(["stun1.example.com:3478", "stun2.example.com:3478", "stun3.example.com:3478"]).with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
 //!     .with_max_security_level(MaxSecurityLevel::new(SecurityLevel::Extreme).unwrap())
 //!     .with_backend(BackendType::InMemory);
 //! ```
@@ -68,6 +68,7 @@ pub struct NodeBuilder<R: Ratchet = StackedRatchet, T: PlatformOps = DefaultTran
     turn_servers: Option<Vec<TurnServerConfig>>,
     local_only_server_settings: Option<ServerOnlySessionInitSettings>,
     path_policy: Option<PathPolicy>,
+    direct_path: Option<citadel_proto::prelude::DirectPathPolicy>,
     server_limits: Option<ServerLimits>,
     group_mail_limits: Option<citadel_proto::prelude::GroupMailLimits>,
     group_log_limits: Option<citadel_proto::prelude::GroupLogLimits>,
@@ -76,6 +77,7 @@ pub struct NodeBuilder<R: Ratchet = StackedRatchet, T: PlatformOps = DefaultTran
     revfs_keys: Option<citadel_proto::prelude::RevfsKeys>,
     p2p_kex_identity: Option<citadel_proto::prelude::P2pKexIdentities>,
     websocket_listener: Option<citadel_io::WebSocketListen>,
+    webtransport: citadel_io::WebTransportSetup,
     injected_listener: Option<T::Listener>,
     link_mode: Option<LinkManagerMode>,
     #[cfg(target_family = "wasm")]
@@ -106,6 +108,7 @@ impl<R: Ratchet, T: PlatformOps> Default for NodeBuilder<R, T> {
             turn_servers: None,
             local_only_server_settings: None,
             path_policy: None,
+            direct_path: None,
             server_limits: None,
             group_mail_limits: None,
             group_log_limits: None,
@@ -114,6 +117,7 @@ impl<R: Ratchet, T: PlatformOps> Default for NodeBuilder<R, T> {
             revfs_keys: None,
             p2p_kex_identity: None,
             websocket_listener: None,
+            webtransport: citadel_io::WebTransportSetup::NONE,
             injected_listener: None,
             link_mode: None,
             #[cfg(target_family = "wasm")]
@@ -191,6 +195,7 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
         let client_config = self.client_tls_config.take();
         let kernel_executor_settings = self.kernel_executor_settings.take().unwrap_or_default();
         let stun_servers = StunServers::required(self.stun_servers.take())?;
+        let direct_path = required_direct_path(self.direct_path)?;
         let turn_servers = self.turn_servers.take();
         let underlying_proto = self.underlying_protocol.take();
         let server_only_session_init_settings = with_keep_alive(
@@ -207,6 +212,8 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
             self.server_keep_alive.take(),
         );
         let websocket_listener = self.websocket_listener.take();
+        let webtransport =
+            std::mem::replace(&mut self.webtransport, citadel_io::WebTransportSetup::NONE);
         let injected_listener = self.injected_listener.take();
         let link_mode = required_link_mode(self.link_mode.take())?;
         #[cfg(target_family = "wasm")]
@@ -279,11 +286,13 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
                     kernel_executor_settings,
                     stun_servers,
                     turn_servers,
+                    direct_path,
                     max_security_level,
                     revfs_keys,
                     p2p_kex_identity,
                     server_only_session_init_settings,
                     websocket_listener,
+                    webtransport,
                     pre_built_listener,
                     link_mode,
                 };
@@ -639,6 +648,7 @@ mod tests {
             .with_kernel_executor_settings(kernel_settings.clone())
             .with_insecure_skip_cert_verification()
             .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .with_native_certs()
             .await
@@ -670,8 +680,11 @@ mod stun_tests;
 #[path = "node_builder_link_manager_tests.rs"]
 mod link_manager_tests;
 
+#[path = "node_builder_direct_path.rs"]
+mod direct_path;
 #[path = "node_builder_path_policy.rs"]
 mod path_policy;
+use direct_path::required_direct_path;
 #[path = "node_builder_server_limits.rs"]
 mod server_limits;
 use path_policy::{check_path_policy, server_settings};
@@ -688,6 +701,10 @@ mod level_cap;
 mod revfs;
 #[path = "node_builder_transient.rs"]
 mod transient;
+#[path = "node_builder_web_endpoint.rs"]
+mod web_endpoint;
+#[path = "node_builder_webtransport.rs"]
+mod webtransport;
 use level_cap::required_max_security_level;
 use transient::{check_transient_accounts, with_transient_accounts};
 #[path = "node_builder_link_mode.rs"]

@@ -122,11 +122,10 @@ pub(crate) async fn on_proof<R: Ratchet, T: PlatformOps>(
     super::super::throttle::outcome(session, &username, Attempt::Recovery, verified.is_ok());
     let verified = verified?;
     let cid = ratchet.get_cid();
-    session
+    // Every device's bundle is revoked by the recovery: every session of the account ends.
+    let _ = session
         .session_manager
-        .displace_session_for_authenticated_login(cid, true, None)
-        .await
-        .map_err(NetworkError::msg)?;
+        .end_devices(cid, crate::proto::session_end_devices::DevicesToEnd::Every);
     let cnac = account_manager
         .recover_pq_account(cid, &verified.used, Toolset::new(cid, ratchet.clone()))
         .await

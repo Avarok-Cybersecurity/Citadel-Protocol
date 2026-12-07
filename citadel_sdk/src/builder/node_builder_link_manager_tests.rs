@@ -16,6 +16,7 @@ fn build(mode: Option<LinkManagerMode>) -> anyhow::Result<()> {
     let _ = builder
         .with_node_type(NodeType::Peer)
         .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_max_security_level(localhost_max_security_level());
     if let Some(mode) = mode {
         let _ = builder.with_link_manager(mode);

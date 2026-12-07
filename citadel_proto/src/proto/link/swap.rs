@@ -12,6 +12,7 @@ use super::reattach::frame::Preface;
 use super::reattach::heal::client_heal;
 pub(crate) use super::session_link::SessionLink;
 use crate::constants::{protocol_version_at_least, LINK_JOURNAL_SINCE};
+use crate::proto::link::drain::DRAIN_DEADLINE;
 use crate::proto::link::ManagedLinks;
 use crate::proto::misc;
 use crate::proto::misc::platform_ops::PlatformOps;
@@ -153,6 +154,8 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         *inner_mut!(session.primary_stream_quic_conn) = Some(*quic);
     }
     *inner_mut!(session.ws_pinger) = T::ws_pinger(&stream);
+    // Until it closes, the node's stop waits on this stream (`OutboundDrain::stream`).
+    let _open = session.outbound_drain.stream();
     let (writer, mut reader) = misc::safe_split_stream(stream);
     let first = match preface {
         Some(Preface::Frame(frame)) => Some(frame),
@@ -168,13 +171,14 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         Ok(journal) => journal,
         Err(err) => return Ended::Unresumable(err),
     };
-    let writer = CitadelSession::<R, T>::write_outbound(
+    // Boxed, not pinned in place: a deliberate stop drops it before the reader is done.
+    let mut writer = Box::pin(CitadelSession::<R, T>::write_outbound(
         outbound,
         writer,
         obfuscator.clone(),
         meter.clone(),
         journal.writer(),
-    );
+    ));
     let reader = CitadelSession::execute_inbound_stream(
         reader,
         session.clone(),
@@ -183,6 +187,7 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         meter.clone(),
         journal.generation,
     );
+    citadel_io::tokio::pin!(reader);
     let repath = session.link.repath.notified();
     let displaced = async {
         match incoming.as_mut() {
@@ -197,13 +202,45 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
     // which has nothing left to hold.
     citadel_io::tokio::select! {
         biased;
-        res = writer => match res {
-            Ok(()) => Ended::Finished,
-            Err(err) => Ended::Stream(Err(err)),
+        res = &mut writer => match res {
+            // Every queued frame is out and this side has ended (FIN): read on until the peer
+            // closes too, so this end is not reset with its bytes unread (see the stop below).
+            Ok(()) => {
+                if citadel_io::time::timeout(DRAIN_DEADLINE, &mut reader).await.is_err() {
+                    log::warn!(target: "citadel", "The peer did not close within the drain's deadline");
+                }
+                Ended::Finished
+            }
+            // A peer that closed after its last send breaks the pipe for what this end writes,
+            // yet what it sent is still to be read: the reader takes it before the stream goes.
+            Err(err) => {
+                let _ = citadel_io::time::timeout(DRAIN_DEADLINE, &mut reader).await;
+                Ended::Stream(Err(err))
+            }
         },
-        res = stopper.recv() => Ended::Deliberate(res.map(|_| ()).map_err(|err| NetworkError::generic(err.to_string()))),
+        res = stopper.recv() => {
+            // Stopped on purpose: the writer stays up while the senders send what they had
+            // accepted and it has flushed all of it, within the drain's deadline (`link::drain`).
+            let deadline = citadel_io::time::Instant::now() + DRAIN_DEADLINE;
+            let stream = session.to_primary_stream.clone();
+            citadel_io::tokio::select! {
+                biased;
+                _ = &mut writer => {}
+                _ = session.outbound_drain.flushed(stream) => {}
+            }
+            // Closed, not reset. A socket closed with bytes it never read is reset, and a reset
+            // peer may discard what it had received but not yet read (Windows does): our last
+            // frames. Dropping the writer ends our side; the reader takes what still comes until
+            // the peer, having read to that end, closes too.
+            drop(writer);
+            let left = deadline.saturating_duration_since(citadel_io::time::Instant::now());
+            if citadel_io::time::timeout(left, &mut reader).await.is_err() {
+                log::warn!(target: "citadel", "The peer did not close within the drain's deadline");
+            }
+            Ended::Deliberate(res.map(|_| ()).map_err(|err| NetworkError::generic(err.to_string())))
+        }
         () = repath => Ended::Stream(Err(NetworkError::msg("the path was found dead"))),
         Some(stream) = displaced => Ended::Displaced(stream),
-        res = reader => Ended::Stream(res),
+        res = &mut reader => Ended::Stream(res),
     }
 }

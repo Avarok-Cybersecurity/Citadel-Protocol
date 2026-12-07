@@ -6,15 +6,15 @@
 //! translations for an older node. Each `*_SINCE` gate in [`crate::constants`] at or below the
 //! oldest admitted version therefore always holds for a node that got this far.
 
-use crate::constants::{MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION};
 use citadel_io::{error, ErrorCode, NetworkError};
 use embedded_semver::prelude::*;
 
-/// The oldest protocol version a node takes part with. Raised with every release while there are
-/// no deployments that must keep working across one; lowering it below the current version means
-/// every `*_SINCE` gate above it must handle the older node.
-pub const OLDEST_PEER_PROTOCOL_VERSION: (u8, u8, u8) =
-    (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION);
+/// The oldest protocol version a node takes part with: 0.12.10, written out rather than derived
+/// from this node's own version. Deployed servers already refuse anything older, and an older
+/// node has no link journal (`LINK_JOURNAL_SINCE`). Tracking the current version instead would
+/// refuse every deployed 0.12.10 agent the day a later patch ships. Every `*_SINCE` gate above
+/// it handles the older node (`MULTI_DEVICE_SESSIONS_SINCE`: a 0.12.10 node has one device).
+pub const OLDEST_PEER_PROTOCOL_VERSION: (u8, u8, u8) = (0, 12, 10);
 
 /// `Ok` when this node takes part with a node announcing `version`; otherwise the named refusal.
 pub fn check_peer_protocol_version(version: u32) -> Result<(), NetworkError> {
@@ -92,6 +92,25 @@ mod tests {
         assert!(refused(version(major, minor + 1, 0)));
         assert!(refused(version(major, minor - 1, patch)));
         assert!(refused(version(major + 1, minor, patch)));
+    }
+
+    /// The floor stays where the deployed servers put it, 0.12.10, and does not follow this
+    /// node's version: 0.12.9 lacks the link journal and is refused everywhere already, and a
+    /// floor at this node's own patch would refuse the 0.12.10 agents in use today. It may only
+    /// move on purpose, with the UI's update notice beside it.
+    #[test]
+    fn the_floor_is_the_deployed_0_12_10() {
+        use crate::constants::{
+            LINK_JOURNAL_SINCE, MAJOR_VERSION, MINOR_VERSION, MULTI_DEVICE_SESSIONS_SINCE,
+            PATCH_VERSION,
+        };
+        assert_eq!(OLDEST_PEER_PROTOCOL_VERSION, (0, 12, 10));
+        assert!(LINK_JOURNAL_SINCE <= OLDEST_PEER_PROTOCOL_VERSION);
+        assert!(MULTI_DEVICE_SESSIONS_SINCE > OLDEST_PEER_PROTOCOL_VERSION);
+        assert!(OLDEST_PEER_PROTOCOL_VERSION < (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION));
+        assert!(refused(version(0, 12, 9)));
+        check_peer_protocol_version(version(0, 12, 10)).unwrap();
+        check_peer_protocol_version(version(0, 12, 11)).unwrap();
     }
 
     #[test]

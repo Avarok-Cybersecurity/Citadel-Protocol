@@ -53,7 +53,11 @@ async fn group_of(
     options: MessageGroupOptions,
 ) -> (CitadelNodePeerLayer<StackedRatchet>, MessageGroupKey) {
     let layer = CitadelNodePeerLayer::new(pers.clone());
-    layer.admit(OWNER, Instant::now());
+    layer.admit(
+        OWNER,
+        citadel_user::device_cert::FIRST_DEVICE,
+        Instant::now(),
+    );
     let _ = layer.register_peer(OWNER).await.unwrap();
     let key = layer
         .create_new_message_group(OWNER, &vec![LOW, HIGH], options)

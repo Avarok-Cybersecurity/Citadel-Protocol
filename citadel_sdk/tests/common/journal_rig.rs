@@ -76,6 +76,7 @@ where
         move |conn| body(conn, rig),
     );
     let client = citadel_sdk::test_common::node_builder()
+        .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
         .with_link_manager(LinkManagerMode::Managed(
             ManagedLinks::new(clock, policy).unwrap(),
         ))

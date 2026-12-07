@@ -18,32 +18,56 @@
 //! security settings, UDP mode and connection id; Stage1's KEM transfer, file-transfer flag and
 //! echoed connection id (the server fills in Stage1's NAT info).
 //!
+//! A device other than the one holding the identity key signs with its own key and presents the
+//! identity key's certificate for it (`citadel_user::device_cert`). Its signature is made under
+//! `KEX_DEVICE_DOMAIN` and also covers the identity key and the certificate's signature, so a
+//! relay cannot move the certificate under another identity:
+//!
+//! ```text
+//! sig  = ML-DSA-65.Sign(sk_device, "citadel-p2p-kex-v2" ‖ 0x00 ‖ SHA3-256(identity_key)
+//!                                   ‖ SHA3-256(cert.signature) ‖ body)
+//! ```
+//!
+//! Peers pin the identity key, so any certified device verifies; one in the identity's revocation
+//! list (the freshest the peer has verified, or one the stage carries) is refused. A peer that
+//! pinned a device's own key from before certificates moves its pin to the identity that
+//! certifies that key (`kex_auth_judge`).
+//!
 //! The keys and the pins are the application's, behind [`P2pKexIdentity`]; this module only
 //! decides. A peer with no pin that sends no signature (an account with no identity key) still
 //! connects, as [`PeerKexIdentity::Unsigned`]. A peer with a pin must sign with the pinned key.
 
+use super::kex_auth_device::device_transcript_message;
 use crate::proto::peer::p2p_seal_binding::P2pSealContext;
 use crate::proto::remote::Ticket;
-use citadel_io::ErrorCode;
 use citadel_types::crypto::SigAlgorithm;
 use citadel_types::proto::{SessionSecuritySettings, UdpMode};
 use citadel_user::account_signing_key::AccountSigningKey;
+use citadel_user::device_cert::{DeviceCertificate, DeviceId, RevocationList};
 use citadel_user::serialization::SyncIO;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
 use std::sync::Arc;
 
-/// The domain every transcript signature is made under.
+/// The domain every transcript signature by the identity key itself is made under.
 pub const KEX_TRANSCRIPT_DOMAIN: &[u8] = b"citadel-p2p-kex-v1";
+/// The domain every transcript signature by a certified device is made under.
+pub const KEX_DEVICE_DOMAIN: &[u8] = b"citadel-p2p-kex-v2";
 
-/// One stage's signature and the identity key that made it.
+/// One stage's signature and the identity it speaks for.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct KexAuth {
-    /// The signer's encoded ML-DSA-65 identity public key.
+    /// The account's encoded ML-DSA-65 identity public key: the key peers pin.
     pub identity_key: Vec<u8>,
-    /// ML-DSA-65 (pure, empty context) over `KEX_TRANSCRIPT_DOMAIN ‖ 0x00 ‖ body`.
+    /// ML-DSA-65 (pure, empty context): by the identity key over `transcript_message(body)`
+    /// when `device` is `None`, otherwise by the certified device key over
+    /// `device_transcript_message`.
     pub signature: Vec<u8>,
+    /// The identity key's certificate for the device that signed, when it is not the identity.
+    pub device: Option<DeviceCertificate>,
+    /// The identity's freshest revocation list the sender knows; it verifies on its own.
+    pub revocations: Option<RevocationList>,
 }
 
 /// The stage a signature is for, with the digests its transcript covers.
@@ -72,13 +96,16 @@ pub trait P2pKexIdentity: Send + Sync {
     fn sign(&self, local_cid: u64, body: &[u8]) -> Option<KexAuth>;
     /// The identity key `local_cid` pinned for `peer_cid`, if any.
     fn pinned_key(&self, local_cid: u64, peer_cid: u64) -> Option<Vec<u8>>;
-    /// `peer_cid` signed with a verified key and had no pin: pin it, durably. The exchange goes
-    /// on, and is reported verified, only once this resolves `Ok`; an `Err` refuses it.
-    fn pin_first_key(
+    /// The freshest revocation list `local_cid` verified for `peer_cid`'s pinned identity.
+    fn revocations(&self, local_cid: u64, peer_cid: u64) -> Option<RevocationList>;
+    /// Keep `update` for `peer_cid`, durably: its first verified identity, a pin moved from a
+    /// device key to the identity that certifies it, or a fresher revocation list. The exchange
+    /// goes on, and is reported verified, only once this resolves `Ok`; an `Err` refuses it.
+    fn save_pin(
         &self,
         local_cid: u64,
         peer_cid: u64,
-        identity_key: &[u8],
+        update: &PinUpdate,
     ) -> BoxFuture<'static, Result<(), String>>;
     /// `peer_cid` signed with a verified key other than its pin. The exchange is refused; the
     /// pin stays until the person accepts the presented key.
@@ -88,11 +115,26 @@ pub trait P2pKexIdentity: Send + Sync {
 /// How a node holds its [`P2pKexIdentity`].
 pub type P2pKexIdentities = Arc<dyn P2pKexIdentity>;
 
+/// What [`P2pKexIdentity::save_pin`] keeps for a peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinUpdate {
+    /// The identity key to pin.
+    pub identity_key: Vec<u8>,
+    /// The device key pinned before, which certified this identity's key: a migration.
+    pub replaces: Option<Vec<u8>>,
+    /// The identity's freshest verified revocation list, to keep with the pin.
+    pub revocations: Option<RevocationList>,
+}
+
 /// What a P2P channel's key exchange proved about the peer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeerKexIdentity {
-    /// The peer's stage was signed by this identity key, which is the one pinned for it.
-    Signed { identity_key: Vec<u8> },
+    /// The peer's stage was signed for this identity key, the one pinned for it: by the key
+    /// itself (`device: None`) or by the certified device named.
+    Signed {
+        identity_key: Vec<u8>,
+        device: Option<DeviceId>,
+    },
     /// The peer sent no signature and has no pin, or this node holds no identity port.
     Unsigned,
 }
@@ -147,106 +189,42 @@ pub fn transcript_message(body: &[u8]) -> Vec<u8> {
 }
 
 impl KexAuth {
-    /// `key`'s signature over `KEX_TRANSCRIPT_DOMAIN ‖ 0x00 ‖ body`, naming its public key: what
-    /// [`P2pKexIdentity::sign`] returns for an account signing with its own key
-    /// (`citadel_user::account_signing_key`, which signs nothing outside this domain).
-    pub fn sign_with(key: &AccountSigningKey, body: &[u8]) -> Self {
+    /// The identity key's own signature over `transcript_message(body)`: what
+    /// [`P2pKexIdentity::sign`] returns on the device that holds the identity key, and on an
+    /// account from before certificates. `revocations` is the identity's current list, if any.
+    pub fn sign_with(
+        key: &AccountSigningKey,
+        revocations: Option<RevocationList>,
+        body: &[u8],
+    ) -> Self {
         Self {
             identity_key: key.public_key(),
             signature: key.sign(&transcript_message(body)),
+            device: None,
+            revocations,
         }
     }
 }
 
-/// Whether `auth` is a valid signature over `body` by the key it names.
-pub fn verify(auth: &KexAuth, body: &[u8]) -> Result<(), String> {
-    citadel_pqcrypto::signature_verify(
-        transcript_message(body),
-        &auth.signature,
-        &auth.identity_key,
-        SigAlgorithm::MlDsa65,
-    )
-    .map_err(|err| err.into_string())
-}
-
-/// What [`judge`] found, before the port records anything.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Judged {
-    /// Signed by the pinned key.
-    Pinned(Vec<u8>),
-    /// Signed by a valid key, and nothing was pinned.
-    FirstSeen(Vec<u8>),
-    /// Signed by a valid key other than the pinned one.
-    Changed(Vec<u8>),
-    /// Unsigned, with nothing pinned.
-    Unsigned,
-}
-
-/// A stage that may not build a link.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
-    BadSignature(String),
-    MissingSignature,
-}
-
-/// The decision, pure: a signature is checked before any pin is consulted, so a stage that does
-/// not verify can neither pin a key nor report a changed one.
-pub(crate) fn judge(
-    pinned: Option<&[u8]>,
-    auth: Option<&KexAuth>,
-    body: &[u8],
-) -> Result<Judged, Refused> {
-    let Some(auth) = auth else {
-        return match pinned {
-            Some(_) => Err(Refused::MissingSignature),
-            None => Ok(Judged::Unsigned),
-        };
+/// Whether `auth` is a valid signature over `body` for the identity it names: by that key, or by
+/// a device it certified. Returns the certificate the signature was checked under, if any.
+pub fn verify<'a>(auth: &'a KexAuth, body: &[u8]) -> Result<Option<&'a DeviceCertificate>, String> {
+    let (message, signer) = match &auth.device {
+        None => (transcript_message(body), &auth.identity_key),
+        Some(certificate) => {
+            certificate
+                .verify(&auth.identity_key)
+                .map_err(|err| format!("device certificate: {err}"))?;
+            let message = device_transcript_message(body, &auth.identity_key, certificate);
+            (message, &certificate.device_key)
+        }
     };
-    verify(auth, body).map_err(Refused::BadSignature)?;
-    let presented = auth.identity_key.clone();
-    Ok(match pinned {
-        None => Judged::FirstSeen(presented),
-        Some(pin) if pin == presented.as_slice() => Judged::Pinned(presented),
-        Some(_) => Judged::Changed(presented),
-    })
+    citadel_pqcrypto::signature_verify(message, &auth.signature, signer, SigAlgorithm::MlDsa65)
+        .map_err(|err| err.into_string())?;
+    Ok(auth.device.as_ref())
 }
 
-/// The peer's stage, checked and recorded through the port. `Err` is the refusal's error text
-/// for the kernel and the peer. Awaits the port, so it is called with no state held.
-pub(crate) async fn authenticate(
-    port: Option<&P2pKexIdentities>,
-    local_cid: u64,
-    peer_cid: u64,
-    auth: Option<&KexAuth>,
-    body: &[u8],
-) -> Result<PeerKexIdentity, String> {
-    let Some(port) = port else {
-        return Ok(PeerKexIdentity::Unsigned);
-    };
-    let pinned = port.pinned_key(local_cid, peer_cid);
-    match judge(pinned.as_deref(), auth, body) {
-        Ok(Judged::Pinned(identity_key)) => Ok(PeerKexIdentity::Signed { identity_key }),
-        Ok(Judged::FirstSeen(identity_key)) => {
-            match port.pin_first_key(local_cid, peer_cid, &identity_key).await {
-                Ok(()) => Ok(PeerKexIdentity::Signed { identity_key }),
-                Err(why) => Err(
-                    citadel_io::error!(ErrorCode::P2pKexPinNotSaved, peer_cid, why).into_string(),
-                ),
-            }
-        }
-        Ok(Judged::Unsigned) => Ok(PeerKexIdentity::Unsigned),
-        Ok(Judged::Changed(presented)) => {
-            port.peer_key_changed(local_cid, peer_cid, &presented);
-            Err(citadel_io::error!(ErrorCode::P2pKexPeerKeyChanged, peer_cid).into_string())
-        }
-        Err(Refused::MissingSignature) => {
-            Err(citadel_io::error!(ErrorCode::P2pKexSignatureMissing, peer_cid).into_string())
-        }
-        Err(Refused::BadSignature(why)) => {
-            Err(citadel_io::error!(ErrorCode::P2pKexSignatureInvalid, peer_cid, why).into_string())
-        }
-    }
-}
+pub(crate) use super::kex_auth_judge::authenticate;
 
 /// This side's signature for its stage: every stage is signed when this account has an
 /// identity key, whichever side it is.

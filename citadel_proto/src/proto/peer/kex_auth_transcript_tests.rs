@@ -2,7 +2,7 @@
 //! field on the wire.
 
 use super::super::*;
-use super::{checked, context, port, refused_with, Key, Store, ALICE, BOB};
+use super::{checked, context, port, refused_with, ErrorCode, Key, Store, ALICE, BOB};
 use crate::proto::misc::session_security_settings::{
     default_session_security_settings, DEFAULT_SESSION_CRYPTO_PARAMS,
 };
@@ -118,7 +118,8 @@ fn a_relay_that_swaps_the_responders_reply_is_refused() {
     assert_eq!(
         honest,
         Ok(PeerKexIdentity::Signed {
-            identity_key: bob.public()
+            identity_key: bob.public(),
+            device: None,
         })
     );
 }
@@ -147,7 +148,10 @@ fn the_signature_covers_every_field_of_the_transcript() {
         stage1: [2; 32],
     };
     let auth = key.sign(&transcript_body(&context(), &stage));
-    assert_eq!(verify(&auth, &transcript_body(&context(), &stage)), Ok(()));
+    assert_eq!(
+        verify(&auth, &transcript_body(&context(), &stage)),
+        Ok(None)
+    );
     let with = |change: &dyn Fn(&mut P2pSealContext)| {
         let mut changed = context();
         change(&mut changed);

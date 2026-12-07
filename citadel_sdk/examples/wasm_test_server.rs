@@ -20,6 +20,8 @@ use citadel_sdk::test_common::BROWSER_STUN_SERVERS;
 use std::net::SocketAddr;
 
 const WS_PORT: u16 = 25522;
+/// The WebTransport listener's UDP port (`wasm_c2s_webtransport`).
+const WT_PORT: u16 = 25524;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,6 +35,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tcp_addr: SocketAddr = "127.0.0.1:25521".parse()?;
     let ws_addr: SocketAddr = format!("127.0.0.1:{WS_PORT}").parse()?;
 
+    // A fresh self-signed certificate per run. Chrome is told to accept exactly its key, by the
+    // SPKI hash printed below (`--ignore-certificate-errors-spki-list`, see Makefile.toml).
+    let wt_cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
+    let spki_sha256 = sha256::digest(
+        rcgen::PublicKeyData::subject_public_key_info(&wt_cert.signing_key).as_slice(),
+    );
+
     let kernel = ClientConnectListenerKernel::<_, _, StackedRatchet>::new(|conn| async move {
         log::info!("WASM client connected: cid={}", conn.cid);
         Ok(())
@@ -42,18 +51,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_link_manager(LinkManagerMode::Legacy)
         .with_node_type(NodeType::Server(tcp_addr))
         .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
+        .with_direct_path(citadel_sdk::prelude::PRODUCTION_DIRECT_PATH_POLICY)
         .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
         .with_path_policy(citadel_sdk::test_common::localhost_path_policy())
         .with_server_limits(citadel_sdk::test_common::localhost_server_limits())
         .with_server_keep_alive(citadel_sdk::test_common::localhost_keep_alive())
         .with_websocket_listener(ws_addr)
+        .with_webtransport_listener(webtransport_listen(&wt_cert)?)
         .build(kernel)?;
 
     eprintln!("WASM test server listening on ws://127.0.0.1:{WS_PORT}");
     println!("{{\"ws_addr\": \"127.0.0.1:{WS_PORT}\"}}");
+    println!("{{\"wt_spki_sha256_hex\": \"{spki_sha256}\"}}");
 
     server.await?;
     Ok(())
+}
+
+fn webtransport_listen(
+    cert: &rcgen::CertifiedKey<rcgen::KeyPair>,
+) -> Result<WebTransportListen, Box<dyn std::error::Error>> {
+    Ok(WebTransportListen {
+        addr: format!("127.0.0.1:{WT_PORT}").parse()?,
+        certificate_chain_der: vec![cert.cert.der().to_vec()],
+        private_key_pkcs8_der: cert.signing_key.serialize_der(),
+        // Test values: noticed within the browser test's deadline.
+        timings: WebTransportTimings {
+            keep_alive: std::time::Duration::from_secs(2),
+            max_idle: std::time::Duration::from_secs(10),
+        },
+    })
 }
 
 /// Answers every STUN binding request with the sender's address (RFC 5389 §7.3).

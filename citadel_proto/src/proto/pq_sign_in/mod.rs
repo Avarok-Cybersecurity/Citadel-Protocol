@@ -12,8 +12,12 @@
 
 pub(crate) mod admission;
 pub(crate) mod admit;
+mod answer;
 mod challenge;
 pub(crate) mod connect;
+pub(crate) mod device;
+mod devices;
+pub(crate) mod enrol;
 pub(crate) mod manage;
 mod packets;
 pub(crate) mod presence;
@@ -37,6 +41,7 @@ mod tests_wire_recovery;
 
 use crate::auth::AuthenticationRequest;
 use crate::error::NetworkError;
+use crate::proto::node_request::NewDeviceAsk;
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
 use crate::proto::session::HdpSessionInitMode;
 use crate::proto::state_container::StateContainerInner;
@@ -58,6 +63,7 @@ pub(crate) fn store_offered<R: Ratchet>(
                 admission: None,
                 resume: None,
                 resume_lifetime_s: None,
+                device: None,
             });
         }
         HdpSessionInitMode::Connect(AuthenticationRequest::SignIn { factors, .. }) => {
@@ -68,6 +74,7 @@ pub(crate) fn store_offered<R: Ratchet>(
                 admission: factors.admission.clone().map(AdmissionToken::new),
                 resume: factors.resume.clone(),
                 resume_lifetime_s: factors.resume_lifetime_s,
+                device: factors.device.clone(),
             });
         }
         HdpSessionInitMode::Register(_, _, _, password, admission, recovery_domain) => {
@@ -75,13 +82,16 @@ pub(crate) fn store_offered<R: Ratchet>(
             state.register_state.pq.admission = admission.clone();
             state.register_state.pq.recovery_domain = recovery_domain.clone();
         }
-        HdpSessionInitMode::Recover(_, _, ask) => {
+        HdpSessionInitMode::NewDevice(_, _, NewDeviceAsk::Recover(ask)) => {
             state.register_state.pq.recover.ask = Some(recover::state::RecoverAsk {
                 username: ask.username.clone(),
                 phrase: ask.phrase.clone(),
                 device_label: ask.device_label.clone(),
                 admission: ask.admission.clone().map(AdmissionToken::new),
             });
+        }
+        HdpSessionInitMode::NewDevice(_, _, NewDeviceAsk::Enrol(ask)) => {
+            state.register_state.pq.enrol.ask = Some(ask.clone());
         }
         HdpSessionInitMode::Connect(AuthenticationRequest::Passwordless { .. }) => {}
     }

@@ -38,6 +38,7 @@ use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
 use crate::proto::peer::message_group::{MessageGroup, MessageGroupPeer};
 use crate::proto::peer::peer_crypt::KeyExchangeProcess;
 use crate::proto::remote::Ticket;
+use crate::proto::session_map::SessionKey;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::time::Duration;
 use citadel_io::time::{delay_queue, DelayQueue};
@@ -50,6 +51,7 @@ use citadel_types::proto::{
     VirtualObjectMetadata,
 };
 use citadel_user::backend::PersistenceHandler;
+use citadel_user::device_cert::DeviceId;
 use citadel_user::serialization::SyncIO;
 use futures::task::AtomicWaker;
 use futures::task::{Context, Poll};
@@ -88,17 +90,10 @@ pub struct CitadelNodePeerLayerInner<R: Ratchet> {
 #[derive(Default)]
 struct SharedInner {
     observed_postings: HashMap<u64, HashMap<Ticket, TrackedPosting>>,
-    /// Each cid's current session, by its `init_time`, recorded as it is admitted. A CID is
-    /// permanent, so a session that replaces another is admitted under the same cid while the
-    /// replaced one's shutdown is still to run on its own task; that shutdown acts on the cid's
-    /// state only while its session is still the current one.
-    admitted: HashMap<u64, Instant>,
+    /// Each cid's live sessions, one per device, by `init_time`, recorded as they are admitted
+    /// (see `incarnations`).
+    admitted: crate::proto::peer::incarnations::Incarnations,
     delay_queue: DelayQueue<(u64, Ticket)>,
-}
-
-/// Whether the session `incarnation` names is `cid`'s current one.
-fn is_current(admitted: &HashMap<u64, Instant>, cid: u64, incarnation: Instant) -> bool {
-    admitted.get(&cid) == Some(&incarnation)
 }
 
 // message group byte map key layout:
@@ -158,6 +153,9 @@ pub struct TrackedPosting {
     pub(crate) signal: PeerSignal,
     pub(crate) key: delay_queue::Key,
     pub(crate) crossing: Crossing,
+    /// The device whose session posted it: the answer goes back to that session, not to
+    /// whichever device of the account is signed in.
+    pub(crate) origin: DeviceId,
     pub(crate) on_timeout: Box<dyn PeerLayerTimeoutFunction>,
 }
 
@@ -184,14 +182,17 @@ pub enum Answer {
 }
 
 impl<R: Ratchet> CitadelNodePeerLayerInner<R> {
-    /// Whether `incarnation` is `cid`'s current session (see `SharedInner::admitted`).
-    pub(crate) fn is_current_session(&self, cid: u64, incarnation: Instant) -> bool {
-        is_current(&self.inner.read().admitted, cid, incarnation)
+    /// Whether `incarnation` is current and no other device's session of `cid` is live: the
+    /// session whose end ends the account's presence here.
+    pub(crate) fn is_last_live_session(&self, cid: u64, incarnation: Instant) -> bool {
+        let shared = self.inner.read();
+        shared.admitted.is_current(cid, incarnation)
+            && !shared.admitted.others_live(cid, incarnation)
     }
 
-    /// `cid`'s current session, if one is admitted.
+    /// `cid`'s most recently admitted live session, if one is admitted.
     pub(crate) fn current_session(&self, cid: u64) -> Option<Instant> {
-        self.inner.read().admitted.get(&cid).copied()
+        self.inner.read().admitted.newest(cid)
     }
 }
 
@@ -200,12 +201,14 @@ impl TrackedPosting {
         signal: PeerSignal,
         key: delay_queue::Key,
         crossing: Crossing,
+        origin: DeviceId,
         on_timeout: impl FnOnce(PeerSignal) + SyncContextRequirements,
     ) -> Self {
         Self {
             signal,
             key,
             crossing,
+            origin,
             on_timeout: Box::new(on_timeout),
         }
     }
@@ -238,19 +241,16 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
         }
     }
 
-    /// `incarnation` (a session's `init_time`) is now `cid`'s session. Called as the session is
-    /// admitted, under the session manager's lock, with its insert into the session map.
-    pub fn admit(&self, cid: u64, incarnation: Instant) {
-        let _ = self.shared.write().admitted.insert(cid, incarnation);
+    /// `incarnation` (a session's `init_time`) is now `device`'s session of `cid`. Called as the
+    /// session is admitted, under the session manager's lock, with its insert into the session
+    /// map.
+    pub fn admit(&self, cid: u64, device: DeviceId, incarnation: Instant) {
+        self.shared.write().admitted.admit(cid, device, incarnation);
     }
 
-    /// The end of `incarnation`'s shutdown: `cid` has no current session, unless a newer one
-    /// was admitted meanwhile.
+    /// The end of `incarnation`'s shutdown: it is no longer one of `cid`'s live sessions.
     pub fn retire(&self, cid: u64, incarnation: Instant) {
-        let mut shared = self.shared.write();
-        if is_current(&shared.admitted, cid, incarnation) {
-            let _ = shared.admitted.remove(&cid);
-        }
+        self.shared.write().admitted.retire(cid, incarnation);
     }
 
     pub async fn create_executor(&self) -> CitadelNodePeerLayerExecutor {
@@ -298,7 +298,7 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
     /// session ending is not leaving (see `group_retention::on_owner_departure`).
     #[allow(unused_results)]
     ///
-    /// Only the cid's current session releases them: one that a newer session replaced would
+    /// Only the cid's last live session releases them, and only while it is current: one that a newer session replaced would
     /// otherwise take that session's postings with it, and every PostConnect it then made failed
     /// ("Unable to find session_cid in observed_posting", and the peer's accept: "Tracked posting
     /// ... does not exist").
@@ -311,8 +311,12 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
             let mut this = self.inner.write().await;
             {
                 let mut shared = this.inner.write();
-                if !is_current(&shared.admitted, session_cid, incarnation) {
+                if !shared.admitted.is_current(session_cid, incarnation) {
                     log::trace!(target: "citadel", "Session {session_cid} ended after a newer one was admitted; its peer-layer state stays");
+                    return Ok(());
+                }
+                if shared.admitted.others_live(session_cid, incarnation) {
+                    log::trace!(target: "citadel", "A session of {session_cid} ended while another device's is live; the account's peer-layer state stays");
                     return Ok(());
                 }
                 shared.observed_postings.remove(&session_cid);
@@ -715,12 +719,12 @@ impl<R: Ratchet> CitadelNodePeerLayerInner<R> {
     /// crossing one to find within [`SIMULTANEOUS_DEREGISTER_WINDOW`].
     pub async fn post_deregistration(
         &self,
-        session_cid: u64,
+        session: SessionKey,
         ticket: Ticket,
         peer_conn_type: PeerConnectionType,
     ) {
         self.insert_tracked_posting(
-            session_cid,
+            session,
             SIMULTANEOUS_DEREGISTER_WINDOW,
             ticket,
             PeerSignal::DeregistrationSuccess { peer_conn_type },
@@ -776,19 +780,21 @@ impl<R: Ratchet> CitadelNodePeerLayerInner<R> {
     #[allow(unused_results)]
     pub async fn insert_tracked_posting(
         &self,
-        session_cid: u64,
+        origin: SessionKey,
         timeout: Duration,
         ticket: Ticket,
         signal: PeerSignal,
         crossing: Crossing,
         on_timeout: impl FnOnce(PeerSignal) + SyncContextRequirements,
     ) {
+        let session_cid = origin.cid;
         let mut this = self.inner.write();
         let delay_key = this.delay_queue.insert((session_cid, ticket), timeout);
         log::trace!(target: "citadel", "Creating TrackedPosting {session_cid} (Ticket: {ticket})");
 
         if let Some(map) = this.observed_postings.get_mut(&session_cid) {
-            let tracked_posting = TrackedPosting::new(signal, delay_key, crossing, on_timeout);
+            let tracked_posting =
+                TrackedPosting::new(signal, delay_key, crossing, origin.device, on_timeout);
             map.insert(ticket, tracked_posting);
 
             std::mem::drop(this);
@@ -820,20 +826,21 @@ impl<R: Ratchet> CitadelNodePeerLayerInner<R> {
         ticket: Ticket,
         peer_cid: u64,
         answer: Answer,
-    ) -> Option<PeerSignal> {
+    ) -> Option<(PeerSignal, DeviceId)> {
         let consumed = self.remove_tracked_posting_inner(session_cid, ticket)?;
-        if answer == Answer::Accepts && matches!(consumed, PeerSignal::PostConnect { .. }) {
+        if answer == Answer::Accepts && matches!(consumed.0, PeerSignal::PostConnect { .. }) {
             self.remove_pending_post_connect_owned_by(session_cid, peer_cid);
             self.remove_pending_post_connect_owned_by(peer_cid, session_cid);
         }
         Some(consumed)
     }
 
+    /// The posting's signal and the device that posted it.
     pub fn remove_tracked_posting_inner(
         &mut self,
         session_cid: u64,
         ticket: Ticket,
-    ) -> Option<PeerSignal> {
+    ) -> Option<(PeerSignal, DeviceId)> {
         log::trace!(target: "citadel", "Removing tracked posting for {session_cid} (ticket: {ticket})");
         let mut this = self.inner.write();
         if let Some(active_postings) = this.observed_postings.get_mut(&session_cid) {
@@ -842,7 +849,7 @@ impl<R: Ratchet> CitadelNodePeerLayerInner<R> {
                 let _ = this.delay_queue.remove(&active_posting.key);
                 std::mem::drop(this);
                 self.waker.wake();
-                Some(active_posting.signal)
+                Some((active_posting.signal, active_posting.origin))
             } else {
                 log::warn!(target: "citadel", "Tracked posting for {session_cid} (ticket: {ticket}) does not exist since key for ticket does not exist");
                 None
@@ -1210,6 +1217,7 @@ mod tests {
                     post_connect_signal(a, b, ticket_a),
                     key_a,
                     Crossing::Open,
+                    citadel_user::device_cert::FIRST_DEVICE,
                     |_| {},
                 ),
             );
@@ -1222,6 +1230,7 @@ mod tests {
                     post_connect_signal(b, a, ticket_b),
                     key_b,
                     Crossing::Open,
+                    citadel_user::device_cert::FIRST_DEVICE,
                     |_| {},
                 ),
             );
@@ -1261,6 +1270,7 @@ mod tests {
                     post_connect_signal(a, b, ticket_ab),
                     k1,
                     Crossing::Open,
+                    citadel_user::device_cert::FIRST_DEVICE,
                     |_| {},
                 ),
             );
@@ -1270,6 +1280,7 @@ mod tests {
                     post_connect_signal(a, c, ticket_ac),
                     k2,
                     Crossing::Open,
+                    citadel_user::device_cert::FIRST_DEVICE,
                     |_| {},
                 ),
             );
@@ -1308,6 +1319,7 @@ mod tests {
                     post_connect_signal(b, a, ticket_b),
                     key,
                     Crossing::Open,
+                    citadel_user::device_cert::FIRST_DEVICE,
                     |_| {},
                 ),
             );

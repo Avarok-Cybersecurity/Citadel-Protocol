@@ -65,6 +65,13 @@ impl OutboundPrimaryStreamSender {
         Ok(())
     }
 
+    /// Waits until the writer has flushed everything queued before this call. False when the
+    /// writer is gone, which leaves what was queued unsent.
+    pub async fn flushed(&self) -> bool {
+        let (ack_tx, ack_rx) = citadel_io::tokio::sync::oneshot::channel();
+        self.send_flush(ack_tx).is_ok() && ack_rx.await.is_ok()
+    }
+
     fn send(&self, packet: OutboundPacket) -> Result<(), SendError<OutboundPacket>> {
         let len = packet.body_len();
         if let Some(budget) = &self.1 {

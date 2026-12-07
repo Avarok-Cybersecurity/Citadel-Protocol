@@ -22,6 +22,9 @@ pub enum ManagementMessage {
     EnrolChallenge(EnrolChallenge),
     EnrolProof(EnrolProof),
     Done(ManagementDone),
+    /// A device change: one request, one reply.
+    Devices(super::DeviceRequest),
+    DevicesDone(super::DeviceReply),
 }
 
 /// C→S.

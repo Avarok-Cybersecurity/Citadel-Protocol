@@ -1227,6 +1227,14 @@ pub enum ErrorCode {
     #[form = "The server predates group relay options (ephemeral delivery, message limits) and would ignore them; the group was not created"]
     GroupRelayOptionsUnsupported = 393,
 
+    // --- citadel_sdk: direct-path policy ---
+    /// A node was built without a direct-path policy; there is no default one.
+    #[form = "A node requires a direct-path policy (NodeBuilder::with_direct_path); there is no default"]
+    NodeDirectPathMissing = 394,
+    /// The node's direct-path policy cannot hold a path on this platform (reason).
+    #[form = "The direct-path policy cannot hold a path: {}"]
+    NodeDirectPathInvalid = 395,
+
     // --- citadel_crypt / citadel_proto: negotiated key epochs ---
     /// A key profile asks for a layer count a stacked ratchet cannot carry (requested layers).
     #[form = "A key profile asks for {} ratchet layers; a ratchet carries 1 to 254"]
@@ -1398,6 +1406,10 @@ pub enum ErrorCode {
     /// timeout ms).
     #[form = "A keep-alive interval of {} ms needs a longer timeout than {} ms, and must not be zero"]
     KeepAlivePolicyInvalid = 553,
+    /// An account a browser signs in names its server by an address the browser cannot dial
+    /// (cid, address): it was made over TCP, and its server has not told it a WebSocket URL.
+    #[form = "Account {} reaches its server at {} over TCP, which a browser cannot dial, and the server has told it no WebSocket URL; sign in once with the installed agent to a server that advertises one, or register in the browser"]
+    NoWebEndpoint = 554,
 
     // --- P2P key exchanges signed by each account's identity key ---
     /// A peer's key-exchange stage carries a signature that does not verify (peer cid, why).
@@ -1413,6 +1425,32 @@ pub enum ErrorCode {
     /// is reported verified (peer cid, why).
     #[form = "Peer {}'s identity key could not be pinned: {}; nothing was built"]
     P2pKexPinNotSaved = 663,
+    /// A peer's key exchange is signed by a device its identity revoked (peer cid, device id).
+    #[form = "Peer {}'s device {} was revoked by its identity key; nothing was built"]
+    P2pKexDeviceRevoked = 690,
+    /// A peer's key exchange carries a revocation list its identity key did not make (peer cid,
+    /// why).
+    #[form = "Peer {}'s key exchange carries a revocation list that does not verify: {}; nothing was built"]
+    P2pKexRevocationsInvalid = 691,
+
+    // --- Per-device bundles: enrolment, device sign-in, published revocations ---
+    /// A device enrolment whose grant is unknown, used, expired, for another device or key, or
+    /// whose device-key signature does not verify. Which one is never said.
+    #[form = "The device enrolment was refused"]
+    DeviceEnrolmentRefused = 692,
+    /// The account already holds the most devices and pending enrolments it may (the limit).
+    #[form = "The account already has {} devices and pending enrolments; revoke one first"]
+    DeviceRosterFull = 693,
+    /// The account's sign-in policy needs a knowledge factor as well as possession, so a device
+    /// alone may neither be enrolled nor sign in.
+    #[form = "This account's sign-in policy needs its password and a security key; a device alone cannot sign in"]
+    DeviceSignInNeedsMoreFactors = 694,
+    /// A published revocation list was refused (why).
+    #[form = "The revocation list was refused: {}"]
+    DeviceRevocationsRefused = 695,
+    /// A device change was asked of a session that did not sign in to the whole account.
+    #[form = "Devices are managed only from a session signed in to the whole account"]
+    DeviceOpNeedsFullSession = 696,
 
     // --- citadel_sdk: whether a server allows transient accounts ---
     /// `NodeBuilder::with_transient_accounts` was called on a node that is not a server.

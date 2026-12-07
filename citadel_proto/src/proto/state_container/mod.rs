@@ -93,7 +93,7 @@ pub(crate) mod includes {
     pub(crate) use crate::proto::peer::group_channel::{GroupBroadcastPayload, GroupChannel};
     pub(crate) use crate::proto::peer::p2p_conn_handler::DirectP2PRemote;
     pub(crate) use crate::proto::remote::{NodeRemote, Ticket};
-    pub(crate) use crate::proto::session::{SessionRequest, SessionState, UserMessage};
+    pub(crate) use crate::proto::session::{SessionState, UserMessage};
     pub(crate) use crate::proto::session_queue_handler::SessionQueueWorkerHandle;
     pub(crate) use crate::proto::state_subcontainers::connect_state_container::ConnectState;
     pub(crate) use crate::proto::state_subcontainers::deregister_state_container::DeRegisterState;
@@ -420,6 +420,11 @@ pub struct VirtualConnection<R: Ratchet> {
     /// performs this teardown; `Some` on the server, which does and which holds
     /// both sessions when it forges the pair.
     pub peer_session_init_time: Option<Instant>,
+    /// The device of the session this vConn points AT, on the server, which forges both ends
+    /// of a route and so knows both sessions; `None` on endpoints. With the peer's CID, the
+    /// session a relayed packet or signal on this route goes to: several devices of the peer's
+    /// account may be signed in, and only this one is on the route.
+    pub peer_device: Option<citadel_user::device_cert::DeviceId>,
     /// The accept that forged this route, on the server; `None` on endpoints.
     pub(crate) forged: Option<relay_route::ForgedRoute>,
 }
@@ -438,6 +443,9 @@ pub struct EndpointChannelContainer<R: Ratchet> {
     pub(crate) p2p_path: P2pPathCell,
     /// Messages sent over the direct route and not yet acknowledged, re-sent when that route ends.
     pub(crate) direct_journal: citadel_io::Mutex<DirectJournal>,
+    /// The direct route under probe (a candidate not yet carrying traffic, or the promoted
+    /// route), where probes are answered and answers delivered. See `peer::direct_probe`.
+    pub(crate) direct_probe: Option<crate::proto::peer::direct_probe_link::DirectProbeLink>,
     pub(crate) ratchet_manager: ProtocolRatchetManager<R>,
     pub(crate) channel_signal: Option<NodeResult<R>>,
     to_ordered_local_channel:

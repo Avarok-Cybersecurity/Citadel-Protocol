@@ -9,9 +9,23 @@ use std::net::{TcpListener, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
 
+/// A listener the caller bound before the node starts, taken once by the node's bind. Holding the
+/// socket from the caller's bind onward means no other process can take the port in between.
+pub type PresetTcpListener = Arc<Mutex<Option<citadel_io::tokio::net::TcpListener>>>;
+
+fn preset_from_std(listener: TcpListener) -> Result<PresetTcpListener, NetworkError> {
+    listener.set_nonblocking(true)?;
+    let listener = citadel_io::tokio::net::TcpListener::from_std(listener)?;
+    Ok(preset_from_tokio(listener))
+}
+
+fn preset_from_tokio(listener: citadel_io::tokio::net::TcpListener) -> PresetTcpListener {
+    Arc::new(Mutex::new(Some(listener)))
+}
+
 /// Config for ordered reliable transport without encryption (TCP).
 pub struct NativeOrderedReliableConfig {
-    pub listener: Option<Arc<Mutex<Option<citadel_io::tokio::net::TcpListener>>>>,
+    pub listener: Option<PresetTcpListener>,
 }
 
 impl NativeOrderedReliableConfig {
@@ -29,8 +43,9 @@ impl NativeOrderedReliableConfig {
 
     /// Creates config from a preset [`std::net::TcpListener`].
     pub fn from_std_listener(listener: TcpListener) -> Result<Self, NetworkError> {
-        listener.set_nonblocking(true)?;
-        Self::from_tokio_listener(citadel_io::tokio::net::TcpListener::from_std(listener)?)
+        Ok(Self {
+            listener: Some(preset_from_std(listener)?),
+        })
     }
 
     /// Creates config from a preset tokio [`TcpListener`](citadel_io::tokio::net::TcpListener).
@@ -38,7 +53,7 @@ impl NativeOrderedReliableConfig {
         listener: citadel_io::tokio::net::TcpListener,
     ) -> Result<Self, NetworkError> {
         Ok(Self {
-            listener: Some(Arc::new(Mutex::new(Some(listener)))),
+            listener: Some(preset_from_tokio(listener)),
         })
     }
 }
@@ -68,6 +83,8 @@ pub struct NativeSecureConfig {
     pub interop: TLSQUICInterop,
     pub domain: TlsDomain,
     pub is_self_signed: bool,
+    /// Serve on this already-bound socket instead of binding the node's address.
+    pub listener: Option<PresetTcpListener>,
 }
 
 impl NativeSecureConfig {
@@ -79,6 +96,7 @@ impl NativeSecureConfig {
             interop,
             domain: None,
             is_self_signed: true,
+            listener: None,
         })
     }
 
@@ -106,7 +124,25 @@ impl NativeSecureConfig {
             interop,
             domain: Some(domain.into()),
             is_self_signed: false,
+            listener: None,
         })
+    }
+
+    /// Serves TLS on a [`std::net::TcpListener`] the caller already bound (for example to port 0),
+    /// instead of binding the server's address when the node starts.
+    pub fn with_std_listener(self, listener: TcpListener) -> Result<Self, NetworkError> {
+        Ok(Self {
+            listener: Some(preset_from_std(listener)?),
+            ..self
+        })
+    }
+
+    /// Like [`Self::with_std_listener`], for a tokio [`TcpListener`](citadel_io::tokio::net::TcpListener).
+    pub fn with_tokio_listener(self, listener: citadel_io::tokio::net::TcpListener) -> Self {
+        Self {
+            listener: Some(preset_from_tokio(listener)),
+            ..self
+        }
     }
 }
 
@@ -116,6 +152,7 @@ impl Clone for NativeSecureConfig {
             interop: self.interop.clone(),
             domain: self.domain.clone(),
             is_self_signed: self.is_self_signed,
+            listener: self.listener.clone(),
         }
     }
 }

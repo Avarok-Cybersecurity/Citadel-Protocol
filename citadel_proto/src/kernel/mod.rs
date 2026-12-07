@@ -80,7 +80,9 @@ pub struct KernelExecutorArguments<K, R: Ratchet, T: PlatformOps> {
     pub client_config: Option<T::ClientConfig>,
     pub kernel_executor_settings: KernelExecutorSettings,
     pub stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub turn_servers: Option<Vec<crate::proto::session::TurnServerConfig>>,
+    pub direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     pub max_security_level: citadel_types::crypto::MaxSecurityLevel,
     pub revfs_keys: Option<citadel_crypt::revfs_seal::RevfsKeys>,
     /// The accounts' identity keys and their pins of peers' keys, which sign and check every P2P
@@ -88,6 +90,8 @@ pub struct KernelExecutorArguments<K, R: Ratchet, T: PlatformOps> {
     pub p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
     pub server_only_session_init_settings: Option<ServerOnlySessionInitSettings>,
     pub websocket_listener: Option<citadel_io::WebSocketListen>,
+    /// A server's WebTransport listener and a client's WebTransport routes.
+    pub webtransport: citadel_io::WebTransportSetup,
     /// Pre-built listener for serverless server-role mode.
     /// When `Some`, `CitadelNode::init()` skips `T::bind()` and uses this listener.
     pub pre_built_listener: Option<T::Listener>,

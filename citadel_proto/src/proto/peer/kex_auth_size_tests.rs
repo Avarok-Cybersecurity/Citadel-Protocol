@@ -87,3 +87,43 @@ fn a_signed_ml_kem_1024_stage0_decodes_bounded_and_fits_a_frame_at_every_layer_c
         );
     }
 }
+
+/// A certified stage (its certificate naming a wake key) with a revocation list rides the same `PeerSignal::Kex` frame, through the
+/// bounded decoder, unchanged.
+#[test]
+fn a_certified_stage_crosses_the_wire_in_the_same_frame() {
+    use crate::proto::peer::kex_path::KexPath;
+    use crate::proto::peer::peer_crypt::KeyExchangeProcess;
+    use crate::proto::peer::peer_layer::{PeerConnectionType, PeerSignal};
+    let auth = super::device::phone_signs(Some(super::device::list(4, vec![[8; 16]; 32])));
+    let signal = PeerSignal::Kex {
+        peer_conn_type: PeerConnectionType::LocalGroupPeer {
+            session_cid: ALICE,
+            peer_cid: BOB,
+        },
+        kex_payload: KeyExchangeProcess::Stage0(
+            vec![7; 4],
+            crate::proto::misc::session_security_settings::default_session_security_settings(),
+            UdpMode::Disabled,
+            Ticket(3),
+        ),
+        sender_protocol_version: *crate::constants::PROTOCOL_VERSION,
+        path: Some(KexPath::default()),
+        auth: Some(auth.clone()),
+    };
+    let wire = signal.serialize_to_vector().unwrap();
+    match PeerSignal::deserialize_from_vector(&wire).expect("bounded decode") {
+        PeerSignal::Kex { auth: decoded, .. } => {
+            let wake = decoded
+                .as_ref()
+                .and_then(|a| a.device.as_ref()?.wake_key_digest);
+            assert_eq!(
+                wake,
+                Some([5; 32]),
+                "the certificate's wake digest crosses the wire"
+            );
+            assert_eq!(decoded, Some(auth))
+        }
+        other => panic!("not a Kex: {other:?}"),
+    }
+}

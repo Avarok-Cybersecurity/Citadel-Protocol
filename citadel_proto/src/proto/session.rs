@@ -62,6 +62,8 @@ use crate::proto::misc::dual_cell::DualCell;
 use crate::proto::misc::dual_late_init::DualLateInit;
 use crate::proto::misc::dual_rwlock::DualRwLock;
 use crate::proto::session_resume::HeldSessionResume;
+use crate::proto::session_send::{reject_pending_message, send_ratchet_message};
+use crate::proto::session_unsent::drain_after_stop;
 //use futures_codec::Framed;
 use crate::proto::disconnect_tracker::{DisconnectSignalTracker, DisconnectToken};
 use crate::proto::node_result::{ConnectFail, Disconnect, InternalServerError, NodeResult};
@@ -158,6 +160,13 @@ pub(crate) enum SessionEnd {
 }
 
 impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
+    /// This session's key in the session map, once it is admitted.
+    pub(crate) fn session_key(&self) -> Option<crate::proto::session_map::SessionKey> {
+        let cid = self.session_cid.get()?;
+        let device = self.device.get()?;
+        Some(crate::proto::session_map::SessionKey::new(cid, device))
+    }
+
     pub fn strong_count(&self) -> usize {
         #[cfg(not(feature = "multi-threaded"))]
         {
@@ -281,6 +290,9 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     /// account-level teardown: it would reset the session crypto and peer-layer state of the
     /// account's admitted session, which it shares.
     pub(super) admitted: DualCell<bool>,
+    /// The device this session signed in as, set with `admitted`: with its CID, the session's
+    /// key in the session map (`session_map`).
+    pub(super) device: DualRwLock<Option<citadel_user::device_cert::DeviceId>>,
     /// Server side: the resume tokens that show a later login to be this session's own client.
     pub(super) resume: DualRwLock<HeldSessionResume>,
     pub(super) dc_signal_sender: DualRwLock<Option<UnboundedSender<NodeResult<R>>>>,
@@ -295,13 +307,17 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     pub(super) client_config: T::ClientConfig,
     pub(super) hypernode_peer_layer: CitadelNodePeerLayer<R>,
     pub(super) stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub(super) turn_servers: Option<Vec<TurnServerConfig>>,
+    pub(super) direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     /// The most security layers this node builds a link with: every level read from the wire
     /// is checked against it before anything is built.
     pub(crate) max_security_level: citadel_types::crypto::MaxSecurityLevel,
     /// Server side: this server's path policy (see `proto::path_policy`). `None` on a client,
     /// and on a server built without one.
     pub(super) path_policy: Option<citadel_types::proto::PathPolicy>,
+    /// Server side: the WebSocket URL browsers reach this server at, told at connect.
+    pub(super) web_endpoint: Option<citadel_io::WebSocketEndpoint>,
     pub(super) init_time: Instant,
     /// When this login must have connected by: counted from when it began (the client's request,
     /// the server's accept), so the client's passes first.
@@ -326,6 +342,8 @@ pub struct CitadelSessionInner<R: Ratchet, T: PlatformOps> {
     pub(crate) group_send_window: std::sync::Arc<crate::proto::peer::group_send_window::SendWindow>,
     /// The streams this session runs over, one at a time (`proto::link::swap`).
     pub(crate) link: crate::proto::link::swap::SessionLink<T>,
+    /// What a deliberate stop still owes the stream (`proto::link::drain`).
+    pub(crate) outbound_drain: crate::proto::link::drain::OutboundDrain,
 }
 
 /// allows each session worker to check the state of the session
@@ -366,12 +384,12 @@ pub enum HdpSessionInitMode {
         Option<citadel_user::auth::pq::admission::AdmissionToken>,
         Option<String>,
     ),
-    /// A new device's recovery of an account (see `pq_sign_in::recover`), with the server's
-    /// WebSocket URL when it is reached through one.
-    Recover(
+    /// A new device's recovery of an account (`pq_sign_in::recover`) or enrolment in one
+    /// (`pq_sign_in::enrol`), with the server's WebSocket URL when it is reached through one.
+    NewDevice(
         SocketAddr,
         Option<citadel_io::WebSocketEndpoint>,
-        crate::proto::node_request::AccountRecovery,
+        crate::proto::node_request::NewDeviceAsk,
     ),
 }
 
@@ -393,7 +411,9 @@ pub(crate) struct SessionInitParams<R: Ratchet, T: PlatformOps> {
     // this is set only when a local client is attempting to start an outbound session
     pub client_only_settings: Option<ClientOnlySessionInitSettings<R>>,
     pub stun_servers: citadel_wire::stun_servers::StunServers,
+    /// When a direct P2P route is trusted, and when it is demoted to the server relay.
     pub turn_servers: Option<Vec<TurnServerConfig>>,
+    pub direct_path: crate::proto::peer::direct_probe::DirectPathPolicy,
     pub max_security_level: citadel_types::crypto::MaxSecurityLevel,
     pub revfs_keys: Option<citadel_crypt::revfs_seal::RevfsKeys>,
     pub p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
@@ -442,6 +462,9 @@ pub struct ServerOnlySessionInitSettings {
     /// How the server learns that a client has gone. `None` only on a node built without it,
     /// such as the server role of a serverless pair, which keeps the protocol's own window.
     pub keep_alive: Option<crate::proto::keep_alive_policy::KeepAlivePolicy>,
+    /// The WebSocket URL browsers reach this server at, told to each client at connect so an
+    /// account made over TCP can be continued from a browser. `None`: no browser endpoint.
+    pub web_endpoint: Option<citadel_io::WebSocketEndpoint>,
 }
 
 /// TURN server configuration for NAT traversal relay.
@@ -480,7 +503,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .map(|r| &r.init_mode)
         {
             Some(HdpSessionInitMode::Register(_, _, endpoint, _, _, _))
-            | Some(HdpSessionInitMode::Recover(_, endpoint, _)) => endpoint.clone(),
+            | Some(HdpSessionInitMode::NewDevice(_, endpoint, _)) => endpoint.clone(),
             _ => None,
         };
 
@@ -506,7 +529,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         }
                     }
 
-                    HdpSessionInitMode::Register(..) | HdpSessionInitMode::Recover(..) => {
+                    HdpSessionInitMode::Register(..) | HdpSessionInitMode::NewDevice(..) => {
                         (None, SessionState::NeedsRegister, None)
                     }
                 }
@@ -565,6 +588,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .unwrap_or(KEEP_ALIVE_TIMEOUT_NS);
         let stun_servers = session_init_params.stun_servers;
         let turn_servers = session_init_params.turn_servers;
+        let direct_path = session_init_params.direct_path;
         let max_security_level = session_init_params.max_security_level;
         let revfs_keys = session_init_params.revfs_keys;
         let p2p_kex_identity = session_init_params.p2p_kex_identity;
@@ -572,6 +596,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .server_only_session_init_settings
             .as_ref()
             .and_then(|settings| settings.path_policy.clone());
+        let web_endpoint = session_init_params
+            .server_only_session_init_settings
+            .as_ref()
+            .and_then(|settings| settings.web_endpoint.clone());
         let keep_alive_policy = session_init_params
             .server_only_session_init_settings
             .as_ref()
@@ -592,6 +620,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             adjacent_nat_type: DualLateInit::default(),
             do_static_hr_refresh_atexit: true.into(),
             admitted: false.into(),
+            device: DualRwLock::from(None),
             resume: DualRwLock::from(HeldSessionResume::default()),
             dc_signal_sender: DualRwLock::from(Some(kernel_tx.clone())),
             peer_only_connect_protocol,
@@ -632,8 +661,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             client_config,
             stun_servers,
             turn_servers,
+            direct_path,
             max_security_level,
             path_policy,
+            web_endpoint,
             init_time,
             login_deadline,
             file_transfer_compatible: DualLateInit::default(),
@@ -646,6 +677,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 crate::proto::peer::group_send_window::GROUP_SEND_WINDOW,
             ),
             link,
+            outbound_drain: crate::proto::link::drain::OutboundDrain::new(),
         };
 
         inner_mut_state!(inner.state_container).keep_alive_policy = keep_alive_policy;
@@ -2292,186 +2324,33 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         this: CitadelSession<R, T>,
         virtual_connection_type: VirtualConnectionType,
         mut rx_session_requests: crate::proto::outbound_sender::Receiver<SessionRequest>,
+        feed: crate::proto::session_unsent::Feed,
     ) {
+        // Both taken before the task runs: a stop that comes first is still seen, and the
+        // stream's writer waits for this sender to drain (`proto::link::drain`).
+        let mut stopper_rx = inner!(this.stopper_tx).subscribe();
+        let draining = this.outbound_drain.sender();
         let task = async move {
+            let _draining = draining;
             let this = &this;
-            let mut stopper_rx = inner!(this.stopper_tx).subscribe();
             let to_kernel_tx = &this.kernel_tx.clone();
-
-            // Helper to extract the ticket and payload from a ratchet message, if present
-            fn extract_ticket_and_payload(
-                ratchet_message: &RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>,
-            ) -> Option<(Ticket, SecBuffer)> {
-                match ratchet_message {
-                    RatchetMessage::JustMessage(MessengerLayerOrderedMessage {
-                        message: UserMessage { ticket, packet, .. },
-                        ..
-                    }) => Some((*ticket, packet.clone())),
-                    _ => None,
-                }
-            }
-
-            // Send a rejection for any pending user messages
-            fn reject_pending_message<R: Ratchet>(
-                kernel_tx: &crate::proto::outbound_sender::UnboundedSender<NodeResult<R>>,
-                ticket: Ticket,
-                payload: Option<&SecBuffer>,
-            ) {
-                let _ = kernel_tx.unbounded_send(NodeResult::OutboundRequestRejected(
-                    crate::proto::node_result::OutboundRequestRejected {
-                        ticket,
-                        message_opt: payload.map(|p| p.as_ref().to_vec()),
-                    },
-                ));
-            }
-
-            // Note: based on the virtual connection type, we must dynamically determine the preferred_primary_stream
-            // to forward these to.
-            fn send_ratchet_message<R: Ratchet, T: PlatformOps>(
-                session: &CitadelSession<R, T>,
-                state_container: &StateContainerInner<R>,
-                ratchet_message: RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>,
-                v_conn: VirtualConnectionType,
-            ) -> Result<(), (NetworkError, Option<Ticket>, Option<SecBuffer>)> {
-                // The payload is handed back on a refusal by moving it out of the message we
-                // still own, never by copying it up front: a copy per message, kept only for the
-                // rare refusal, was the price of every send.
-                fn refuse(
-                    err: NetworkError,
-                    ratchet_message: RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>,
-                ) -> (NetworkError, Option<Ticket>, Option<SecBuffer>) {
-                    match ratchet_message {
-                        RatchetMessage::JustMessage(MessengerLayerOrderedMessage {
-                            message: UserMessage { ticket, packet, .. },
-                            ..
-                        }) => (err, Some(ticket), Some(packet)),
-                        _other => (err, None, None),
-                    }
-                }
-
-                let (attributed_ticket, ticket, security_level) = match &ratchet_message {
-                    RatchetMessage::JustMessage(MessengerLayerOrderedMessage {
-                        message:
-                            UserMessage {
-                                ticket,
-                                security_level,
-                                ..
-                            },
-                        ..
-                    }) => (Some(*ticket), *ticket, *security_level),
-                    // A user message riding a rekey is sealed at its own level, as it would be
-                    // alone: the receiver's level floor (§5.3 C5) applies to it as well.
-                    RatchetMessage::AliceToBob {
-                        attached_payload:
-                            Some(MessengerLayerOrderedMessage {
-                                message: UserMessage { security_level, .. },
-                                ..
-                            }),
-                        ..
-                    } => (None, Ticket::default(), *security_level),
-                    _other => (None, Ticket::default(), SecurityLevel::default()),
-                };
-
-                let preferred_stream = if let Some(stream) =
-                    state_container.get_preferred_stream(v_conn.get_target_cid())
-                {
-                    stream
-                } else {
-                    return Err(refuse(
-                        error!(ErrorCode::SessionConnectionUnavailable),
-                        ratchet_message,
-                    ));
-                };
-                let endpoint_container = if let Some(ep) =
-                    state_container.get_virtual_connection_crypto(v_conn.get_target_cid())
-                {
-                    ep
-                } else {
-                    return Err(refuse(
-                        error!(ErrorCode::SessionVconnCryptoMissing),
-                        ratchet_message,
-                    ));
-                };
-
-                let ratchet = match endpoint_container.get_ratchet(None) {
-                    Some(r) => r,
-                    None => {
-                        log::error!(target: "citadel", "Ratchet missing for v_conn {:?}. latest_usable_version={} but toolset does not contain that version; dropping send, shutting down session if C2S, and notifying kernel", v_conn, endpoint_container.latest_usable_version());
-                        // If this is a C2S virtual connection, shut down the primary session to prevent further interaction
-                        if matches!(v_conn, VirtualConnectionType::LocalGroupServer { .. }) {
-                            session.shutdown();
-                        }
-                        return Err(refuse(
-                            error!(ErrorCode::SessionRatchetMissingForEndpoint),
-                            ratchet_message,
-                        ));
-                    }
-                };
-                // A closed stream refuses the message while it is still whole; past this point
-                // it is consumed by the crafter, and only a close racing the send loses it.
-                if preferred_stream.is_closed() {
-                    return Err(refuse(
-                        error!(ErrorCode::GroupHeaderTransmitFailed, "the stream is closed"),
-                        ratchet_message,
-                    ));
-                }
-
-                let negotiated = state_container
-                    .get_endpoint_container(v_conn.get_target_cid())
-                    .is_ok_and(|endpoint| endpoint.ratchet_manager.latest_epoch().is_some());
-                let security_level = crate::proto::peer::negotiation::floor::seal_level(
-                    security_level,
-                    ratchet.message_ratchet_count(),
-                    negotiated,
-                );
-                let object_id = endpoint_container.get_next_object_id();
-                let group_id = endpoint_container.get_and_increment_group_id();
-                let time_tracker = state_container.time_tracker;
-
-                // TODO: micro-optimize this unnecessary cloning
-                ObjectTransmitter::transmit_message(
-                    preferred_stream.clone(),
-                    object_id,
-                    ratchet,
-                    ratchet_message,
-                    security_level,
-                    group_id,
-                    ticket,
-                    time_tracker,
-                    v_conn,
-                    state_container.direct_journal_for(v_conn.get_target_cid()),
-                )
-                .map_err(|err| (err, attributed_ticket, None))?;
-
-                Ok(())
-            }
 
             // Drive both the stopper and the receiver in a single select loop to ensure
             // we can drain any pending requests on shutdown.
             loop {
                 citadel_io::tokio::select! {
-                    // Stopper fired: drain any remaining queued messages and notify kernel of rejections
+                    // Stopped on purpose: what was accepted is sent, not refused.
                     res = stopper_rx.recv() => {
                         if res.is_ok() {
-                            // Closed first, so nothing lands after the drain and goes unanswered:
-                            // a later send fails, and its channel reports it undelivered.
-                            rx_session_requests.close();
+                            // A caller's channel is closed first, so nothing lands after the drain
+                            // and goes unanswered: a later send fails, and is reported undelivered.
+                            // A hop hands over what it holds, then ends the feed itself.
+                            if matches!(feed, crate::proto::session_unsent::Feed::HeldByCaller) {
+                                rx_session_requests.close();
+                            }
                             // No answer will come now: a sender waiting for a place is refused.
                             this.group_send_window.close();
-                            while let Some(request) = crate::proto::outbound_sender::next_after_close(&mut rx_session_requests).await {
-                                match request {
-                                    SessionRequest::SendMessage(rm) => {
-                                        if let Some((ticket, payload)) = extract_ticket_and_payload(&rm) {
-                                            reject_pending_message(to_kernel_tx, ticket, Some(&payload));
-                                        }
-                                    }
-                                    SessionRequest::Group(Group {
-                                        broadcast: GroupBroadcast::Message { key, id, .. },
-                                        ..
-                                    }) => inner_state!(this.state_container).report_group_message_not_delivered(key, id, citadel_types::proto::NotRelayed::SessionEnded),
-                                    SessionRequest::Group(_) => {}
-                                }
-                            }
+                            drain_after_stop(this, virtual_connection_type, &mut rx_session_requests).await;
                         }
                         break Ok::<(), NetworkError>(());
                     }

@@ -566,7 +566,8 @@ pub mod prelude {
     // Unconditional exports available on all platforms
     pub use crate::proto::misc::server_endpoint_store::load as load_server_endpoint;
     pub use async_trait::async_trait;
-    pub use citadel_io::{CertVerification, WebSocketEndpoint};
+    pub use citadel_io::webtransport::*;
+    pub use citadel_io::{CertVerification, WebSocketEndpoint, WebTransportEndpoint};
     pub use citadel_wire::hypernode_type::NodeType;
     pub use citadel_wire::quic_rebind::{RebindFailure, RebindReport, Rebound};
     pub use citadel_wire::stun_servers::{StunServers, StunServersError, MIN_STUN_SERVERS};
@@ -579,22 +580,26 @@ pub mod prelude {
     pub use {
         crate::proto::misc::native_config::{
             NativeOrderedReliableConfig, NativeP2PConfig, NativeSecureConfig, NativeServerModeExt,
+            PresetTcpListener,
         },
-        crate::proto::misc::native_io::NativeIO,
+        crate::proto::misc::native_io::{NativeClientConfig, NativeIO},
         crate::proto::misc::native_upgrade::{QuicRedirectSignal, TcpToQuicUpgrade},
+        crate::proto::misc::web_edge::{BoundWebEdge, WebEdge},
     };
 
     // WASM-only prelude exports
     #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::serverless::{establish_serverless_connection, ServerlessConfig};
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::signaling::SignalingService;
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::signaling_firebase::{FirebaseSignaling, FirebaseSignalingConfig};
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::wasm_io::*;
-    #[cfg(target_family = "wasm")]
-    pub use crate::proto::misc::wasm_stream::{WasmStream, WasmWebSocketStream};
+    pub use crate::proto::misc::{
+        serverless::{establish_serverless_connection, ServerlessConfig},
+        signaling::SignalingService,
+        signaling_firebase::{FirebaseSignaling, FirebaseSignalingConfig},
+        wasm_io::*,
+        wasm_rtc_host::*,
+        wasm_rtc_page::PageRtcHost,
+        wasm_stream::{WasmStream, WasmWebSocketStream},
+        wasm_stream_wt::WasmWebTransportStream,
+    };
+    pub use crate::proto::peer::direct_probe::{DirectPathPolicy, PRODUCTION_DIRECT_PATH_POLICY};
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 
@@ -623,9 +628,10 @@ pub mod prelude {
         GroupBroadcastPayload, GroupChannel, GroupChannelRecvHalf, GroupChannelSendHalf,
     };
     pub use crate::proto::peer::kex_auth::{
-        transcript_message, KexAuth, P2pKexIdentities, P2pKexIdentity, PeerKexIdentity,
-        KEX_TRANSCRIPT_DOMAIN,
+        transcript_message, KexAuth, P2pKexIdentities, P2pKexIdentity, PeerKexIdentity, PinUpdate,
+        KEX_DEVICE_DOMAIN, KEX_TRANSCRIPT_DOMAIN,
     };
+    pub use crate::proto::peer::kex_auth_device::device_transcript_message;
     pub use crate::proto::peer::kex_path::KexPath;
     /// The SDK adapters of the in-session negotiation layer (`citadel_negotiation`).
     pub use crate::proto::peer::negotiation;
@@ -664,6 +670,7 @@ pub mod prelude {
         PathRestrictions, PathRule, PlannedPath, MAX_ATTEMPT_TIMEOUT, MIN_ATTEMPT_TIMEOUT,
     };
     pub use citadel_user::backend::utils::{ObjectTransferHandler, ObjectTransferHandlerInner};
+    pub use citadel_user::device_cert::{DeviceCertificate, DeviceId, RevocationList};
     pub use citadel_user::serialization::SyncIO;
     pub use citadel_wire::nat_class::{IpTranslationClass, NatClass, PortTranslationClass};
     pub use citadel_wire::udp_traversal::turn_relay::{

@@ -12,6 +12,7 @@ use crate::auth::pq::proof::{factor_tag, session_key, TranscriptHash, AUTH_LABEL
 use crate::auth::pq::random_32;
 use crate::auth::pq::resume::ResumeCredential;
 use crate::auth::pq::seed::{security_key_seed, PrfOutput};
+use crate::device_roster::DeviceSignIn;
 use crate::misc::AccountError;
 use citadel_io::{error, ErrorCode};
 use citadel_types::auth::FactorKind;
@@ -55,6 +56,16 @@ impl ClientLogin {
         let (mut start, mut client) = Self::start(username, None, None)?;
         start.resume_credential = Some(presented);
         client.resume = Some(keypair);
+        Ok((start, client))
+    }
+
+    /// A sign-in by an enrolled device, with its sign-in key in place of the account's factors.
+    pub fn start_device(
+        username: &str,
+        device: &DeviceSignIn,
+    ) -> Result<(LoginStart, Self), AccountError> {
+        let (start, mut client) = Self::start(username, None, None)?;
+        client.resume = Some(device.keypair()?);
         Ok((start, client))
     }
 

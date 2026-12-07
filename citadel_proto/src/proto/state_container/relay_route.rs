@@ -9,6 +9,7 @@ use super::VirtualConnection;
 use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 use crate::proto::outbound_udp_sender::OutboundUdpSender;
 use crate::proto::remote::Ticket;
+use crate::proto::session_map::SessionKey;
 use citadel_crypt::ratchets::Ratchet;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,6 +85,16 @@ impl<R: Ratchet> VirtualConnection<R> {
     }
 }
 
+/// The session at the other end of the route to `peer_cid`, if the server forged one: the
+/// device a relayed signal or packet on it goes to.
+pub(crate) fn route_end<R: Ratchet>(
+    vconns: &HashMap<u64, VirtualConnection<R>>,
+    peer_cid: u64,
+) -> Option<SessionKey> {
+    let device = vconns.get(&peer_cid)?.peer_device?;
+    Some(SessionKey::new(peer_cid, device))
+}
+
 /// Whether a server relays a key exchange from this session to `peer_cid`: only along a live route
 /// it forged for the pair, which exists only after the peer accepted this session's request.
 pub(crate) fn admits_key_exchange<R: Ratchet>(
@@ -121,6 +132,7 @@ mod tests {
             adjacent_nat_type: None,
             p2p_connection_id: Ticket(0),
             peer_session_init_time: None,
+            peer_device: None,
             forged: forged.then(|| ForgedRoute::forged::<StackedRatchet>(ACCEPT, None)),
         }
     }

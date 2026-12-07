@@ -18,8 +18,10 @@
 //! the session anyway.
 
 use bytes::BytesMut;
+use citadel_io::time::Instant;
 use citadel_types::crypto::SecurityLevel;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 
@@ -27,6 +29,9 @@ use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 pub(crate) struct JournaledMessage {
     pub(crate) plaintext: BytesMut,
     pub(crate) security_level: SecurityLevel,
+    /// For the WebRTC route's ack timeout (`peer::direct_probe`); unused natively so far.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    recorded_at: Instant,
 }
 
 impl JournaledMessage {
@@ -34,6 +39,7 @@ impl JournaledMessage {
         Self {
             plaintext,
             security_level,
+            recorded_at: Instant::now(),
         }
     }
 }
@@ -50,6 +56,15 @@ impl DirectJournal {
 
     pub(crate) fn ack(&mut self, group_id: u64) {
         let _ = self.unacked.remove(&group_id);
+    }
+
+    /// How long the longest-waiting unacknowledged message has waited, as of `now`.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn oldest_wait(&self, now: Instant) -> Option<Duration> {
+        self.unacked
+            .values()
+            .map(|message| now.saturating_duration_since(message.recorded_at))
+            .max()
     }
 
     /// Re-sends every unacknowledged message, oldest first, onto another direct route. They stay
@@ -129,6 +144,21 @@ pub(crate) mod tests {
             0,
             "the relay is reliable; nothing stays journaled"
         );
+    }
+
+    #[test]
+    fn the_oldest_wait_is_the_longest_unacknowledged_one_and_ends_with_its_ack() {
+        let mut journal = DirectJournal::default();
+        assert_eq!(journal.oldest_wait(Instant::now()), None);
+        journal.record(1, message(1));
+        std::thread::sleep(Duration::from_millis(30));
+        journal.record(2, message(2));
+        let waited = journal.oldest_wait(Instant::now()).unwrap();
+        assert!(waited >= Duration::from_millis(30), "{waited:?}");
+        journal.ack(1);
+        assert!(journal.oldest_wait(Instant::now()).unwrap() < Duration::from_millis(30));
+        journal.ack(2);
+        assert_eq!(journal.oldest_wait(Instant::now()), None);
     }
 
     #[test]

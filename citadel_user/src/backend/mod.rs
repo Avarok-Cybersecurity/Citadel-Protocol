@@ -60,22 +60,28 @@ use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user;
 use citadel_types::user::MutualPeer;
 
-/// One write of an account's file at a time
-#[cfg(any(feature = "filesystem", feature = "opfs"))]
+/// One write of an account's file at a time (for `file_io_backend`, so under its cfg)
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
 mod account_write_order;
+/// The browser's stores: OPFS, and IndexedDB where OPFS is not writable
+#[cfg(any(test, all(feature = "browser-storage", target_family = "wasm")))]
+pub mod browser;
 /// Async file I/O abstraction trait
 pub mod file_io;
 /// File I/O backend implementation (supports filesystem and OPFS)
-#[cfg(any(feature = "filesystem", feature = "opfs"))]
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
 pub mod file_io_backend;
 /// A backend over SQL storage the host provides (e.g. a Durable Object's SQLite)
 pub mod host_sql;
 /// Implementation for an in-memory backend. No synchronization occurs.
 /// This is useful for no-fs environments
 pub mod memory;
-/// OPFS file I/O implementation
-#[cfg(feature = "opfs")]
-pub mod opfs_file_io;
 #[cfg(all(feature = "redis", not(coverage)))]
 /// Implementation for the redis backend
 pub mod redis_backend;
@@ -100,9 +106,13 @@ pub enum BackendType {
     /// Synchronization will occur on the filesystem
     #[cfg(all(feature = "filesystem", not(target_family = "wasm")))]
     Filesystem(String),
-    /// Synchronization will occur via OPFS (Origin Private File System)
-    #[cfg(feature = "opfs")]
+    /// Synchronization will occur via OPFS (Origin Private File System), under this directory
+    #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
     Opfs(String),
+    /// Synchronization will occur via IndexedDB, in the database of this name: for a browser
+    /// whose Origin Private File System is not writable
+    #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+    IndexedDb(String),
     #[cfg(all(feature = "sql", not(coverage)))]
     /// Synchronization will occur on a remote SQL database
     SQLDatabase(String, SqlConnectionOptions),
@@ -197,10 +207,13 @@ impl BackendType {
             }
         }
 
-        #[cfg(feature = "opfs")]
+        #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
         {
             if addr.starts_with("opfs://") {
                 return Ok(Self::opfs(addr));
+            }
+            if addr.starts_with("indexeddb://") {
+                return Ok(Self::indexed_db(addr));
             }
         }
 
@@ -217,11 +230,18 @@ impl BackendType {
         Self::Filesystem(path.into().replace("file:", ""))
     }
 
-    #[cfg(feature = "opfs")]
+    #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
     /// For requesting the use of OPFS (Origin Private File System) as a backend.
     /// URL format: opfs://path/to/directory
     pub fn opfs<T: Into<String>>(path: T) -> Self {
         Self::Opfs(path.into().replace("opfs://", ""))
+    }
+
+    #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+    /// For requesting the use of IndexedDB as a backend, where OPFS is not writable.
+    /// URL format: indexeddb://database-name
+    pub fn indexed_db<T: Into<String>>(name: T) -> Self {
+        Self::IndexedDb(name.into().replace("indexeddb://", ""))
     }
 
     #[cfg(all(feature = "redis", not(coverage)))]
@@ -257,6 +277,10 @@ impl BackendType {
     }
 }
 
+/// Why a backend refuses to hand an account to another agent: only the file-backed ones
+/// (filesystem, OPFS, IndexedDB) and memory keep a record that can move whole.
+pub const HANDOVER_UNSUPPORTED: &str = "this account backend cannot hand accounts over";
+
 /// An interface for synchronizing information do differing target
 #[async_trait]
 pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
@@ -284,6 +308,17 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
     async fn delete_cnac_by_cid(&self, cid: u64) -> Result<(), AccountError>;
     /// Removes all CNACs
     async fn purge(&self) -> Result<usize, AccountError>;
+    /// The account's record exactly as this backend stores it, `None` when it holds no such
+    /// account: what one agent on a device hands another (citadel-internal-service
+    /// docs/AGENT-HANDOVER.md). Refused by a backend that cannot hand accounts over.
+    async fn stored_account_record(&self, _cid: u64) -> Result<Option<Vec<u8>>, AccountError> {
+        Err(AccountError::msg(HANDOVER_UNSUPPORTED))
+    }
+    /// Keeps `record`, as `stored_account_record` gave it, as this backend's account, replacing
+    /// any with its CID, and returns that CID.
+    async fn adopt_account_record(&self, _record: Vec<u8>) -> Result<u64, AccountError> {
+        Err(AccountError::msg(HANDOVER_UNSUPPORTED))
+    }
     /// Determines if a username exists
     async fn username_exists(&self, username: &str) -> Result<bool, AccountError> {
         self.cid_is_registered(user::username_to_cid(username))

@@ -181,6 +181,8 @@ pub struct CitadelClientServerConnection<R: Ratchet> {
     /// Contains the Google auth minted at the central server (if the central server enabled it), as well as any other services enabled by the central server
     pub services: ServicesObject,
     pub cid: u64,
+    /// The device this session is signed in as (see `ConnectSuccess::device`).
+    pub device: citadel_user::device_cert::DeviceId,
     pub session_security_settings: SessionSecuritySettings,
     /// The server's path policy: which paths this session's peer connections may use, in which
     /// order, for which traffic. `None` when the server sent none, or one that failed
@@ -383,7 +385,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
     /// `ws://host:port/path`) rather than at an address of its own: a server behind an HTTP edge,
     /// which is told apart from the edge's other servers by hostname and path. The account
     /// remembers the URL, so a later [`connect`](Self::connect) with credentials dials it too.
-    #[cfg(not(target_family = "wasm"))]
+    /// In a browser the browser resolves the hostname and verifies the certificate.
     #[allow(clippy::too_many_arguments)]
     async fn register_to_endpoint<
         P: Into<String> + Send,
@@ -415,7 +417,6 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
 
     /// As [`register_to_endpoint`](Self::register_to_endpoint), carrying an admission token and
     /// the recovery phrase's domain (see [`register_admitted`](Self::register_admitted)).
-    #[cfg(not(target_family = "wasm"))]
     #[allow(clippy::too_many_arguments)]
     async fn register_to_endpoint_admitted<
         P: Into<String> + Send,
@@ -433,7 +434,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
         recovery_domain: Option<String>,
         cert_verification: CertVerification,
     ) -> Result<RegisterSuccess, NetworkError> {
-        let remote_addr = endpoint.resolve().await?;
+        let remote_addr = endpoint.recorded_addr().await?;
         let (creds, password) =
             registration_credentials(full_name, username, proposed_password).await?;
         let register_request = NodeRequest::RegisterToHypernode(RegisterToHypernode {
@@ -531,6 +532,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
             NodeResult::ConnectSuccess(ConnectSuccess {
                 ticket: _,
                 session_cid: cid,
+                device,
                 remote_addr: _,
                 is_personal: _,
                 v_conn_type,
@@ -554,6 +556,7 @@ pub trait ProtocolRemoteExt<R: Ratchet>: Remote<R> {
                 udp_channel_rx,
                 services,
                 cid,
+                device,
                 session_security_settings,
                 path_policy,
                 resume,
@@ -1969,6 +1972,7 @@ mod tests {
         let client = crate::test_common::node_builder()
             .with_link_manager(LinkManagerMode::Legacy)
             .with_stun_servers(crate::test_common::LOCALHOST_STUN_SERVERS)
+            .with_direct_path(crate::prelude::DirectPathPolicy::CONSERVATIVE)
             .with_max_security_level(crate::test_common::localhost_max_security_level())
             .build(client_kernel)
             .unwrap();

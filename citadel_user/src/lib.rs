@@ -120,7 +120,10 @@ pub mod connection_metadata;
 /// evoc_null(web 3.0) => void && let void alloc finite && set network evoc_null(!VPN)
 pub mod client_account;
 
-#[cfg(any(feature = "filesystem", feature = "opfs"))]
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
 /// This provides methods to load all locally-stored files
 pub mod account_loader;
 /// The server in legacy_citadel_proto requires a means of handling the user database. This module contains the means of achieving this
@@ -133,7 +136,18 @@ pub mod auth;
 /// For handling different I/O operations
 pub mod backend;
 pub mod credentials;
-#[cfg(any(feature = "filesystem", feature = "opfs"))]
+/// The identity key's certificates for an account's other devices, and its revocation lists
+pub mod device_cert;
+/// A device's mailbox key, signed by its certified device key
+pub mod device_cert_mailbox;
+pub mod device_cert_wake;
+/// Approving a new device from one already in use: the pairing offer, short code and sealed grant
+pub mod device_pairing;
+pub mod device_roster;
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
 /// Environmental constants and subroutines for pre-checking the system
 pub mod directory_store;
 /// For services
