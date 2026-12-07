@@ -56,12 +56,32 @@ jobs:
           FUZZ_SECONDS: ${{ github.event.inputs.seconds_per_target || '300' }}
         run: cargo make fuzz
 
+      # One archive, not the files: AFL++ names every queue and crash entry `id:000000,time:0,...`,
+      # and upload-artifact refuses a path with a colon, so uploading them directly failed even on
+      # clean runs (job 146066486595). AFL++ only drops the colons when built with SIMPLE_FILES,
+      # and the names are what afl-fuzz and afl-tmin expect back.
+      - name: Archive crashes + corpus
+        if: always()
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          if [ ! -d out ]; then
+            echo "fuzz: nothing ran, so there is nothing to archive"
+            exit 0
+          fi
+          dirs=$(find out -mindepth 3 -maxdepth 3 -type d \( -name crashes -o -name queue \) -path 'out/*/default/*' 2>/dev/null | sort)
+          if [ -z "$dirs" ]; then
+            echo "fuzz: no crashes or queue directories to archive"
+            exit 0
+          fi
+          # shellcheck disable=SC2086 # one path per directory, none with spaces
+          tar -czf afl-fuzz-results.tar.gz $dirs
+          tar -tzf afl-fuzz-results.tar.gz | awk -F/ '$5 != "" && $5 != "README.txt" { n[$4]++ } END { for (k in n) printf "fuzz: archived %d %s entries\n", n[k], k }'
+
       - name: Upload crashes + corpus
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: afl-fuzz-results
-          path: |
-            fuzz/out/*/default/crashes/**
-            fuzz/out/*/default/queue/**
+          path: fuzz/afl-fuzz-results.tar.gz
           if-no-files-found: ignore
