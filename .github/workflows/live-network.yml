@@ -1,0 +1,38 @@
+name: Live network
+
+# Tests that depend on the public internet, not on the code: off the pull-request pipeline, where
+# a runner's network path decided their result. Manual, and weekly to notice when a public server
+# the defaults name stops answering. A failure here blocks nothing.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0" # Sundays 04:00 UTC
+
+concurrency:
+  group: live-network-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_LOG: "citadel=info"
+  IN_CI: "true"
+
+jobs:
+  stun:
+    name: NAT identification against public STUN (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: live-network-${{ matrix.os }}
+          cache-on-failure: "false"
+          targets: ""
+          components: ""
+          tools: nextest
+      - run: cargo nextest run --locked --package citadel_wire --test nat_identify_live --run-ignored only
