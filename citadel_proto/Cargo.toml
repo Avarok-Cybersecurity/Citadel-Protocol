@@ -111,6 +111,9 @@ citadel_logging = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio-tungstenite = { workspace = true, features = ["connect", "handshake"] }
+# The "quinn" feature lets the server accept on its own QUIC endpoint (native_wt_endpoint.rs).
+wtransport = { workspace = true, features = ["quinn"] }
+quinn = { workspace = true, features = ["runtime-tokio"] }
 authenticator = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -169,6 +172,7 @@ rstest = { workspace = true }
 ml-dsa = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+wtransport = { workspace = true, features = ["self-signed"] }
 # Paused time: the queue worker's timers and the minute-scale expiry deadlines run in milliseconds.
 tokio = { workspace = true, features = ["test-util", "macros", "rt"] }
 

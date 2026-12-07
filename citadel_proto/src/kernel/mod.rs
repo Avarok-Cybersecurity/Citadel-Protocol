@@ -90,6 +90,8 @@ pub struct KernelExecutorArguments<K, R: Ratchet, T: PlatformOps> {
     pub p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
     pub server_only_session_init_settings: Option<ServerOnlySessionInitSettings>,
     pub websocket_listener: Option<citadel_io::WebSocketListen>,
+    /// A server's WebTransport listener and a client's WebTransport routes.
+    pub webtransport: citadel_io::WebTransportSetup,
     /// Pre-built listener for serverless server-role mode.
     /// When `Some`, `CitadelNode::init()` skips `T::bind()` and uses this listener.
     pub pre_built_listener: Option<T::Listener>,

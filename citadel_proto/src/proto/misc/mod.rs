@@ -90,18 +90,37 @@ pub mod native_upgrade;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_websocket;
 #[cfg(not(target_family = "wasm"))]
+pub mod native_webtransport;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod native_webtransport_tests;
+#[cfg(not(target_family = "wasm"))]
 pub mod native_ws_connect;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_ws_transport;
 #[cfg(not(target_family = "wasm"))]
+pub mod native_wt_connect;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod native_wt_endpoint;
+#[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub(crate) mod platform_ops;
+pub(crate) mod route_race;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod route_race_tests;
 pub(crate) mod server_endpoint_store;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod stream_conformance;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod stream_conformance_tests;
 pub(crate) mod threading;
 pub mod udp_internal_interface;
 pub(crate) mod udp_restored;
 pub(crate) mod udp_session_loader;
 pub(crate) mod udp_session_tasks;
+#[cfg(not(target_family = "wasm"))]
+pub mod web_edge;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod web_edge_tests;
 pub mod ws_ping;
 // StateContainer lock-contention profiling. Compiled only under the opt-in `lock-profiling` feature;
 // the `inner_state!`/`inner_mut_state!` macros feed it. Diagnostics/benches only.
@@ -114,6 +133,8 @@ pub mod serverless;
 pub mod signaling;
 #[cfg(target_family = "wasm")]
 pub mod signaling_firebase;
+#[cfg(target_family = "wasm")]
+pub(crate) mod wasm_config;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_direct_probe;
 #[cfg(target_family = "wasm")]
@@ -140,6 +161,8 @@ pub mod wasm_rtc_page;
 pub mod wasm_stream;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_stream_dc;
+#[cfg(target_family = "wasm")]
+pub mod wasm_stream_wt;
 
 /// The copy-free writer half of a split primary stream (see [`DirectFrameWriter`]).
 pub type PrimaryStreamWriter<S> = DirectFrameWriter<WriteHalf<S>>;

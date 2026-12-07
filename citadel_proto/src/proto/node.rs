@@ -112,6 +112,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
         p2p_kex_identity: Option<crate::proto::peer::kex_auth::P2pKexIdentities>,
         server_only_session_init_settings: Option<ServerOnlySessionInitSettings>,
         websocket_listener: Option<citadel_io::WebSocketListen>,
+        webtransport: citadel_io::WebTransportSetup,
         pre_built_listener: Option<T::Listener>,
         link_mode: crate::proto::link::LinkManagerMode,
     ) -> io::Result<(
@@ -131,6 +132,8 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
                     let (listener, addr) =
                         T::bind(underlying_proto.clone(), T::from_socket_addr(bind_addr)).await?;
                     let listener = T::bind_with_websocket(listener, websocket_listener).await?;
+                    let listener =
+                        T::bind_with_webtransport(listener, webtransport.listener).await?;
                     (Some(listener), Some(addr))
                 }
             }
@@ -144,10 +147,15 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
             log::info!(target: "citadel", "Citadel client established")
         }
 
+        let webtransport_routes = webtransport.routes;
         let startup = async {
             let client_config = match client_config {
                 Some(config) => config,
                 None => T::default_client_config().await?,
+            };
+            let client_config = match webtransport_routes {
+                Some(routes) => T::with_webtransport_routes(client_config, routes)?,
+                None => client_config,
             };
             let nat_type = T::identify_nat_type(stun_servers.clone()).await?;
             Ok::<_, io::Error>((client_config, nat_type))
