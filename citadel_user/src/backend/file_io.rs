@@ -6,6 +6,11 @@
 use crate::misc::AccountError;
 use async_trait::async_trait;
 
+/// The extension of a file a write is still filling, before it is moved over its destination. A
+/// write cut short leaves one behind; it is never the extension a loader filters on, so an
+/// interrupted write is never read as a record.
+pub const PARTIAL_WRITE_EXTENSION: &str = "cnactmp";
+
 /// A directory entry returned by [`FileIO::read_dir`].
 pub struct DirEntry {
     /// Full path string of the entry
@@ -46,4 +51,27 @@ pub trait FileIO: Send + Sync + 'static {
         &self,
         path: &str,
     ) -> Result<Box<dyn AsyncStreamWriter>, AccountError>;
+}
+
+/// Remove, anywhere under the directory `path`, what writes cut short by a crash or a reload left
+/// behind: files with [`PARTIAL_WRITE_EXTENSION`], and nothing else. For when a store is opened,
+/// before anything writes to it: a write in flight would lose its partial file.
+pub async fn discard_interrupted_writes(
+    file_io: &dyn FileIO,
+    path: &str,
+) -> Result<(), AccountError> {
+    let mut dirs = vec![path.to_string()];
+    while let Some(dir) = dirs.pop() {
+        for entry in file_io.read_dir(&dir).await? {
+            match (entry.is_file, entry.extension.as_deref()) {
+                (false, _) => dirs.push(entry.path),
+                (true, Some(PARTIAL_WRITE_EXTENSION)) => {
+                    log::warn!(target: "citadel", "Discarding an interrupted write: {}", entry.path);
+                    file_io.remove_file(&entry.path).await?;
+                }
+                (true, _) => {}
+            }
+        }
+    }
+    Ok(())
 }

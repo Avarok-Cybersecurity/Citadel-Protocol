@@ -14,7 +14,7 @@
 //! # Important Notes
 //!
 //! * Account loading is performed non-recursively within specified directories
-//! * Failed deserialization attempts are logged but do not halt the loading process
+//! * A file that cannot be read is logged at warn with its path and skipped, never deleted
 //! * Both personal and impersonal accounts are loaded and merged into a single collection
 //! * All I/O is performed through the [`FileIO`] abstraction
 
@@ -84,7 +84,8 @@ pub async fn load_file_types_by_ext<D: DeserializeOwned>(
                 ret.push((val, file_path));
             }
             Err(err) => {
-                log::error!(target: "citadel", "Error loading: {err:?}");
+                // Kept, not deleted: a file that does not read now may still be recoverable.
+                log::warn!(target: "citadel", "Skipping unreadable file {file_path}: {err:?}");
             }
         }
     }

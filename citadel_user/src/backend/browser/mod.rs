@@ -3,12 +3,15 @@
 //! not. The caller chooses ([`BackendType::Opfs`](super::BackendType::Opfs) or
 //! [`BackendType::IndexedDb`](super::BackendType::IndexedDb)); neither is a default.
 
+pub(crate) mod commit;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod idb;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod js;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod opfs;
+#[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+mod opfs_dir;
 pub(crate) mod paths;
 
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]

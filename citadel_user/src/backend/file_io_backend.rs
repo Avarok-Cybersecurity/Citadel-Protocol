@@ -6,7 +6,7 @@
 
 use crate::account_loader::load_cnac_files;
 use crate::backend::account_write_order::AccountWriteOrder;
-use crate::backend::file_io::FileIO;
+use crate::backend::file_io::{discard_interrupted_writes, FileIO};
 use crate::backend::memory::MemoryBackend;
 use crate::backend::BackendConnection;
 use crate::client_account::ClientNetworkAccount;
@@ -71,6 +71,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         let directory_store =
             crate::directory_store::setup_directories(self.home_dir.clone(), self.file_io.as_ref())
                 .await?;
+        discard_interrupted_writes(self.file_io.as_ref(), &self.home_dir).await?;
         let map = load_cnac_files(&directory_store, self.file_io.as_ref()).await?;
         *self.memory_backend.clients.get_mut() = map;
         self.directory_store = Some(directory_store);

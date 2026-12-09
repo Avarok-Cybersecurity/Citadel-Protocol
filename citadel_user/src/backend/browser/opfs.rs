@@ -1,10 +1,12 @@
 //! [`FileIO`] over the Origin Private File System, in a window or a dedicated Worker.
 //!
-//! Each write goes through `createWritable()`, whose stream writes a swap file that replaces the
-//! old contents only when `close()` resolves: a page killed mid-write leaves the previous file,
-//! never half of the new one. Streaming writes hold their stream open until `finish`.
+//! A write goes through `createWritable()`, and a first write through a partial file moved into
+//! place once closed ([`commit`]): a page killed mid-write leaves the previous file or none, never
+//! an empty or half-written one. Streaming writes hold their stream open until `finish`.
 
+use super::commit::{self, Pending};
 use super::js::{self, fail, local};
+use super::opfs_dir::Dir;
 use super::paths;
 use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
 use crate::misc::AccountError;
@@ -66,26 +68,17 @@ async fn file(path: &str, create: bool) -> Result<FileSystemFileHandle, JsValue>
         .dyn_into()
 }
 
-async fn writable(path: &str) -> Result<FileSystemWritableFileStream, JsValue> {
-    js::promise(file(path, true).await?.create_writable())
-        .await?
-        .dyn_into()
-}
-
-/// Queues `data` on `stream`. A stream reads its chunks after `write()` returns, so the chunk is
-/// a copy: a view over wasm memory could change under it (and WebKit writes a view's whole
-/// buffer, the entire wasm memory, rather than the view).
-async fn put(stream: &FileSystemWritableFileStream, data: &[u8]) -> Result<(), JsValue> {
-    let chunk = js_sys::Uint8Array::from(data);
-    js::promise(stream.write_with_buffer_source(&chunk)?)
-        .await
-        .map(|_| ())
+/// The directory `path` is in, and a write to it begun there.
+async fn begin(path: &str) -> Result<(Dir, Pending<FileSystemWritableFileStream>), JsValue> {
+    let (dir, name) = parent(path, true).await?;
+    let dir = Dir(dir);
+    let pending = commit::begin(&dir, &name).await?;
+    Ok((dir, pending))
 }
 
 async fn write(path: &str, data: &[u8]) -> Result<(), JsValue> {
-    let stream = writable(path).await?;
-    put(&stream, data).await?;
-    js::promise(stream.close()).await.map(|_| ())
+    let (dir, name) = parent(path, true).await?;
+    commit::write(&Dir(dir), &name, data).await
 }
 
 async fn read(path: &str) -> Result<Vec<u8>, JsValue> {
@@ -163,35 +156,35 @@ impl FileIO for OpfsFileIO {
         &self,
         path: &str,
     ) -> Result<Box<dyn AsyncStreamWriter>, AccountError> {
-        let stream = local(writable(path))
+        let write = local(begin(path))
             .await
             .map_err(|e| fail("open for writing", path, e))?;
         Ok(Box::new(OpfsStream {
-            stream: SingleThreaded::new(stream),
+            write: SingleThreaded::new(write),
             path: path.to_string(),
         }))
     }
 }
 
 struct OpfsStream {
-    stream: SingleThreaded<FileSystemWritableFileStream>,
+    write: SingleThreaded<(Dir, Pending<FileSystemWritableFileStream>)>,
     path: String,
 }
 
 #[async_trait]
 impl AsyncStreamWriter for OpfsStream {
     async fn write_chunk(&mut self, data: &[u8]) -> Result<(), AccountError> {
-        let stream = self.stream.get().clone();
-        local(async move { put(&stream, data).await })
+        let (dir, pending) = self.write.get();
+        local(commit::put(dir, pending, data))
             .await
             .map_err(|e| fail("write", &self.path, e))
     }
 
     async fn finish(self: Box<Self>) -> Result<(), AccountError> {
-        let stream = self.stream.get().clone();
-        local(async move { js::promise(stream.close()).await })
+        let OpfsStream { write, path } = *self;
+        let (dir, pending) = write.into_inner();
+        local(async move { commit::commit(&dir, pending).await })
             .await
-            .map(|_| ())
-            .map_err(|e| fail("close", &self.path, e))
+            .map_err(|e| fail("close", &path, e))
     }
 }
