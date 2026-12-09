@@ -7,6 +7,9 @@ so every pull request waits on it forever, and nothing in the repository says so
 in-repository record of what protection on master requires; keep it equal to the setting (a
 repository admin reads it with `gh api repos/<owner>/<repo>/branches/master/protection`).
 
+The merge queue waits on the same checks for the commit it builds, so each must also be reported
+by a workflow `merge_group` starts; one that is not stalls the queue until its timeout.
+
 Each required check must also be an aggregate: a job that runs whatever happened before it
 (`if: always()`) and needs every other job of its workflow, since a job it does not need could
 fail without failing the one check protection reads.
@@ -23,6 +26,7 @@ import workflow_yaml
 
 REQUIRED = ["Validate PR / All checks"]
 PR_EVENTS = {"pull_request", "pull_request_target"}
+QUEUE_EVENTS = {"merge_group"}
 WORKFLOWS = Path(".github/workflows")
 
 
@@ -47,10 +51,10 @@ def contexts(root: Path, workflow: Path, prefix: str = "", seen: frozenset[Path]
     return out
 
 
-def produced(root: Path) -> list[Context]:
+def produced(root: Path, events: set[str]) -> list[Context]:
     out = []
     for path in sorted((root / WORKFLOWS).glob("*.y*ml")):
-        if workflow_yaml.triggers(path.read_text()) & PR_EVENTS:
+        if workflow_yaml.triggers(path.read_text()) & events:
             out += contexts(root, path.relative_to(root))
     return out
 
@@ -66,7 +70,8 @@ def aggregate_problems(root: Path, found: Context) -> list[str]:
 
 
 def findings(root: Path, required: list[str] = REQUIRED) -> list[str]:
-    by_name = {c.name: c for c in produced(root)}
+    by_name = {c.name: c for c in produced(root, PR_EVENTS)}
+    queued = {c.name for c in produced(root, QUEUE_EVENTS)}
     out = []
     for name in required:
         if name not in by_name:
@@ -74,6 +79,8 @@ def findings(root: Path, required: list[str] = REQUIRED) -> list[str]:
             out.append(f"branch protection requires `{name}`, which no pull_request workflow reports (reported: {names})")
         else:
             out += aggregate_problems(root, by_name[name])
+            if name not in queued:
+                out.append(f"branch protection requires `{name}`, which no merge_group workflow reports; the merge queue would wait on it until it times out")
     return out
 
 
