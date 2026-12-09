@@ -15,7 +15,7 @@
 
 use crate::proto::peer::negotiation::refusal::below_policy_error;
 use crate::proto::remote::Ticket;
-use crate::proto::state_container::{AcceptRecord, OutgoingPeerConnectionAttempt};
+use crate::proto::state_container::{AcceptRecord, OutgoingPeerConnectionAttempt, OverLink};
 use citadel_types::proto::{falls_short_of, SessionSecuritySettings};
 
 /// The attempt slot after this side sends a dial (`accept: false`) or an accept on `ticket`.
@@ -24,6 +24,7 @@ pub(crate) fn record(
     ticket: Ticket,
     session_security_settings: SessionSecuritySettings,
     accept: bool,
+    over_link: Option<OverLink>,
 ) -> OutgoingPeerConnectionAttempt {
     let displaced_accept = if accept {
         None
@@ -44,6 +45,7 @@ pub(crate) fn record(
         session_security_settings,
         accept,
         displaced_accept,
+        over_link,
     }
 }
 
@@ -89,6 +91,7 @@ pub(crate) fn deliver(
                 session_security_settings: accept.session_security_settings,
                 accept: true,
                 displaced_accept: None,
+                over_link: None,
             },
             refused_dial: Some((
                 attempt.ticket,
@@ -125,8 +128,8 @@ mod tests {
 
     /// This side accepted the peer's Standard offer, then dialled at `dial`.
     fn accept_then_dial(dial: SecurityLevel) -> OutgoingPeerConnectionAttempt {
-        let accepted = record(None, ACCEPT, at(SecurityLevel::Standard), true);
-        record(Some(accepted), DIAL, at(dial), false)
+        let accepted = record(None, ACCEPT, at(SecurityLevel::Standard), true, None);
+        record(Some(accepted), DIAL, at(dial), false, None)
     }
 
     #[test]
@@ -178,15 +181,16 @@ mod tests {
 
     #[test]
     fn an_accept_or_a_plain_dial_displaces_nothing() {
-        let dialled = record(None, DIAL, at(SecurityLevel::High), false);
+        let dialled = record(None, DIAL, at(SecurityLevel::High), false, None);
         assert!(dialled.displaced_accept.is_none());
-        let redialled = record(Some(dialled), OTHER, at(SecurityLevel::High), false);
+        let redialled = record(Some(dialled), OTHER, at(SecurityLevel::High), false, None);
         assert!(redialled.displaced_accept.is_none());
         let accepted = record(
             Some(accept_then_dial(SecurityLevel::High)),
             OTHER,
             at(SecurityLevel::Standard),
             true,
+            None,
         );
         assert!(accepted.accept);
         assert!(accepted.displaced_accept.is_none());
@@ -199,6 +203,7 @@ mod tests {
             OTHER,
             at(SecurityLevel::Extreme),
             false,
+            None,
         );
         assert_eq!(redialled.displaced_accept.map(|a| a.ticket), Some(ACCEPT));
     }
