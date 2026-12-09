@@ -63,6 +63,7 @@ mod a_dead_path_is_healed_on_request;
 mod a_dial_back_during_the_first_exchange_connects_both_ends;
 mod a_dial_over_a_live_link_is_answered;
 mod a_disconnect_reason_crosses_the_server;
+mod a_dropped_link_redialled_from_both_ends_connects;
 mod a_duplicate_dial_does_not_outlive_its_link;
 mod a_group_message_sealed_across_a_removal_is_read;
 mod a_group_owners_handler_ends_when_it_returns;

@@ -305,6 +305,17 @@ pub struct OutgoingPeerConnectionAttempt {
     /// The accept this dial took the slot from, its exchange possibly still under way
     /// (`peer::negotiation::displaced_accept`).
     pub displaced_accept: Option<AcceptRecord>,
+    /// The live link this dial was made over, if it was (`peer::negotiation::dial_over_ended_link`).
+    pub over_link: Option<OverLink>,
+}
+
+/// The live link a dial was made over, and what the dial needs to be posted again once that link
+/// has ended.
+#[derive(Copy, Clone, Debug)]
+pub struct OverLink {
+    pub connection_id: Ticket,
+    pub ticket_opt: Option<Ticket>,
+    pub udp_mode: UdpMode,
 }
 
 /// An accept this side sent: its ticket and the settings it agreed to.

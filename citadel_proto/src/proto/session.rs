@@ -78,7 +78,7 @@ use crate::proto::packet_processor::disconnect_packet::SUCCESS_DISCONNECT;
 use crate::proto::packet_processor::includes::{Duration, SocketAddr};
 use crate::proto::packet_processor::raw_primary_packet::{check_proxy, ReceivePortType};
 use crate::proto::packet_processor::{self, PrimaryProcessorResult};
-use crate::proto::peer::negotiation::displaced_accept;
+use crate::proto::peer::negotiation::{dial_over_ended_link, displaced_accept};
 use crate::proto::peer::p2p_conn_handler::P2PInboundHandle;
 use crate::proto::peer::peer_layer::{CitadelNodePeerLayer, PeerSignal};
 use crate::proto::remote::{NodeRemote, Ticket};
@@ -88,6 +88,7 @@ use crate::proto::session_queue_handler::{
     DRILL_REKEY_WORKER, FIREWALL_KEEP_ALIVE, KEEP_ALIVE_CHECKER, PROVISIONAL_CHECKER,
     RESERVED_CID_IDX,
 };
+use crate::proto::state_container::OverLink;
 use crate::proto::state_container::{
     FileKey, GroupKey, OutboundFileTransfer, OutboundTransmitterContainer, StateContainer,
     StateContainerInner, VirtualConnectionType, VirtualTargetType,
@@ -2433,6 +2434,8 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
 
         // TODO: send errors if any commands have Some() responses
         if let Some(to_primary_stream) = this.to_primary_stream.as_ref() {
+            // A dial of ours made over the link a disconnect ends, sent again after it.
+            let mut repost: Option<(Ticket, PeerSignal)> = None;
             let signal_processed = match peer_command {
                 PeerSignal::Disconnect {
                     peer_conn_type: v_conn,
@@ -2480,6 +2483,20 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                             connection_id: vconn.p2p_connection_id,
                         })
                     });
+                    if let Some(ended) = disconnect_token.as_ref() {
+                        let exchanging = state_container
+                            .peer_kem_states
+                            .get(&target)
+                            .is_some_and(|kem| kem.constructor.is_some());
+                        repost = dial_over_ended_link::repost_after_ending(
+                            state_container
+                                .outgoing_peer_connect_attempts
+                                .get_mut(&target),
+                            ended.connection_id,
+                            exchanging,
+                            v_conn,
+                        );
+                    }
 
                     PeerSignal::Disconnect {
                         peer_conn_type: v_conn,
@@ -2570,11 +2587,22 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     let previous = state_container
                         .outgoing_peer_connect_attempts
                         .remove(&target);
+                    let over_link = invitee_response
+                        .is_none()
+                        .then(|| state_container.active_virtual_connections.get(&target))
+                        .flatten()
+                        .filter(|_| state_container.has_live_peer_connection(target))
+                        .map(|vconn| OverLink {
+                            connection_id: vconn.p2p_connection_id,
+                            ticket_opt,
+                            udp_mode,
+                        });
                     let attempt = displaced_accept::record(
                         previous,
                         ticket,
                         session_security_settings,
                         invitee_response.is_some(),
+                        over_link,
                     );
                     let _ = state_container
                         .outgoing_peer_connect_attempts
@@ -2607,7 +2635,22 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
 
             to_primary_stream
                 .unbounded_send(packet)
-                .map_err(|err| NetworkError::socket(err.to_string()))
+                .map_err(|err| NetworkError::socket(err.to_string()))?;
+
+            if let Some((dial_ticket, dial)) = repost {
+                log::trace!(target: "citadel", "Posting dial {dial_ticket} again: the link it was made over has ended");
+                let packet = super::packet_crafter::peer_cmd::craft_peer_signal(
+                    &ratchet,
+                    dial,
+                    dial_ticket,
+                    timestamp,
+                    security_level,
+                )?;
+                to_primary_stream
+                    .unbounded_send(packet)
+                    .map_err(|err| NetworkError::socket(err.to_string()))?;
+            }
+            Ok(())
         } else {
             Err(error!(ErrorCode::SessionInvalidConfiguration))
         }
