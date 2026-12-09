@@ -6,6 +6,8 @@ on:
       - opened
       - reopened
       - synchronize
+  # The merge queue's run of the commit master will become; it reports the required check too.
+  merge_group:
   workflow_dispatch:
 jobs:
   workflow:

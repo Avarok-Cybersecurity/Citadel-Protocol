@@ -14,6 +14,7 @@ on:
   pull_request:
     types:
       - opened
+  merge_group:
 jobs:
   workflow:
     name: Validate PR
@@ -68,6 +69,11 @@ class RequiredChecksGate(unittest.TestCase):
 
     def test_a_caller_that_pull_requests_do_not_start_fails(self):
         self.assertEqual(len(judge(caller=CALLER.replace("pull_request:", "push:"))), 1)
+
+    def test_a_caller_the_merge_queue_does_not_start_fails(self):
+        found = judge(caller=CALLER.replace("  merge_group:\n", ""))
+        self.assertEqual(len(found), 1)
+        self.assertIn("which no merge_group workflow reports", found[0])
 
     def test_an_aggregate_that_misses_a_job_fails(self):
         found = judge(callee=CALLEE.replace("      - sdk\n", ""))
