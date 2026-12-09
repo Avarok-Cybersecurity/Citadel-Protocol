@@ -399,21 +399,28 @@ pub async fn process_peer_cmd<R: Ratchet, T: PlatformOps>(
                                                 .outgoing_peer_connect_attempts
                                                 .remove(original_session_cid);
                                             drop(state_container);
-                                            let dial_ticket =
-                                                dial.map_or(ticket, |dial| dial.ticket);
                                             let error = already_connected(*original_session_cid);
                                             log::info!(target: "citadel", "Dual-connect race: {original_target_cid} is already connected to {original_session_cid}; not starting a second exchange");
-                                            session.send_to_kernel(NodeResult::PeerEvent(
-                                                PeerEvent {
-                                                    event: PeerSignal::SignalError {
-                                                        ticket: dial_ticket,
-                                                        error: error.clone(),
-                                                        peer_connection_type: conn.reverse(),
+                                            // Only a dial this side still holds ends here. With
+                                            // none, the exchange that made the live connection
+                                            // consumed it and is handing its channel to that
+                                            // dial's waiter, on the very ticket this accept
+                                            // carries: an error there ended the dial first, and
+                                            // its channel, delivered to nobody, closed the live
+                                            // connection (agent crossed-open, 1 run in 21).
+                                            if let Some(dial) = dial {
+                                                session.send_to_kernel(NodeResult::PeerEvent(
+                                                    PeerEvent {
+                                                        event: PeerSignal::SignalError {
+                                                            ticket: dial.ticket,
+                                                            error: error.clone(),
+                                                            peer_connection_type: conn.reverse(),
+                                                        },
+                                                        ticket: dial.ticket,
+                                                        session_cid,
                                                     },
-                                                    ticket: dial_ticket,
-                                                    session_cid,
-                                                },
-                                            ))?;
+                                                ))?;
+                                            }
                                             return refuse_accept(
                                                 &sess_ratchet,
                                                 session_cid,
