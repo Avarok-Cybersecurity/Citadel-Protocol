@@ -54,24 +54,42 @@ pub trait FileIO: Send + Sync + 'static {
 }
 
 /// Remove, anywhere under the directory `path`, what writes cut short by a crash or a reload left
-/// behind: files with [`PARTIAL_WRITE_EXTENSION`], and nothing else. For when a store is opened,
-/// before anything writes to it: a write in flight would lose its partial file.
+/// behind: files with [`PARTIAL_WRITE_EXTENSION`], and nothing else. For when a store is opened. A
+/// writer still running may rename its partial file, or remove a directory, while the sweep walks:
+/// an entry gone by the time the sweep acts on it is what the sweep wants, not a failure.
 pub async fn discard_interrupted_writes(
     file_io: &dyn FileIO,
     path: &str,
 ) -> Result<(), AccountError> {
-    let mut dirs = vec![path.to_string()];
-    while let Some(dir) = dirs.pop() {
-        for entry in file_io.read_dir(&dir).await? {
+    let mut dirs = vec![(path.to_string(), None::<String>)];
+    while let Some((dir, parent)) = dirs.pop() {
+        let entries = match file_io.read_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(err) => match parent {
+                Some(parent) if gone(file_io, &parent, &dir).await? => continue,
+                _ => return Err(err),
+            },
+        };
+        for entry in entries {
             match (entry.is_file, entry.extension.as_deref()) {
-                (false, _) => dirs.push(entry.path),
+                (false, _) => dirs.push((entry.path, Some(dir.clone()))),
                 (true, Some(PARTIAL_WRITE_EXTENSION)) => {
                     log::warn!(target: "citadel", "Discarding an interrupted write: {}", entry.path);
-                    file_io.remove_file(&entry.path).await?;
+                    if let Err(err) = file_io.remove_file(&entry.path).await {
+                        if !gone(file_io, &dir, &entry.path).await? {
+                            return Err(err);
+                        }
+                    }
                 }
                 (true, _) => {}
             }
         }
     }
     Ok(())
+}
+
+/// Whether `path` is no longer listed in its directory `parent`.
+async fn gone(file_io: &dyn FileIO, parent: &str, path: &str) -> Result<bool, AccountError> {
+    let entries = file_io.read_dir(parent).await?;
+    Ok(!entries.iter().any(|entry| entry.path == path))
 }
