@@ -2,7 +2,7 @@
 //!
 //! Implements [`FileIO`] using `tokio::fs` for standard filesystem operations.
 
-use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
+use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO, PARTIAL_WRITE_EXTENSION};
 use crate::misc::AccountError;
 use async_trait::async_trait;
 use citadel_io::tokio;
@@ -93,7 +93,7 @@ impl FileIO for StdFileIO {
         // so a temp file left behind by a crash is never mistaken for an
         // account.
         let temp = format!(
-            "{path}.{}-{}.cnactmp",
+            "{path}.{}-{}.{PARTIAL_WRITE_EXTENSION}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
