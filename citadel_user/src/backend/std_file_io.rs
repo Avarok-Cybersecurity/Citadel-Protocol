@@ -143,7 +143,14 @@ impl FileIO for StdFileIO {
             .map_err(|err| io_err!("read_dir entry", path, err))?
         {
             let path_buf = entry.path();
-            let is_file = path_buf.is_file();
+            // `Path::is_file` reads a failed lookup as "not a file", which callers take for a
+            // directory. An entry gone since it was listed (a partial file its writer has just
+            // renamed) is left out instead, as a listing taken a moment later would.
+            let is_file = match tokio::fs::metadata(&path_buf).await {
+                Ok(metadata) => metadata.is_file(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(io_err!("metadata", path_buf, err)),
+            };
             let extension = path_buf
                 .extension()
                 .and_then(|e| e.to_str())
