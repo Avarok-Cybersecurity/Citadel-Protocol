@@ -101,6 +101,8 @@ pub mod native_ws_transport;
 pub mod native_wt_connect;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod native_wt_endpoint;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod native_wt_split_settings_tests;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub(crate) mod platform_ops;
