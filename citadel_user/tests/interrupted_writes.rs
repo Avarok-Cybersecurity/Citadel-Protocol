@@ -145,3 +145,54 @@ async fn a_writer_finishing_during_the_sweep_does_not_fail_the_open() {
     assert_eq!(files_under(&home), ["3.hca"]);
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[tokio::test]
+async fn a_store_that_cannot_be_listed_fails_the_open() {
+    let home = fresh("unlisted");
+    let absent = home.join("absent");
+
+    let swept = discard_interrupted_writes(&StdFileIO, absent.to_str().unwrap()).await;
+
+    assert!(
+        swept.is_err(),
+        "a store with no directory is not an empty one"
+    );
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// An entry that is there but cannot be looked up, here a link to itself, is an error, not a
+/// directory and not a file that went away.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_entry_that_cannot_be_looked_up_fails_the_open() {
+    let home = fresh("loop");
+    let looped = home.join(format!("4.hca.0-4.{PARTIAL_WRITE_EXTENSION}"));
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+
+    let swept = discard_interrupted_writes(&StdFileIO, home.to_str().unwrap()).await;
+
+    let err = format!("{:?}", swept.expect_err("a lookup that fails is reported"));
+    assert!(err.contains("metadata"), "{err}");
+    std::fs::remove_file(&looped).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// A partial file the sweep cannot remove, and which is still there, fails the open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_partial_file_that_cannot_be_removed_fails_the_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = fresh("kept");
+    let dir = home.join("accounts/personal");
+    let partial = dir.join(format!("5.hca.0-5.{PARTIAL_WRITE_EXTENSION}"));
+    std::fs::write(&partial, b"rec").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let swept = discard_interrupted_writes(&StdFileIO, home.to_str().unwrap()).await;
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = format!("{:?}", swept.expect_err("a removal that fails is reported"));
+    assert!(err.contains("remove_file"), "{err}");
+    assert!(partial.exists());
+    std::fs::remove_dir_all(&home).unwrap();
+}
