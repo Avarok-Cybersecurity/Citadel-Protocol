@@ -21,7 +21,6 @@ fn an_accepted_webtransport_stream_reports_its_peer_and_names_its_transport() {
         let mut wt = webtransport_listener();
         let server_addr = wt.listener.local_addr().unwrap();
         let (client, server) = wt.connect().await;
-        // A dual-stack client sees the IPv4 server as IPv4-mapped IPv6; the same address.
         let peer = client.peer_addr().unwrap();
         assert_eq!(
             (peer.ip().to_canonical(), peer.port()),
@@ -32,6 +31,20 @@ fn an_accepted_webtransport_stream_reports_its_peer_and_names_its_transport() {
             client.local_addr().unwrap().port()
         );
         assert_eq!(format!("{client:?}"), "WebTransport");
+    });
+}
+
+#[test]
+fn a_dial_to_an_ipv4_server_is_made_from_an_ipv4_socket() {
+    run(async {
+        let mut wt = webtransport_listener();
+        assert!(wt.listener.local_addr().unwrap().is_ipv4());
+        let (client, _server) = wt.connect().await;
+        // macOS gives a dual-stack socket a port without asking whether an IPv4 socket holds it,
+        // and that IPv4 socket then receives every reply the server sends: the dial hears
+        // nothing. An IPv4 socket is only ever given a port no other IPv4 socket holds.
+        let local = client.local_addr().unwrap();
+        assert!(local.is_ipv4(), "the dial's socket is {local}");
     });
 }
 
