@@ -75,6 +75,12 @@ class RequiredChecksGate(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("which no merge_group workflow reports", found[0])
 
+    def test_a_caller_that_can_be_skipped_fails(self):
+        found = judge(caller=CALLER.replace(
+            "    uses:", "    if: github.event.action != 'edited' || github.event.changes.base != null\n    uses:"))
+        self.assertEqual(len(found), 1)
+        self.assertIn("caller job `workflow` has an `if`", found[0])
+
     def test_an_aggregate_that_misses_a_job_fails(self):
         found = judge(callee=CALLEE.replace("      - sdk\n", ""))
         self.assertEqual(len(found), 1)

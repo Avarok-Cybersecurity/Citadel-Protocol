@@ -14,6 +14,11 @@ Each required check must also be an aggregate: a job that runs whatever happened
 (`if: always()`) and needs every other job of its workflow, since a job it does not need could
 fail without failing the one check protection reads.
 
+A job that calls the workflow reporting a required check must have no `if`. Skipped, it reports its
+own name and none of the called jobs', and GitHub reads a required check from the newest run of a
+workflow on a commit: the check an earlier run passed is "expected" again, and the merge queue
+refuses the pull request (#435, whose description was edited after its checks started).
+
 Usage: required_checks_gate.py <repo root>
 """
 from __future__ import annotations
@@ -35,9 +40,11 @@ class Context:
     name: str
     workflow: Path  # the file that defines the job reporting it
     job: workflow_yaml.Job
+    callers: tuple[workflow_yaml.Job, ...] = ()  # the jobs that call it, outermost first
 
 
-def contexts(root: Path, workflow: Path, prefix: str = "", seen: frozenset[Path] = frozenset()) -> list[Context]:
+def contexts(root: Path, workflow: Path, prefix: str = "", seen: frozenset[Path] = frozenset(),
+             callers: tuple[workflow_yaml.Job, ...] = ()) -> list[Context]:
     if workflow in seen:
         return []
     out = []
@@ -45,9 +52,9 @@ def contexts(root: Path, workflow: Path, prefix: str = "", seen: frozenset[Path]
         name = f"{prefix}{job.display}"
         callee = job.keys.get("uses", "")
         if callee.startswith("./"):
-            out += contexts(root, Path(callee[2:]), f"{name} / ", seen | {workflow})
+            out += contexts(root, Path(callee[2:]), f"{name} / ", seen | {workflow}, (*callers, job))
         elif not job.has_matrix:  # a matrix job reports one context per leg, never its bare name
-            out.append(Context(name, workflow, job))
+            out.append(Context(name, workflow, job, callers))
     return out
 
 
@@ -66,6 +73,9 @@ def aggregate_problems(root: Path, found: Context) -> list[str]:
     others = set(workflow_yaml.jobs((root / found.workflow).read_text())) - {found.job.id}
     if missing := sorted(others - set(found.job.needs)):
         problems.append(f"job `{found.job.id}` does not need {', '.join(missing)}")
+    for caller in found.callers:
+        if "if" in caller.keys:
+            problems.append(f"caller job `{caller.id}` has an `if`; a run that skips it hides the check an earlier run passed")
     return [f"{found.workflow}: required check `{found.name}`: {p}" for p in problems]
 
 
