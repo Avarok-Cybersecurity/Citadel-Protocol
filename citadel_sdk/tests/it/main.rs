@@ -134,6 +134,7 @@ mod ephemeral_groups;
 mod group_broadcasts_have_one_order;
 mod group_closes_when_its_last_member_leaves;
 mod group_end_closes_it_for_everyone;
+mod group_end_withdraws_its_invitations;
 mod group_follows_its_account_to_a_new_device;
 mod group_mail_is_bounded;
 mod group_mail_is_read_on_return;

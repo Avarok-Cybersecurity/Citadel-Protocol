@@ -1787,7 +1787,12 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
 
         if let Some(group) = peer_layer.remove_message_group(key).await {
             let this = inner!(self);
-            for peer_cid in group.concurrent_peers.keys() {
+            // Those invited and not yet answering hear it too: their invitation is gone with it.
+            for peer_cid in group
+                .concurrent_peers
+                .keys()
+                .chain(group.pending_peers.keys())
+            {
                 if *peer_cid != cid_host {
                     if let Err(err) = this.send_signal_to_peer_direct(
                         DeviceTarget::AllOf(*peer_cid),
