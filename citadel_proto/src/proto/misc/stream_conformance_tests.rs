@@ -100,7 +100,7 @@ impl Connect for WebTransport {
 
 /// A listener on a loopback port with a fresh self-signed identity (the dial accepts any).
 pub(crate) fn webtransport_listen() -> WebTransportListen {
-    let identity = wtransport::Identity::self_signed(["localhost", "127.0.0.1"]).unwrap();
+    let identity = wtransport::Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
     WebTransportListen {
         addr: "127.0.0.1:0".parse().unwrap(),
         certificate_chain_der: identity
@@ -115,11 +115,22 @@ pub(crate) fn webtransport_listen() -> WebTransportListen {
 }
 
 pub(crate) fn webtransport_listener() -> WebTransport {
-    let listener = GenericNetworkListener::new_webtransport(webtransport_listen())
-        .expect("bind the WebTransport listener");
-    let port = listener.local_addr().unwrap().port();
-    let endpoint = WebTransportEndpoint::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
-    WebTransport { listener, endpoint }
+    webtransport_listener_at("127.0.0.1:0".parse().unwrap(), "127.0.0.1")
+        .expect("bind the WebTransport listener")
+}
+
+/// A listener on `addr`, dialled as `host` (a name, or an address as a URL writes it).
+pub(crate) fn webtransport_listener_at(
+    addr: std::net::SocketAddr,
+    host: &str,
+) -> std::io::Result<WebTransport> {
+    let listener = GenericNetworkListener::new_webtransport(WebTransportListen {
+        addr,
+        ..webtransport_listen()
+    })?;
+    let port = listener.local_addr()?.port();
+    let endpoint = WebTransportEndpoint::parse(&format!("https://{host}:{port}/")).unwrap();
+    Ok(WebTransport { listener, endpoint })
 }
 
 #[test]
