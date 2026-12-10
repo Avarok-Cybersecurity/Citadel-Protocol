@@ -213,3 +213,11 @@ check_elevation = { version = "0.3.0" }
 # The fork's README says the same: https://github.com/Avarok-Cybersecurity/quinn
 [patch.crates-io]
 quinn-proto = { git = "https://github.com/Avarok-Cybersecurity/quinn", rev = "5413bbaa53a1df59b25b75da5f572369a0c811f7" }
+# wtransport 0.7.2 plus BiagioFesta/wtransport#334's fixes for #327 and #331: a peer's SETTINGS
+# frame that arrived in two packets, with another stream between them, was misread, and the
+# connection closed with H3_EXCESSIVE_LOAD (263) or H3_FRAME_UNEXPECTED (261). The driver's
+# `select!` dropped a half-done frame read and the bytes it had consumed. Linux CI hit it on
+# WebTransport sign-ins. Drop this once a wtransport release carries #331's fix; see
+# native_wt_split_settings_tests.rs. Consumers' workspaces need the same two lines.
+wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "07c803a0e5e309805e560d329ba2bc960660ac2e" }
+wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "07c803a0e5e309805e560d329ba2bc960660ac2e" }
