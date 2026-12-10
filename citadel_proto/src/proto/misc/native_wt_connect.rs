@@ -1,7 +1,10 @@
 //! Native client dial of a Citadel server's WebTransport route (`https://`).
 
 use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::pin::Pin;
 
+use wtransport::config::{DnsLookupFuture, DnsResolver, Ipv6DualStackConfig};
 use wtransport::stream::BiStream;
 use wtransport::{ClientConfig, Endpoint};
 
@@ -69,15 +72,32 @@ async fn dial(
     timings: WebTransportTimings,
 ) -> io::Result<GenericNetworkStream> {
     log::trace!(target: "citadel", "C2S WebTransport connect to {endpoint}");
+    let destination =
+        citadel_io::tokio::net::lookup_host((endpoint.host().as_str(), endpoint.port()))
+            .await?
+            .next()
+            .ok_or_else(|| generic_error(format!("{endpoint} resolves to no address")))?;
+    // The socket is of the destination's own family. A dual-stack socket would reach an IPv4
+    // server as IPv4-mapped IPv6, and where the OS lets an IPv4 socket hold the same port (macOS
+    // does), every reply goes to that socket instead: the dial hears nothing and times out.
+    let builder = match destination {
+        SocketAddr::V4(_) => {
+            ClientConfig::builder().with_bind_address((Ipv4Addr::UNSPECIFIED, 0).into())
+        }
+        SocketAddr::V6(_) => ClientConfig::builder().with_bind_address_v6(
+            SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0),
+            Ipv6DualStackConfig::Deny,
+        ),
+    };
     // HTTP/3 is the only protocol a WebTransport session runs on.
     let mut tls = (*client_config.config).clone();
     tls.alpn_protocols = vec![b"h3".to_vec()];
-    let config = ClientConfig::builder()
-        .with_bind_default()
+    let config = builder
         .with_custom_tls(tls)
         .keep_alive_interval(Some(timings.keep_alive))
         .max_idle_timeout(Some(timings.max_idle))
         .map_err(|err| generic_error(format!("WebTransport idle timeout: {err}")))?
+        .dns_resolver(Resolved(destination))
         .build();
     let client = Endpoint::client(config)?;
     let local_addr = client.local_addr()?;
@@ -96,4 +116,16 @@ async fn dial(
         local_addr,
     );
     Ok(GenericNetworkStream::WebTransport(Box::new(stream)))
+}
+
+/// The address the socket was bound for, so the session dials that one and not another the name
+/// also resolves to, of a family the socket cannot reach.
+#[derive(Debug)]
+struct Resolved(SocketAddr);
+
+impl DnsResolver for Resolved {
+    fn resolve(&self, _: &str) -> Pin<Box<dyn DnsLookupFuture>> {
+        let address = self.0;
+        Box::pin(async move { Ok(Some(address)) })
+    }
 }

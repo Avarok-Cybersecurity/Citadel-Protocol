@@ -6,7 +6,8 @@ use super::native_io::{NativeClientConfig, NativeIO};
 use super::net::{GenericNetworkListener, GenericNetworkStream};
 use super::stream_conformance::Connect;
 use super::stream_conformance_tests::{
-    accept_one, run, webtransport_listen, webtransport_listener, TEST_TIMINGS,
+    accept_one, run, webtransport_listen, webtransport_listener, webtransport_listener_at,
+    TEST_TIMINGS,
 };
 use citadel_io::tokio::net::TcpListener;
 use citadel_io::{
@@ -21,7 +22,6 @@ fn an_accepted_webtransport_stream_reports_its_peer_and_names_its_transport() {
         let mut wt = webtransport_listener();
         let server_addr = wt.listener.local_addr().unwrap();
         let (client, server) = wt.connect().await;
-        // A dual-stack client sees the IPv4 server as IPv4-mapped IPv6; the same address.
         let peer = client.peer_addr().unwrap();
         assert_eq!(
             (peer.ip().to_canonical(), peer.port()),
@@ -32,6 +32,54 @@ fn an_accepted_webtransport_stream_reports_its_peer_and_names_its_transport() {
             client.local_addr().unwrap().port()
         );
         assert_eq!(format!("{client:?}"), "WebTransport");
+    });
+}
+
+#[test]
+fn a_dial_to_an_ipv4_server_is_made_from_an_ipv4_socket() {
+    run(async {
+        let mut wt = webtransport_listener();
+        assert!(wt.listener.local_addr().unwrap().is_ipv4());
+        let (client, _server) = wt.connect().await;
+        // macOS gives a dual-stack socket a port without asking whether an IPv4 socket holds it,
+        // and that IPv4 socket then receives every reply the server sends: the dial hears
+        // nothing. An IPv4 socket is only ever given a port no other IPv4 socket holds.
+        let local = client.local_addr().unwrap();
+        assert!(local.is_ipv4(), "the dial's socket is {local}");
+    });
+}
+
+#[test]
+fn a_dial_to_an_ipv6_server_is_made_from_an_ipv6_socket() {
+    run(async {
+        let Ok(mut wt) = webtransport_listener_at("[::1]:0".parse().unwrap(), "[::1]") else {
+            eprintln!("skipped: this host cannot bind the IPv6 loopback [::1]");
+            return;
+        };
+        let (client, _server) = wt.connect().await;
+        let local = client.local_addr().unwrap();
+        assert!(local.is_ipv6(), "the dial's socket is {local}");
+    });
+}
+
+#[test]
+fn a_dial_by_name_reaches_the_address_its_socket_was_bound_for() {
+    run(async {
+        let first = citadel_io::tokio::net::lookup_host(("localhost", 0))
+            .await
+            .unwrap()
+            .next()
+            .expect("localhost resolves");
+        let mut wt = webtransport_listener_at(first, "localhost").unwrap();
+        // Dialled by name, the session goes to the address the name resolved to first, from a
+        // socket of that address's family.
+        let (client, server) = wt.connect().await;
+        assert_eq!(client.peer_addr().unwrap().ip(), first.ip());
+        assert_eq!(client.local_addr().unwrap().is_ipv4(), first.is_ipv4());
+        assert_eq!(
+            server.peer_addr().unwrap().port(),
+            client.local_addr().unwrap().port()
+        );
     });
 }
 

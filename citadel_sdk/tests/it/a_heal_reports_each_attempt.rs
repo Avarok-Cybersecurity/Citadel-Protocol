@@ -178,14 +178,32 @@ mod tests {
             match script {
                 Script::RetryThenReattach if event.attempt == 2 => proxy.refuse(false),
                 Script::RefusedOnceTheServerLetGo => {
-                    server_clock.advance(grace + Duration::from_secs(1));
-                    server_ended.notified().await;
+                    server_lets_go(server_clock, grace, server_ended).await;
                     proxy.refuse(false);
                 }
                 _ => {}
             }
             client_clock.advance(wait);
         }
+    }
+
+    /// Moves the server's clock past the grace until the server's application ends.
+    ///
+    /// The server's grace starts when it notices the cut (it reads its clock then), and the
+    /// client's first attempt can fail before that, since the proxy refuses it at once. A single
+    /// advance made before the hold began is not crossed by the deadline set after it, and the
+    /// server then held the session for ever (merge queue, job 148974841633). So the clock is
+    /// moved again, a grace at a time, until the server has let the session go.
+    async fn server_lets_go(server_clock: &ManualClock, grace: Duration, server_ended: &Notify) {
+        let mut ended = std::pin::pin!(server_ended.notified());
+        for _ in 0..150 {
+            server_clock.advance(grace + Duration::from_secs(1));
+            let wait = tokio::time::timeout(Duration::from_millis(200), ended.as_mut());
+            if wait.await.is_ok() {
+                return;
+            }
+        }
+        panic!("the server never let the session go, however far its clock moved");
     }
 
     /// The proxy closes a refused dial before the session's path handshake ends: no path opened.
