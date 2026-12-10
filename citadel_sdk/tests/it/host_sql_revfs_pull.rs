@@ -7,6 +7,7 @@
 mod tests {
     use crate::host_sql_server::*;
     use crate::sqlite_host::SqliteHost;
+    use citadel_crypt::scramble::streaming_crypt_scrambler::BytesSource;
     use citadel_io::tokio;
     use std::time::{Duration, Instant};
 
@@ -32,6 +33,28 @@ mod tests {
             count(&host, FILES).await,
             1,
             "a read must not remove the object"
+        );
+    }
+
+    /// Of the default group size, as the workspace's file manager stores them.
+    #[citadel_io::tokio::test(flavor = "multi_thread")]
+    async fn an_object_of_several_default_groups_is_pulled_back_byte_for_byte() {
+        let object: Vec<u8> = (0..7 * 1024 * 1024usize)
+            .map(|i| (i ^ (i >> 13)) as u8)
+            .collect();
+        let sent = BytesSource::from(object.clone());
+        let pulled = against_server(SqliteHost::handle(), |conn| async move {
+            citadel_sdk::fs::write(&conn.remote, sent, VIRTUAL_PATH)
+                .await
+                .expect("the upload failed");
+            citadel_sdk::fs::read(&conn.remote, VIRTUAL_PATH)
+                .await
+                .map(|path| std::fs::read(path).unwrap())
+        })
+        .await;
+        assert!(
+            pulled.expect("the pull failed") == object,
+            "pulled bytes differ"
         );
     }
 

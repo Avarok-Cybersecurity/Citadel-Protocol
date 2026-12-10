@@ -351,6 +351,13 @@
 
 ### Fixed
 
+- **A RE-VFS object of more than one group opens again from a node that kept it on disk.** The
+  file backend sent a stored object back in groups of 3 MiB, the length of a plaintext group; a
+  sealed group is longer, so none matched what its owner had sealed and the read failed with "a
+  RE-VFS group failed to open". It now sends the sealed groups, whose length it works out from
+  the metadata beside the object, so objects stored before this open too. Only the node holding
+  the object needs the update. An object pushed with a custom group size is still cut at the
+  default: its metadata does not name the size.
 - **A group message sent as its session ends is reported.** The session's shutdown drain read
   its closed queue empty while a send that had its place was still writing; that send returned
   `Ok` and its message went nowhere. The drain now waits for it, and the sender receives
