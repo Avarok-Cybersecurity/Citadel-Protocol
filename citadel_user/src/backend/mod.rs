@@ -91,6 +91,12 @@ pub mod sql_backend;
 /// Standard filesystem I/O implementation
 #[cfg(all(feature = "filesystem", not(target_family = "wasm")))]
 pub mod std_file_io;
+/// The groups a stored object is sent back in (for `file_io_backend`, so under its cfg)
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+mod stored_groups;
 /// Utils for the backend trait
 #[allow(missing_docs)]
 pub mod utils;

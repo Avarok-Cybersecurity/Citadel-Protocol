@@ -455,6 +455,41 @@ mod tests {
         assert!(client_success.load(Ordering::Relaxed));
     }
 
+    /// How an object is sealed: whole, or in several groups, each opened only as it was sealed.
+    #[cfg(feature = "localhost-testing")]
+    #[derive(Debug, Clone, Copy)]
+    enum ObjectSize {
+        OneGroup,
+        ManyGroups,
+    }
+    #[cfg(feature = "localhost-testing")]
+    use ObjectSize::{ManyGroups, OneGroup};
+
+    #[cfg(feature = "localhost-testing")]
+    impl ObjectSize {
+        /// A file of this size, whose bytes differ from group to group.
+        fn file(self) -> PathBuf {
+            match self {
+                OneGroup => PathBuf::from("../resources/TheBridge.pdf"),
+                ManyGroups => {
+                    let path = std::env::temp_dir().join(format!("{}.bin", Uuid::new_v4()));
+                    let bytes: Vec<u8> = (0..7 * 1024 * 1024 + 11u32)
+                        .map(|i| (i ^ (i >> 13)) as u8)
+                        .collect();
+                    std::fs::write(&path, bytes).unwrap();
+                    path
+                }
+            }
+        }
+
+        /// Removes a file [`Self::file`] wrote; the shared resource stays.
+        fn discard(self, file: &std::path::Path) {
+            if let ManyGroups = self {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+    }
+
     #[rstest]
     #[case(SecrecyMode::BestEffort)]
     #[timeout(Duration::from_secs(60))]
@@ -464,6 +499,7 @@ mod tests {
         #[case] secrecy_mode: SecrecyMode,
         #[values(KemAlgorithm::MlKem768Fips203, KemAlgorithm::MlKem1024Fips203)] kem: KemAlgorithm,
         #[values(EncryptionAlgorithm::AES_GCM_256)] enx: EncryptionAlgorithm,
+        #[values(OneGroup, ManyGroups)] object: ObjectSize,
     ) {
         citadel_logging::setup_log();
         crate::test_common::TestBarrier::setup(2);
@@ -482,7 +518,7 @@ mod tests {
 
         let security_level = SecurityLevel::Standard;
 
-        let source_dir = &PathBuf::from("../resources/TheBridge.pdf");
+        let source_dir = &object.file();
 
         let server_connection_settings = DefaultServerConnectionSettingsBuilder::transient_with_id(
             server_addr,
@@ -627,6 +663,7 @@ mod tests {
             .await
             .unwrap();
 
+        object.discard(source_dir);
         assert!(client0_success.load(Ordering::Relaxed));
         assert!(client1_success.load(Ordering::Relaxed));
     }

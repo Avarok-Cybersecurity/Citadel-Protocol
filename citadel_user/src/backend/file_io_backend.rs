@@ -8,6 +8,7 @@ use crate::account_loader::load_cnac_files;
 use crate::backend::account_write_order::AccountWriteOrder;
 use crate::backend::file_io::{discard_interrupted_writes, FileIO};
 use crate::backend::memory::MemoryBackend;
+use crate::backend::stored_groups::{sealed_group_len, InGroupsOf};
 use crate::backend::BackendConnection;
 use crate::client_account::ClientNetworkAccount;
 use crate::directory_store::DirectoryStore;
@@ -509,10 +510,11 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         let metadata: VirtualObjectMetadata =
             VirtualObjectMetadata::deserialize_from_owned_vector(raw_metadata)?;
 
-        Ok((
-            stored_object(file_path, self.file_io.as_ref()).await?,
-            metadata,
-        ))
+        let source = InGroupsOf {
+            object: stored_object(file_path, self.file_io.as_ref()).await?,
+            group_len: sealed_group_len(&metadata),
+        };
+        Ok((Box::new(source), metadata))
     }
 
     async fn revfs_delete(
