@@ -29,6 +29,9 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
     pub(super) async fn adopt_record(&self, record: Vec<u8>) -> Result<u64, AccountError> {
         let cnac = ClientNetworkAccount::<R, Fcm>::deserialize_from_vector(&record)?;
         let cid = cnac.get_cid();
+        // A write under way finishes first, and one that waits finds this account, not the one
+        // it replaces.
+        let _turn = self.write_order.turn(cid).await;
         let path = self.generate_cnac_local_save_path(cid, cnac.is_personal());
         self.file_io
             .write_file(&path.to_string_lossy(), &record)

@@ -21,6 +21,9 @@
 
 - **A browser's offer that reached its peer first was lost**, and that peer then waited for it without
   limit. Both ends now start once both are listening, and meeting a peer takes at most 30 s.
+- `adopt_account_record` waits its turn behind a write of the same account, and a write that waited
+  saves the account as it is then. A save already under way could put the replaced account back,
+  in memory and on disk.
 
 ### Added
 
