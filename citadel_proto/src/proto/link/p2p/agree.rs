@@ -4,11 +4,8 @@
 //! does), so a pair runs `Managed` only when both nodes are `Managed`; otherwise both run the
 //! campaign.
 
+use crate::proto::peer::coordination::link_mode_topic;
 use netbeam::sync::network_endpoint::NetworkEndpoint;
-use netbeam::sync::wire::Topic;
-
-/// The exchange of each end's link-manager mode, once per pair, before any path work.
-pub(crate) const LINK_MODE: Topic = Topic::new(0x5032_0005);
 
 /// Whether a pair whose ends are `Managed` (`true`) or `Legacy` (`false`) runs the manager. The
 /// node's `LinkManagerMode` carries its clock and policy; on the wire only the variant matters.
@@ -17,8 +14,13 @@ pub(crate) fn both_managed(local_managed: bool, peer_managed: bool) -> bool {
 }
 
 /// Whether the pair runs `Managed`. Each end computes it from the same two values.
-pub(crate) async fn agree_mode(app: &NetworkEndpoint, local_managed: bool) -> bool {
-    match app.on(LINK_MODE).sync_exchange_payload(local_managed).await {
+pub(crate) async fn agree_mode(
+    app: &NetworkEndpoint,
+    local_managed: bool,
+    peer_protocol_version: Option<u32>,
+) -> bool {
+    let topic = link_mode_topic(peer_protocol_version);
+    match app.on(topic).sync_exchange_payload(local_managed).await {
         Ok(peer_managed) => both_managed(local_managed, peer_managed),
         Err(err) => {
             // Each end that fails here runs Legacy; the other end's exchange fails too (the

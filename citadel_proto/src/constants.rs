@@ -36,8 +36,9 @@ use lazy_static::lazy_static;
 // The version a node announces in its handshake. A node takes part only with a node at or above
 // `version_gate::OLDEST_PEER_PROTOCOL_VERSION`, and refuses anything else by name. Each
 // `*_SINCE` constant below records the release a feature arrived in. Every one but
-// `MULTI_DEVICE_SESSIONS_SINCE` and `DIRECT_TRANSPORTS_SINCE` is at or below the oldest admitted
-// version, so each always holds for a node this node takes part with. Those two are above it:
+// `MULTI_DEVICE_SESSIONS_SINCE`, `DIRECT_TRANSPORTS_SINCE` and `UNIQUE_LINK_MODE_TOPIC_SINCE` is at
+// or below the oldest admitted version, so each always holds for a node this node takes part
+// with. Those three are above it:
 // their gates have an older-node path, which is how a release keeps working with the one before.
 pub const MAJOR_VERSION: u8 = 0;
 // 9 -> 10: the per-message nonce KDF moved from SHA3-256 to a BLAKE3 keyed-hash PRF.
@@ -67,13 +68,18 @@ pub const MINOR_VERSION: u8 = 12;
 // refuses any other minor, so a minor bump would cut every installed client off.
 // 11 -> 12: a pair agrees what to open its direct path on, so a native node meets a browser over
 // WebRTC; a WebRTC path's probes name its certificates (`DIRECT_TRANSPORTS_SINCE`); a managed
-// pair shares the release of its TURN route (an older peer is released alone, after a wait).
+// pair shares the release of its TURN route (an older peer is released alone, after a wait); the
+// link-mode exchange has a topic of its own (`UNIQUE_LINK_MODE_TOPIC_SINCE`).
 pub const PATCH_VERSION: u8 = 12;
 
 /// Each end of a pair names the transports it can open a direct path on, and a probe over a
 /// WebRTC path names the certificates its sender sees. An older browser is met as before, with
 /// the nonce alone; an older native node opens QUIC paths only.
 pub const DIRECT_TRANSPORTS_SINCE: (u8, u8, u8) = (0, 12, 12);
+
+/// A pair exchanges its link-manager modes on a topic of its own. Before, the exchange used the
+/// id of the topic a legacy campaign shares the loss of its direct route on.
+pub const UNIQUE_LINK_MODE_TOPIC_SINCE: (u8, u8, u8) = (0, 12, 12);
 
 /// A session is one device's: a server holds several devices of an account at once, and tells a
 /// revoked device's session why it ends (`ErrorCode::DeviceRevoked`). An older node is admitted

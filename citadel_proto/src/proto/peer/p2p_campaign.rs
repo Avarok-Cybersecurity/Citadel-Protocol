@@ -204,11 +204,13 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
             }
         };
         #[cfg(not(target_family = "wasm"))]
-        let handed_over = crate::proto::link::p2p::start::hand_over(managed, &app).await;
+        let handed_over =
+            crate::proto::link::p2p::start::hand_over(managed, &app, peer_protocol_version).await;
         // A browser node has no P2P manager: it takes part in the exchange as Legacy (WIRE-A), so
         // a native peer is never left waiting on the topic.
         #[cfg(target_family = "wasm")]
-        let handed_over = crate::proto::link::p2p::agree::agree_mode(&app, false).await;
+        let handed_over =
+            crate::proto::link::p2p::agree::agree_mode(&app, false, peer_protocol_version).await;
         if handed_over {
             return;
         }

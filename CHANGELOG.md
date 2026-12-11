@@ -38,6 +38,10 @@ under each change.
 - `adopt_account_record` waits its turn behind a write of the same account, and a write that waited
   saves the account as it is then. A save already under way could put the replaced account back,
   in memory and on disk.
+- **The link-mode exchange shared its coordination topic id with the shared loss of a direct
+  route** (`0x5032_0005`), so a message for one could be taken for the other's. The exchange has an
+  id of its own with a 0.15.1 peer, and keeps the old one with a 0.15.0 peer, which can only be met
+  there. A test now fails if any two coordination topics share an id.
 - **A TURN route nobody used kept its allocation for as long as the connection lived**, refreshed,
   so sessions that were never signed out filled the relay. A TURN route with no message or file for
   5 minutes (`TURN_IDLE_RELEASE`), and nothing holding it, is now released: the connection moves
