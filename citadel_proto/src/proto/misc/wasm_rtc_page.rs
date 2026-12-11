@@ -39,9 +39,7 @@ fn open(spec: RtcPeerSpec, relay_only: bool) -> io::Result<Box<dyn RtcPeer>> {
     // The initiator's reliable channel exists before its offer, so the SCTP association
     // is negotiated once for both channels; the responder learns of it from the offer.
     let reliable = match spec.role {
-        RtcRole::Initiator => {
-            Reliable::Local(wasm_rtc::create_reliable_data_channel(&pc, "citadel"))
-        }
+        RtcRole::Initiator => Reliable::Local(wasm_rtc::create_reliable_data_channel(&pc)),
         RtcRole::Responder => Reliable::Remote(listen_for_remote_channel(&pc)),
     };
     let unreliable = spec

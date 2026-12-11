@@ -23,6 +23,10 @@ use web_sys::{
     RtcSessionDescriptionInit,
 };
 
+use citadel_wire::udp_traversal::webrtc_types::{
+    RELIABLE_DATACHANNEL_LABEL, UDP_DATACHANNEL_ID, UDP_DATACHANNEL_LABEL,
+};
+
 use super::wasm_io::IceServerConfig;
 use super::wasm_promise::settle;
 use crate::proto::peer::peer_crypt::IceCandidateData;
@@ -74,17 +78,11 @@ pub fn create_peer_connection(
 }
 
 /// Create an ordered, reliable DataChannel (TCP-like semantics).
-pub fn create_reliable_data_channel(pc: &RtcPeerConnection, label: &str) -> RtcDataChannel {
+pub fn create_reliable_data_channel(pc: &RtcPeerConnection) -> RtcDataChannel {
     let init = RtcDataChannelInit::new();
     init.set_ordered(true);
-    pc.create_data_channel_with_data_channel_dict(label, &init)
+    pc.create_data_channel_with_data_channel_dict(RELIABLE_DATACHANNEL_LABEL, &init)
 }
-
-/// Label of the pre-negotiated unordered DataChannel that backs the UDP subsystem.
-pub const UDP_DATACHANNEL_LABEL: &str = "citadel-udp";
-/// Pre-negotiated SCTP stream id for the UDP DataChannel. Auto-assigned ids start at 0/1 (the
-/// reliable "citadel" channel), so a fixed high id never collides with them.
-pub const UDP_DATACHANNEL_ID: u16 = 101;
 
 /// Create the unordered, zero-retransmit, pre-negotiated DataChannel (datagram semantics).
 /// Both peers call this with the same id; no `ondatachannel` event fires for negotiated channels,

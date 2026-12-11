@@ -68,7 +68,7 @@ opt-level = 3
 # The oldest Rust that can build the published crates: wtransport's, the highest of our dependencies'.
 # ci/consumer_gate.py builds an empty consumer with it. This workspace itself uses rust-toolchain.toml.
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 
 [workspace.lints.clippy]
 await_holding_lock = "warn"
@@ -162,6 +162,9 @@ rustls-native-certs = { version = "0.8.0", default-features = false }
 igd-next = { version = "0.17.1", default-features = false }
 quinn = { version = "0.11.5", default-features = false }
 stun = { default-features = false, version = "0.5.0" }
+# WebRTC for a native node whose peer is a browser. `openssl-dimpl`: the crypto is the openssl this
+# crate already links, and the DTLS is dimpl, which resends a lost handshake (plain `openssl` did not).
+str0m = { version = "0.26.0", default-features = false }
 rcgen = { default-features = false, version = "0.14.3" }
 rustls = { version = "0.23.13", default-features = false }
 tokio-rustls = { default-features = false, version = "0.26.0" }

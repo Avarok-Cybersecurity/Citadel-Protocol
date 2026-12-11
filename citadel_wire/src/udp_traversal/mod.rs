@@ -78,6 +78,9 @@ pub mod punch_budget;
 pub mod punch_report;
 #[cfg(not(target_family = "wasm"))]
 pub mod udp_hole_puncher;
+#[cfg(not(target_family = "wasm"))]
+pub mod webrtc;
+pub mod webrtc_types;
 
 #[derive(Copy, Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum NatTraversalMethod {

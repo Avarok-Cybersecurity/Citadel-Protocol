@@ -24,6 +24,12 @@
 - `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for
   0.15.0 still compiles. Such a host cannot keep a connection to relays only, so a relay-only pair
   stays on the server relay until it implements the first.
+- `citadel_wire::udp_traversal::webrtc`: a WebRTC peer connection for a native node, to meet a browser
+  on (data channels only; the crypto is the OpenSSL already linked).
+
+### Changed
+
+- **Rust 1.89 or later is required**, which the WebRTC crate states.
 
 ## 0.15.0
 

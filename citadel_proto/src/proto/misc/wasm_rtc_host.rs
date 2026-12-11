@@ -19,21 +19,13 @@ use futures::future::LocalBoxFuture;
 
 pub use super::wasm_io::IceServerConfig;
 pub use crate::proto::peer::peer_crypt::IceCandidateData;
+pub use citadel_wire::udp_traversal::webrtc_types::{RtcChannelKind, RtcRole, RtcRoute};
 
 /// One side of the SDP exchange: the description and every ICE candidate gathered for it.
 #[derive(Clone, Debug)]
 pub struct SessionDescription {
     pub sdp: String,
     pub ice_candidates: Vec<IceCandidateData>,
-}
-
-/// Which end of the exchange a peer connection is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RtcRole {
-    /// Creates the reliable channel and the offer.
-    Initiator,
-    /// Answers the offer and accepts the initiator's reliable channel.
-    Responder,
 }
 
 /// What a peer connection is opened with.
@@ -44,15 +36,6 @@ pub struct RtcPeerSpec {
     /// Whether the unordered, zero-retransmit channel that backs the UDP subsystem is opened
     /// beside the reliable one (pre-negotiated on both ends, so both create it).
     pub unreliable: bool,
-}
-
-/// The two channels a peer connection carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RtcChannelKind {
-    /// Ordered and reliable: the P2P primary stream.
-    Reliable,
-    /// Unordered, no retransmits: the UDP subsystem's datagrams.
-    Unreliable,
 }
 
 /// What a channel reports after it opened.
@@ -78,15 +61,6 @@ pub trait RtcChannelSender {
 pub struct RtcChannel {
     pub sender: Rc<dyn RtcChannelSender>,
     pub events: UnboundedReceiver<RtcChannelEvent>,
-}
-
-/// Where a connected peer connection's traffic goes, from its selected candidate pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RtcRoute {
-    /// Between the peers' own addresses.
-    Direct,
-    /// Through a TURN relay; `both` when each peer sends through one of its own.
-    Relayed { both: bool },
 }
 
 /// One peer connection, held by a host. Dropping it (and every channel it opened) releases it.
