@@ -1,7 +1,7 @@
 //! A node that keeps other people's RE-VFS objects in a directory, and the owner of some of them.
 //! Each visit starts both nodes afresh over the same directories, as after a restart.
 
-use crate::common::server_restart::rebind;
+use crate::common::server_restart::{rebind, stop, RemoteSlot};
 use crate::common::{NodeState, ReconnectionTestKernel};
 use crate::host_sql_server::StorageServerKernel;
 use citadel_io::tokio;
@@ -58,7 +58,8 @@ impl DiskHolder {
         Fut: Future<Output = T> + Send,
         T: Send + 'static,
     {
-        let holder = self.holder();
+        let holder_remote = RemoteSlot::default();
+        let holder = self.holder(holder_remote.clone());
         let is_new = !self.dir.join("owner").exists();
         let addr = self.addr;
         let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -90,20 +91,25 @@ impl DiskHolder {
             .build(kernel)
             .unwrap();
         citadel_io::time::runnable_timeout(VISIT_MUST_END_WITHIN, async move {
+            tokio::pin!(holder);
             tokio::select! {
-                res = holder => panic!("the holder ended first: {:?}", res.map(|_| ())),
+                res = &mut holder => panic!("the holder ended first: {:?}", res.map(|_| ())),
                 res = owner => drop(res.expect("the owner's node failed")),
             }
+            // The next visit's holder listens where this one does.
+            stop(&holder_remote, holder)
+                .await
+                .expect("the holder did not stop cleanly");
             rx.try_recv().expect("the owner's node reported nothing")
         })
         .await
         .expect("the visit never ended")
     }
 
-    fn holder(&self) -> NodeFuture<'static, StorageServerKernel> {
+    fn holder(&self, remote: RemoteSlot) -> NodeFuture<'static, StorageServerKernel> {
         let listener = NativeOrderedReliableConfig::from_tokio_listener(rebind(self.addr)).unwrap();
         let (node, _) =
-            citadel_sdk::test_common::server_test_node(StorageServerKernel, |builder| {
+            citadel_sdk::test_common::server_test_node(StorageServerKernel(remote), |builder| {
                 let _ = builder
                     .with_node_type(NodeType::Server(self.addr))
                     .with_underlying_protocol(ServerMode::OrderedReliable(listener))

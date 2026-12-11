@@ -92,6 +92,25 @@ pub fn rebind(addr: SocketAddr) -> tokio::net::TcpListener {
     }
 }
 
+/// Ends `server` and waits for it. Dropping it is not enough: a multi-threaded node runs its
+/// server in a task of its own, which would go on listening.
+pub async fn stop<K>(
+    slot: &RemoteSlot,
+    server: impl std::future::Future<Output = Result<K, NetworkError>>,
+) -> Result<(), NetworkError> {
+    let remote = slot
+        .lock()
+        .await
+        .take()
+        .expect("the server loaded its remote");
+    remote.shutdown().await?;
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("the server did not stop")
+        .map(|_| ())
+        .map_err(|err| NetworkError::msg(format!("the server being stopped: {err:?}")))
+}
+
 /// Serves v1 on `listener` until `ready_for_restart` is passed, stops it, then serves v2 on the
 /// same address over `backend_dir`, joining `server_back` once it is up.
 pub async fn restarting_server(
@@ -108,16 +127,7 @@ pub async fn restarting_server(
         res = &mut v1 => return res.map(|_| ()),
         _ = ready_for_restart.wait() => {}
     }
-    let remote = slot
-        .lock()
-        .await
-        .take()
-        .expect("server v1 loaded its remote");
-    remote.shutdown().await?;
-    tokio::time::timeout(Duration::from_secs(10), &mut v1)
-        .await
-        .expect("server v1 did not stop")
-        .map_err(|err| NetworkError::msg(format!("server v1: {err:?}")))?;
+    stop(&slot, &mut v1).await?;
     log::info!(target: "citadel", "server v1 stopped; starting v2 over the same backend");
 
     let v2 = server_node(

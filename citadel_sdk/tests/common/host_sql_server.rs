@@ -2,6 +2,7 @@
 //! it, for the host_sql RE-VFS suites.
 #![allow(dead_code)] // each suite uses its own subset
 
+use crate::common::server_restart::RemoteSlot;
 use async_trait::async_trait;
 use citadel_io::tokio;
 use citadel_sdk::prefabs::client::single_connection::SingleClientServerConnectionKernel;
@@ -19,13 +20,15 @@ pub const SOURCE: &str = "../resources/TheBridge.pdf";
 pub const VIRTUAL_PATH: &str = "/home/john.doe/TheBridge.pdf";
 
 /// Accepts every transfer and outlives its failures, as the workspace server's kernel does
-/// (the SDK's accept-all prefab ends the node on the first failed transfer).
+/// (the SDK's accept-all prefab ends the node on the first failed transfer). Hands its remote
+/// out, so a test can stop it.
 #[derive(Default)]
-pub struct StorageServerKernel;
+pub struct StorageServerKernel(pub RemoteSlot);
 
 #[async_trait]
 impl NetKernel<StackedRatchet> for StorageServerKernel {
-    fn load_remote(&mut self, _: NodeRemote<StackedRatchet>) -> Result<(), NetworkError> {
+    fn load_remote(&mut self, remote: NodeRemote<StackedRatchet>) -> Result<(), NetworkError> {
+        *self.0.try_lock().expect("uncontended at load") = Some(remote);
         Ok(())
     }
 
@@ -95,7 +98,7 @@ where
     T: Send + 'static,
 {
     citadel_logging::setup_log();
-    let (server, server_addr) = server_test_node(StorageServerKernel, |b| {
+    let (server, server_addr) = server_test_node(StorageServerKernel::default(), |b| {
         let _ = b.with_backend(BackendType::HostSql(host));
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
