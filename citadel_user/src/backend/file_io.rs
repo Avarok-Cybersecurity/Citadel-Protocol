@@ -75,6 +75,16 @@ pub trait FileIO: Send + Sync + 'static {
             modified_ms: None,
         })
     }
+    /// Whether there is a file or a directory at `path`. Failing to find out is an error, so a
+    /// store that cannot be read is never taken for one with room for a name.
+    async fn exists(&self, path: &str) -> Result<bool, AccountError> {
+        const SEPARATORS: [char; 2] = ['/', '\\'];
+        let (parent, name) = path.rsplit_once(SEPARATORS).unwrap_or(("", path));
+        let entries = self.read_dir(parent).await?;
+        Ok(entries
+            .iter()
+            .any(|entry| entry.path.rsplit(SEPARATORS).next() == Some(name)))
+    }
     /// The `len` bytes of the file at `path` that start at `offset`, or those there are before
     /// its end. The stores of this crate read no more of the file than that.
     async fn read_range(

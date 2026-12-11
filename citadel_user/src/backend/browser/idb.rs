@@ -149,6 +149,13 @@ impl FileIO for IdbFileIO {
             .ok_or_else(|| not_found(path))
     }
 
+    async fn exists(&self, path: &str) -> Result<bool, AccountError> {
+        let file = local(stat(&self.name, paths::key(path)?)).await;
+        let is_file = file.map_err(|e| fail("look for", path, e))?.is_some();
+        // A directory is the files under it.
+        Ok(is_file || !self.read_dir(path).await?.is_empty())
+    }
+
     async fn read_range(
         &self,
         path: &str,

@@ -6,6 +6,10 @@ use super::BackendType;
 use crate::backend::file_io::FileIO;
 use std::sync::Arc;
 
+/// Where, under the directory of received files, the copies of objects fetched from their holders
+/// are kept: a cache, which an application may clear when nothing is reading it.
+pub const PULLED_SUBDIR: &str = "pulled";
+
 /// The files of one backend.
 #[derive(Clone)]
 pub struct FileStore {

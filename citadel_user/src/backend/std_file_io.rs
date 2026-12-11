@@ -195,6 +195,15 @@ impl FileIO for StdFileIO {
         })
     }
 
+    async fn exists(&self, path: &str) -> Result<bool, AccountError> {
+        // Not followed: a link that leads nowhere still has the name.
+        match tokio::fs::symlink_metadata(path).await {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(io_err!("exists", path, err)),
+        }
+    }
+
     async fn read_range(
         &self,
         path: &str,

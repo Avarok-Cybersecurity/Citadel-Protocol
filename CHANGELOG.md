@@ -21,6 +21,13 @@
   left the part that had arrived under the file's own name, and replaced a file already there. A
   received file now appears only once all of it is stored. A full store is reported as
   `BackendStorageFull`, and a transfer cut short as `FileTransferIncomplete`.
+- **A received file never replaces another.** The second file of a name took the place of the
+  first, whoever sent it. It is now kept as "photo (1).png": the number goes before the extension,
+  the name stays within 255 bytes, names differing in case alone count as one, and two files
+  arriving together never share a name. A transfer that broke off leaves its name free. An object
+  pulled from its holder is kept apart, in `transfers/pulled/`, where it replaces the last copy
+  (`BackendConnection::stream_pulled_object_to_backend`, with a default). `FileIO` gains `exists`,
+  with a default.
 - **Deleting an account deletes the files it received**, finished or not, with its RE-VFS objects.
 - **A file with nothing in it is sent**, as one empty group.
 - **A browser node no longer crashes when its network drops.** A browser sends `close` after the

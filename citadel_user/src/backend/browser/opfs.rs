@@ -4,7 +4,7 @@
 //! place once closed ([`commit`]): a page killed mid-write leaves the previous file or none, never
 //! an empty or half-written one. Streaming writes hold their stream open until `finish`.
 
-use super::commit;
+use super::commit::{self, Folder};
 use super::js::{self, fail, local};
 use super::opfs_dir::Dir;
 use super::opfs_stream::{OpenWrite, OpfsStream};
@@ -113,6 +113,18 @@ async fn stat(path: &str) -> Result<FileStat, JsValue> {
     })
 }
 
+async fn exists(path: &str) -> Result<bool, JsValue> {
+    let (folder, name) = match parent(path, false).await {
+        Err(err) if js::is_named(&err, "NotFoundError") => return Ok(false),
+        found => found?,
+    };
+    match Dir(folder).holds(&name).await {
+        // A directory has the name.
+        Err(err) if js::is_named(&err, "TypeMismatchError") => Ok(true),
+        held => held,
+    }
+}
+
 async fn remove(path: &str, recursive: bool) -> Result<(), JsValue> {
     let (dir, name) = parent(path, false).await?;
     let options = FileSystemRemoveOptions::new();
@@ -188,6 +200,12 @@ impl FileIO for OpfsFileIO {
 
     async fn stat(&self, path: &str) -> Result<FileStat, AccountError> {
         local(stat(path)).await.map_err(|e| fail("stat", path, e))
+    }
+
+    async fn exists(&self, path: &str) -> Result<bool, AccountError> {
+        local(exists(path))
+            .await
+            .map_err(|e| fail("look for", path, e))
     }
 
     async fn read_range(

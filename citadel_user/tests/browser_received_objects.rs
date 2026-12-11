@@ -1,36 +1,19 @@
 //! Objects received into the browser's stores, in a dedicated Worker as the in-page agent runs
-//! them: the cases of `received_objects.rs`, and a store with no room left. Run as
-//! `browser_store.rs` is.
+//! them: the cases of `received_objects.rs`. Run as `browser_store.rs` is.
 
 #![cfg(all(target_family = "wasm", feature = "browser-storage"))]
 
+#[path = "common/received_names.rs"]
+mod received_names;
 #[path = "common/received_objects.rs"]
 mod received_objects;
+#[path = "common/receiving_node.rs"]
+mod receiving_node;
 
-use citadel_types::proto::TransferType;
 use citadel_user::backend::BackendType;
-use received_objects::{groups, Node};
-use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
-
-/// The browser's own refusal, at the calls each store writes with. A real full disk is the
-/// end-to-end suite's, where the browser's quota can be set.
-#[wasm_bindgen(inline_js = r#"
-const full = () => new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-const write = FileSystemWritableFileStream.prototype.write;
-export const fillOpfs = () => {
-  FileSystemWritableFileStream.prototype.write = () => Promise.reject(full());
-};
-export const emptyOpfs = () => { FileSystemWritableFileStream.prototype.write = write; };
-"#)]
-extern "C" {
-    #[wasm_bindgen(js_name = fillOpfs)]
-    fn fill_opfs();
-    #[wasm_bindgen(js_name = emptyOpfs)]
-    fn empty_opfs();
-}
 
 fn opfs() -> BackendType {
     BackendType::opfs(format!("objects-{}", uuid::Uuid::new_v4()))
@@ -41,40 +24,26 @@ fn indexed_db() -> BackendType {
 }
 
 macro_rules! over_both_stores {
-    ($($case:ident)*) => {
+    ($($suite:ident::$case:ident)*) => {
         mod in_opfs {
             use super::*;
-            $(#[wasm_bindgen_test] async fn $case() { received_objects::$case(opfs()).await; })*
+            $(#[wasm_bindgen_test] async fn $case() { $suite::$case(opfs()).await; })*
         }
         mod in_indexed_db {
             use super::*;
-            $(#[wasm_bindgen_test] async fn $case() { received_objects::$case(indexed_db()).await; })*
+            $(#[wasm_bindgen_test] async fn $case() { $suite::$case(indexed_db()).await; })*
         }
     };
 }
 
 over_both_stores!(
-    a_file_is_stored_whole
-    a_transfer_that_ends_early_stores_nothing
-    a_hostile_name_is_made_safe_or_refused
-    a_stored_object_is_cut_as_it_arrived
+    received_objects::a_file_is_stored_whole
+    received_objects::a_transfer_that_ends_early_stores_nothing
+    received_objects::a_hostile_name_is_made_safe_or_refused
+    received_objects::a_stored_object_is_cut_as_it_arrived
+    received_names::a_second_file_of_a_name_is_kept_beside_the_first
+    received_names::files_arriving_together_do_not_share_a_name
+    received_names::a_file_sent_again_after_it_broke_off_has_its_own_name
+    received_names::a_fetched_copy_replaces_the_last_copy_only
+    received_names::a_file_put_there_meanwhile_is_not_overwritten
 );
-
-/// A store with no room left says so, and keeps nothing of the file.
-#[wasm_bindgen_test]
-async fn a_full_opfs_says_so_and_keeps_nothing() {
-    let node = Node::over(opfs()).await;
-    fill_opfs();
-    let received = node
-        .receive(TransferType::FileTransfer, "a.bin", &groups(), 3)
-        .await;
-    // Before anything is asserted: the other cases share this worker.
-    empty_opfs();
-    let err = received.unwrap_err();
-    assert_eq!(
-        err.code(),
-        citadel_io::ErrorCode::BackendStorageFull,
-        "{err}"
-    );
-    assert_eq!(node.received_names().await, Vec::<String>::new());
-}

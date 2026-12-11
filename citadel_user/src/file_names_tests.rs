@@ -1,4 +1,4 @@
-use super::sanitize_file_name;
+use super::{numbered_file_name, sanitize_file_name};
 
 fn safe(raw: &str) -> String {
     sanitize_file_name(raw, "file")
@@ -60,4 +60,37 @@ fn a_long_name_is_cut_at_255_bytes_between_characters() {
     assert!(multibyte.chars().all(|c| c == '\u{00E9}'));
     let reserved = safe(&format!("CON.{}", "a".repeat(300)));
     assert!(reserved.starts_with("_CON.") && reserved.len() == 255);
+    // What a file is, is the part that must not be cut.
+    let photo = safe(&format!("{}.png", "a".repeat(300)));
+    assert_eq!(photo, format!("{}.png", "a".repeat(251)));
+}
+
+#[test]
+fn a_number_goes_before_the_extension() {
+    for (name, second) in [
+        ("photo.png", "photo (1).png"),
+        ("notes", "notes (1)"),
+        (".env", ".env (1)"),
+        ("v1.0 final draft", "v1.0 final draft (1)"),
+        ("photo (1).png", "photo (1) (1).png"),
+    ] {
+        assert_eq!(numbered_file_name(name, 1), second);
+        assert_eq!(numbered_file_name(name, 0), name);
+    }
+    assert_eq!(numbered_file_name("photo.png", 12), "photo (12).png");
+}
+
+#[test]
+fn a_numbered_name_is_as_long_as_names_may_be_and_no_longer() {
+    for longest in [
+        format!("{}.png", "a".repeat(251)),
+        format!("{}.png", "\u{00E9}".repeat(125)),
+        "a".repeat(255),
+    ] {
+        let numbered = numbered_file_name(&longest, 1000);
+        assert!(numbered.len() <= 255 && numbered.len() > 250, "{numbered}");
+        assert!(numbered.contains(" (1000)"));
+        assert_eq!(numbered.ends_with(").png"), longest.ends_with(".png"));
+        assert_ne!(numbered, longest);
+    }
 }

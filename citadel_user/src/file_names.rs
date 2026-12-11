@@ -19,7 +19,7 @@ const MAX_FILE_NAME_BYTES: usize = 255;
 ///    and deceptive Unicode formatting (bidirectional overrides, zero-width marks, the BOM):
 ///    `report\u{202E}gpj.exe` must not show as `reportexe.jpg`.
 /// 3. Trims the trailing dots and spaces Windows rejects, prefixes its reserved device names,
-///    and cuts the name at 255 bytes, on a character boundary.
+///    and cuts the name at 255 bytes, on a character boundary and before its extension.
 pub fn sanitize_file_name(raw: &str, fallback: &str) -> String {
     let base = raw
         .trim_end_matches(['/', '\\'])
@@ -46,7 +46,34 @@ pub fn sanitize_file_name(raw: &str, fallback: &str) -> String {
         true => format!("_{trimmed}"),
         false => trimmed.to_string(),
     };
-    truncate_on_char_boundary(&name, MAX_FILE_NAME_BYTES).to_string()
+    numbered_file_name(&name, 0)
+}
+
+/// The longest extension kept whole when a name is cut; more than this is not one.
+const MAX_EXTENSION_BYTES: usize = 32;
+
+/// `name` with ` (number)` before its extension, or as it is for 0, cut to the longest a name may
+/// be without losing either.
+pub fn numbered_file_name(name: &str, number: u32) -> String {
+    let (stem, extension) = split_extension(name);
+    let end = match number {
+        0 => extension.to_string(),
+        _ => format!(" ({number}){extension}"),
+    };
+    let stem = truncate_on_char_boundary(stem, MAX_FILE_NAME_BYTES - end.len());
+    format!("{stem}{end}")
+}
+
+/// `name` before its extension, and the extension with its dot, or nothing where it has none.
+fn split_extension(name: &str) -> (&str, &str) {
+    let dot = name.rfind('.').filter(|dot| {
+        let extension = &name[dot + 1..];
+        *dot > 0
+            && !extension.is_empty()
+            && extension.len() <= MAX_EXTENSION_BYTES
+            && extension.chars().all(char::is_alphanumeric)
+    });
+    name.split_at(dot.unwrap_or(name.len()))
 }
 
 /// Formatting characters that do not render as themselves, so they change how a name looks

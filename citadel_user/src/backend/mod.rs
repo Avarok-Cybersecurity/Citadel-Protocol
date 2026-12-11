@@ -84,6 +84,12 @@ pub mod host_sql;
 /// Implementation for an in-memory backend. No synchronization occurs.
 /// This is useful for no-fs environments
 pub mod memory;
+/// The names received files are kept under (for `file_io_backend`, so under its cfg)
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+mod received_names;
 /// An object being received, written whole or not at all (for `file_io_backend`, so under its cfg)
 #[cfg(any(
     feature = "filesystem",
@@ -475,6 +481,17 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError>;
+    /// Streams to the backend an object this node asked its holder for. It is a copy of what the
+    /// holder keeps, so it takes the place of the last copy, and not of a file sent to this node.
+    async fn stream_pulled_object_to_backend(
+        &self,
+        source: UnboundedReceiver<Vec<u8>>,
+        sink_metadata: &VirtualObjectMetadata,
+        status_tx: UnboundedSender<ObjectTransferStatus>,
+    ) -> Result<(), AccountError> {
+        self.stream_object_to_backend(source, sink_metadata, status_tx)
+            .await
+    }
     /// Returns the encrypted file from the virtual filesystem into the provided buffer.
     /// The security level used to encrypt the data is also returned
     #[allow(unused_variables)]

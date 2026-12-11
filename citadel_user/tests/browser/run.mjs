@@ -4,6 +4,7 @@
 // Usage: run.mjs <test artifact (.wasm)> <engine>...
 //   PLAYWRIGHT_FROM: the package.json whose node_modules hold Playwright.
 //   TEST_PORT: where the runner serves the tests (loopback).
+//   QUOTA_BYTES: optional; all the storage the tests are given, in a browser that can be told.
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -11,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const [artifact, ...engines] = process.argv.slice(2);
-const { PLAYWRIGHT_FROM: from, TEST_PORT: port } = process.env;
+const { PLAYWRIGHT_FROM: from, TEST_PORT: port, QUOTA_BYTES: quota } = process.env;
 if (!artifact || engines.length === 0 || !from || !port) {
   console.error('usage: PLAYWRIGHT_FROM=<package.json> TEST_PORT=<port> run.mjs <artifact> <engine>...');
   process.exit(2);
@@ -40,6 +41,13 @@ async function serving() {
   throw new Error(`nothing answers at ${origin}`);
 }
 
+/** Gives the page's origin `QUOTA_BYTES` in all, where the browser can be told: Chromium, by CDP. */
+async function limitStorage(browser, page, engine) {
+  if (quota === undefined || engine !== 'chromium') return;
+  const cdp = await browser.newCDPSession(page);
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: Number(quota) });
+}
+
 async function run(engine) {
   // A profile on disk: WebKit has no Origin Private File System in a private window, which is
   // what Playwright's usual context is.
@@ -48,6 +56,8 @@ async function run(engine) {
   try {
     const page = await browser.newPage();
     page.on('pageerror', (err) => console.error(`[${engine}] ${err}`));
+    // Before the page stores anything: the browser keeps the room it worked out for a while.
+    await limitStorage(browser, page, engine);
     await page.goto(origin);
     const done = await page
       .waitForFunction(() => /test result:/.test(document.body.innerText), null, { timeout: LIMIT_MS })

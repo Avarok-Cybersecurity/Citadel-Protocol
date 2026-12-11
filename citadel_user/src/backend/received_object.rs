@@ -11,19 +11,35 @@ pub(crate) struct Received {
     pub(crate) group_len: usize,
 }
 
+/// What becomes of a file that has the object's path when the whole object is there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtPath {
+    /// The object takes its place.
+    Replace,
+    /// It stays, and the object is given up. The path was free when the object began to arrive.
+    Keep,
+}
+
 /// A file opened at `path` of `store` for an object of `groups` groups.
-pub(crate) struct Reception {
+pub(crate) struct Reception<'a> {
+    store: &'a dyn FileIO,
+    path: &'a str,
+    at_path: AtPath,
     writer: Box<dyn AsyncStreamWriter>,
     groups: usize,
 }
 
-impl Reception {
+impl<'a> Reception<'a> {
     pub(crate) async fn begin(
-        store: &dyn FileIO,
-        path: &str,
+        store: &'a dyn FileIO,
+        path: &'a str,
+        at_path: AtPath,
         groups: usize,
     ) -> Result<Self, AccountError> {
         Ok(Self {
+            store,
+            path,
+            at_path,
             writer: store.create_streaming_writer(path).await?,
             // An empty object still travels as one empty group.
             groups: groups.max(1),
@@ -66,6 +82,12 @@ impl Reception {
             }
             bytes += group.len() as u64;
             self.writer.write_chunk(&group).await?;
+        }
+        if self.at_path == AtPath::Keep && self.store.exists(self.path).await? {
+            return Err(citadel_io::error!(
+                citadel_io::ErrorCode::Io,
+                format!("another file took the name {:?} meanwhile", self.path)
+            ));
         }
         Ok(Received { bytes, group_len })
     }

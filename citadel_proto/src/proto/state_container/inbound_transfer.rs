@@ -221,14 +221,20 @@ impl<R: Ratchet> StateContainerInner<R> {
                         if accepted {
                             // local user accepts the file transfer. Alert the adjacent end
                             // and get ready to begin streaming
-                            let outcome = match pers
-                                .stream_object_to_backend(
+                            let status = tx_status.clone();
+                            let stored = match is_revfs_pull {
+                                true => pers.stream_pulled_object_to_backend(
                                     stream_to_hd_rx,
                                     &metadata,
-                                    tx_status.clone(),
-                                )
-                                .await
-                            {
+                                    status,
+                                ),
+                                false => pers.stream_object_to_backend(
+                                    stream_to_hd_rx,
+                                    &metadata,
+                                    status,
+                                ),
+                            };
+                            let outcome = match stored.await {
                                 Ok(()) => {
                                     // TODO: Consider adding a function that waits for the actual file size to be equal to the metadata plaintext length
                                     // in order to not allow the kernel logic to prematurely read the file contents while still syncing.

@@ -1,94 +1,22 @@
 //! What a node does with the objects sent to it, over whichever store it keeps files in.
 
-use citadel_crypt::ratchets::stacked::StackedRatchet;
+use crate::receiving_node::{Node, CID};
 use citadel_crypt::scramble::streaming_crypt_scrambler::ObjectSource;
-use citadel_io::tokio::sync::mpsc::unbounded_channel;
 use citadel_types::crypto::SecurityLevel;
-use citadel_types::proto::{ObjectId, ObjectTransferStatus, TransferType, VirtualObjectMetadata};
-use citadel_user::account_manager::AccountManager;
+use citadel_types::proto::{TransferType, VirtualObjectMetadata};
 use citadel_user::backend::BackendType;
-use citadel_user::misc::AccountError;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub const CID: u64 = 7;
-
-pub struct Node {
-    backend: BackendType,
-    accounts: AccountManager<StackedRatchet, StackedRatchet>,
+/// `node`'s stored object at `path`, and the length it says it must be cut at.
+async fn stored(node: &Node, path: &str) -> (Vec<u8>, Option<usize>, VirtualObjectMetadata) {
+    let handler = node.accounts.get_persistence_handler();
+    let (mut source, metadata) = handler.revfs_get_file_info(CID, path.into()).await.unwrap();
+    let bytes = read_all(source.as_mut()).await;
+    (bytes, source.required_group_size(), metadata)
 }
 
-impl Node {
-    pub async fn over(backend: BackendType) -> Self {
-        let accounts = AccountManager::new(backend.clone(), None, None, None)
-            .await
-            .unwrap();
-        Self { backend, accounts }
-    }
-
-    /// Receives `groups` of an object announced as `expected` groups; returns where it was put.
-    pub async fn receive(
-        &self,
-        transfer_type: TransferType,
-        name: &str,
-        groups: &[Vec<u8>],
-        expected: usize,
-    ) -> Result<PathBuf, AccountError> {
-        let metadata = VirtualObjectMetadata {
-            name: name.into(),
-            date_created: String::new(),
-            author: String::new(),
-            plaintext_length: groups.iter().map(Vec::len).sum(),
-            group_count: expected,
-            object_id: ObjectId(u128::from(groups.len() as u64)),
-            cid: CID,
-            transfer_type,
-        };
-        let (groups_tx, groups_rx) = unbounded_channel();
-        for group in groups {
-            groups_tx.send(group.clone()).unwrap();
-        }
-        drop(groups_tx);
-        let (status_tx, mut status_rx) = unbounded_channel();
-        self.accounts
-            .get_persistence_handler()
-            .stream_object_to_backend(groups_rx, &metadata, status_tx)
-            .await?;
-        match status_rx.recv().await {
-            Some(ObjectTransferStatus::ReceptionBeginning(path, _)) => Ok(path),
-            other => panic!("expected where the file went, got {other:?}"),
-        }
-    }
-
-    pub async fn file(&self, path: &Path) -> Result<Vec<u8>, AccountError> {
-        let store = self.backend.file_store().unwrap();
-        store.io.read_file(&path.to_string_lossy()).await
-    }
-
-    /// The names in the directory of files the account received.
-    pub async fn received_names(&self) -> Vec<String> {
-        let store = self.backend.file_store().unwrap();
-        let dir = format!("{}/transfers/{CID}", store.home.trim_end_matches('/'));
-        let entries = store.io.read_dir(&dir).await.unwrap();
-        entries
-            .iter()
-            .map(|entry| entry.path.rsplit(['/', '\\']).next().unwrap().to_string())
-            .collect()
-    }
-
-    /// The stored object at `path`, and the length it says it must be cut at.
-    async fn stored(&self, path: &str) -> (Vec<u8>, Option<usize>, VirtualObjectMetadata) {
-        let (mut source, metadata) = self
-            .accounts
-            .get_persistence_handler()
-            .revfs_get_file_info(CID, path.into())
-            .await
-            .unwrap();
-        (
-            read_all(source.as_mut()).await,
-            source.required_group_size(),
-            metadata,
-        )
-    }
+pub fn name_of(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 async fn read_all(source: &mut dyn ObjectSource) -> Vec<u8> {
@@ -152,7 +80,7 @@ pub async fn a_transfer_that_ends_early_stores_nothing(backend: BackendType) {
     node.receive(kept, "a.bin", &groups()[..1], 3)
         .await
         .unwrap_err();
-    let (bytes, cut_at, metadata) = node.stored("/docs/a.bin").await;
+    let (bytes, cut_at, metadata) = stored(&node, "/docs/a.bin").await;
     assert_eq!(bytes, before.concat());
     assert_eq!((cut_at, metadata.group_count), (Some(100), 2));
 }
@@ -172,8 +100,7 @@ pub async fn a_hostile_name_is_made_safe_or_refused(backend: BackendType) {
             .receive(TransferType::FileTransfer, sent, &[b"x".to_vec()], 1)
             .await
             .unwrap_or_else(|err| panic!("{sent:?}: {err}"));
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(name, stored, "{sent:?}");
+        assert_eq!(name_of(&path), stored, "{sent:?}");
         assert_eq!(node.file(&path).await.unwrap(), b"x");
     }
     for sent in ["", "..", "../../accounts/personal/7.hca", "/etc/passwd"] {
@@ -191,7 +118,7 @@ pub async fn a_stored_object_is_cut_as_it_arrived(backend: BackendType) {
     node.receive(revfs("/docs/odd.bin"), "odd.bin", &groups, 3)
         .await
         .unwrap();
-    let (bytes, cut_at, _) = node.stored("/docs/odd.bin").await;
+    let (bytes, cut_at, _) = stored(&node, "/docs/odd.bin").await;
     assert!(bytes == groups.concat());
     assert_eq!(cut_at, Some(70_000));
 }

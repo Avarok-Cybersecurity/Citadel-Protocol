@@ -72,14 +72,18 @@ async fn the_files_a_deleted_account_received_are_removed() {
     let (a, _) = register(&mgr, "deleted_received_a", "password123").await;
     let (b, _) = register(&mgr, "deleted_received_b", "password123").await;
     let received = |cid: u64| dir.join("transfers").join(cid.to_string());
+    let fetched = |cid: u64| dir.join("transfers/pulled").join(cid.to_string());
     for cid in [a, b] {
         std::fs::create_dir_all(received(cid)).unwrap();
         std::fs::write(received(cid).join("photo.png"), b"whole").unwrap();
         std::fs::write(received(cid).join("0123.cnactmp"), b"half").unwrap();
+        std::fs::create_dir_all(fetched(cid)).unwrap();
+        std::fs::write(fetched(cid).join("report.pdf"), b"copy").unwrap();
     }
 
     mgr.delete_client_by_cid(a).await.unwrap();
-    let (a_left, b_kept) = (received(a).exists(), received(b).join("photo.png").exists());
+    let a_left = received(a).exists() || fetched(a).exists();
+    let b_kept = received(b).join("photo.png").exists() && fetched(b).join("report.pdf").exists();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         !a_left,

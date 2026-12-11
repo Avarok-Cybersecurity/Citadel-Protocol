@@ -60,7 +60,15 @@ pub async fn files_and_directories(io: &dyn FileIO, root: &str) {
     ];
     assert_eq!(listed, expected);
 
+    let there = |path: &str| {
+        let path = format!("{root}/{path}");
+        async move { io.exists(&path).await.unwrap() }
+    };
+    assert!(there("a/2.hca").await && there("a/b").await && there("a/b/1.hca").await);
+    assert!(!there("a/2").await && !there("a/hca").await && !there("none/2.hca").await);
+
     io.remove_file(&two).await.unwrap();
+    assert!(!there("a/2.hca").await);
     assert!(io.read_file(&two).await.is_err());
     io.remove_dir_all(&format!("{root}/a")).await.unwrap();
     assert!(io.read_file(&format!("{root}/a/b/1.hca")).await.is_err());
