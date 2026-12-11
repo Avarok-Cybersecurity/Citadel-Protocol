@@ -456,13 +456,16 @@ mod tests {
     }
 
     /// How an object is sealed: whole, or in several groups, each opened only as it was sealed.
+    #[cfg(feature = "localhost-testing")]
     #[derive(Debug, Clone, Copy)]
     enum ObjectSize {
         OneGroup,
         ManyGroups,
     }
+    #[cfg(feature = "localhost-testing")]
     use ObjectSize::{ManyGroups, OneGroup};
 
+    #[cfg(feature = "localhost-testing")]
     impl ObjectSize {
         /// A file of this size, whose bytes differ from group to group.
         fn file(self) -> PathBuf {
