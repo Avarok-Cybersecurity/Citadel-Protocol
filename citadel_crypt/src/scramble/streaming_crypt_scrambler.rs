@@ -56,7 +56,8 @@ use zeroize::Zeroizing;
 
 /// 3Mb per group
 pub const MAX_BYTES_PER_GROUP: usize = crate::scramble::crypt_splitter::MAX_BYTES_PER_GROUP;
-const DEFAULT_BYTES_PER_GROUP: usize = 1024 * 1024 * 3;
+/// The plaintext bytes of each group of an object whose sender names no group size.
+pub const DEFAULT_BYTES_PER_GROUP: usize = 1024 * 1024 * 3;
 
 /// Used for streaming sources of a fixed size
 pub trait FixedSizedSource: Read + Send + 'static {

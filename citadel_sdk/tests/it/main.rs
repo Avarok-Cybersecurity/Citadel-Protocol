@@ -26,6 +26,9 @@ mod coturn;
 #[allow(dead_code)]
 mod dials;
 #[cfg(feature = "localhost-testing")]
+#[path = "../common/disk_holder.rs"]
+mod disk_holder;
+#[cfg(feature = "localhost-testing")]
 #[path = "../common/host_sql_server.rs"]
 mod host_sql_server;
 #[cfg(feature = "localhost-testing")]
@@ -195,6 +198,7 @@ mod relay_first_peer_channel;
 mod replay_turned_on_later;
 mod reserve_write_test;
 mod revfs_objects_are_sealed_under_the_accounts_key;
+mod revfs_objects_on_disk_open_at_any_size;
 mod server_probe;
 mod session_security_level_mismatch;
 mod signalling_is_relayed_only_within_an_accepted_pair;
