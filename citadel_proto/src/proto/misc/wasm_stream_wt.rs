@@ -17,6 +17,7 @@ use citadel_io::tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use js_sys::{Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
 use super::wasm_promise::settle;
 
@@ -28,6 +29,8 @@ extern "C" {
     fn new(url: &str) -> Result<JsWebTransport, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn ready(this: &JsWebTransport) -> Promise;
+    #[wasm_bindgen(method, getter)]
+    fn closed(this: &JsWebTransport) -> Promise;
     #[wasm_bindgen(method, js_name = createBidirectionalStream)]
     fn create_bidirectional_stream(this: &JsWebTransport) -> Promise;
     #[wasm_bindgen(method)]
@@ -78,6 +81,9 @@ impl WasmWebTransportStream {
             ));
         }
         let transport = JsWebTransport::new(url).map_err(|e| js_error("WebTransport", e))?;
+        // Every failure of the session is read off `ready` and the stream. `closed` rejects beside
+        // them, and Firefox and WebKit report that to the page unless something handles it.
+        drop(JsFuture::from(transport.closed()));
         let refused = |e| io::Error::new(io::ErrorKind::ConnectionRefused, format!("{url}: {e:?}"));
         settle(transport.ready()).await.map_err(refused)?;
         let pair = settle(transport.create_bidirectional_stream())

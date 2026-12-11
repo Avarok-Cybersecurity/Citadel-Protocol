@@ -72,25 +72,22 @@ pub(crate) async fn request(request: &IdbRequest) -> Result<JsValue, JsValue> {
 
 /// Resolves when `tx` commits; rejects when it aborts or fails. A request's success is not yet a
 /// commit: only this says the write is in the database.
+///
+/// Only `abort` is listened to for failure. Every failure ends in exactly one, with the cause in the
+/// transaction's `error`, while `error` reaches a transaction once per failed request: the second
+/// would call a callback already spent.
 pub(crate) async fn committed(tx: &IdbTransaction) -> Result<(), JsValue> {
     let settled = js_sys::Promise::new(&mut |resolve, reject| {
         let on_complete = Closure::once_into_js(move |_: web_sys::Event| {
             let _ = resolve.call0(&JsValue::NULL);
         });
-        let failed = tx.clone();
-        let reject_abort = reject.clone();
         let aborted = tx.clone();
-        let on_error = Closure::once_into_js(move |_: web_sys::Event| {
-            let err = failed.error().map(JsValue::from);
-            let _ = reject.call1(&JsValue::NULL, &err.unwrap_or(JsValue::UNDEFINED));
-        });
         let on_abort = Closure::once_into_js(move |_: web_sys::Event| {
             let err = aborted.error().map(JsValue::from);
             let fallback = JsValue::from_str("the transaction was aborted");
-            let _ = reject_abort.call1(&JsValue::NULL, &err.unwrap_or(fallback));
+            let _ = reject.call1(&JsValue::NULL, &err.unwrap_or(fallback));
         });
         tx.set_oncomplete(Some(on_complete.unchecked_ref()));
-        tx.set_onerror(Some(on_error.unchecked_ref()));
         tx.set_onabort(Some(on_abort.unchecked_ref()));
     });
     promise(settled).await.map(|_| ())

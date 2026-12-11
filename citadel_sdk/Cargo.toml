@@ -118,6 +118,9 @@ citadel_pqcrypto = { workspace = true }
 bytes = { workspace = true }
 wasm-bindgen = "0.2"
 web-sys = { workspace = true, features = ["console"] }
+# tests/wasm_dropped_rtc_callbacks.rs scripts the remote end of a peer connection.
+js-sys = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
 
 # Macro end-to-end throughput/latency bench (Phase-0 measurement foundation + PGO training workload).
 # Custom harness (own main). Requires --features localhost-testing,multi-threaded to do real work.

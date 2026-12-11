@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 
 use super::signaling::{SignalingFuture, SignalingService};
+use super::wasm_promise::settle;
 
 /// Configuration for the Firebase RTDB signaling backend.
 #[derive(Clone, Debug)]
@@ -87,7 +88,9 @@ async fn fetch_text(url: &str, method: &str, body: Option<&str>) -> io::Result<S
 
     let window = web_sys::window().ok_or_else(|| io::Error::other("no global window"))?;
 
-    let resp_js = await_js_promise(window.fetch_with_request(&request)).await?;
+    let resp_js = settle(window.fetch_with_request(&request))
+        .await
+        .map_err(js_err)?;
     let resp: web_sys::Response = resp_js.dyn_into().map_err(js_err)?;
 
     if !resp.ok() {
@@ -99,7 +102,7 @@ async fn fetch_text(url: &str, method: &str, body: Option<&str>) -> io::Result<S
     }
 
     let text_promise = resp.text().map_err(js_err)?;
-    let text_js = await_js_promise(text_promise).await?;
+    let text_js = settle(text_promise).await.map_err(js_err)?;
     text_js
         .as_string()
         .ok_or_else(|| io::Error::other("response not a string"))
@@ -107,37 +110,6 @@ async fn fetch_text(url: &str, method: &str, body: Option<&str>) -> io::Result<S
 
 fn js_err(e: JsValue) -> io::Error {
     io::Error::other(format!("{e:?}"))
-}
-
-/// Await a JS Promise via callback+oneshot (reuses the pattern from wasm_rtc.rs).
-async fn await_js_promise(promise: js_sys::Promise) -> io::Result<JsValue> {
-    use std::sync::Arc;
-    let (tx, rx) = citadel_io::tokio::sync::oneshot::channel::<Result<JsValue, JsValue>>();
-    let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
-
-    let tx_ok = tx.clone();
-    let on_resolve = wasm_bindgen::closure::Closure::once(move |val: JsValue| {
-        if let Some(tx) = tx_ok.lock().unwrap().take() {
-            let _ = tx.send(Ok(val));
-        }
-    });
-
-    let tx_err = tx.clone();
-    let on_reject = wasm_bindgen::closure::Closure::once(move |val: JsValue| {
-        if let Some(tx) = tx_err.lock().unwrap().take() {
-            let _ = tx.send(Err(val));
-        }
-    });
-
-    let _ = promise.then2(&on_resolve, &on_reject);
-    let result = rx
-        .await
-        .map_err(|_| io::Error::other("JS promise channel dropped"))?;
-
-    drop(on_resolve);
-    drop(on_reject);
-
-    result.map_err(|e| io::Error::other(format!("{e:?}")))
 }
 
 impl SignalingService for FirebaseSignaling {

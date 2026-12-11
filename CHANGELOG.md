@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A browser node no longer crashes when its network drops.** A browser sends `close` after the
+  `error` of a failed WebSocket, and by then the callback for it had been freed. That threw "closure
+  invoked recursively or after being dropped", which ended the worker the node runs in. A connect that
+  fails, or that its caller stops waiting for, now detaches its callbacks and closes its socket.
+- The same error could come from a WebTransport dial, a Firebase request or a security-key prompt
+  given up before the browser answered, from ICE gathering given up midway, and from a peer that
+  opened a second WebRTC data channel. None of them throws any more.
+- A failed WebTransport dial no longer reports an unhandled rejection to the page in Firefox and
+  WebKit.
+- A failed IndexedDB transaction now reports its cause. It reported `undefined`, and threw the same
+  uncaught error when more than one of its requests failed.
+
 ## 0.15.0
 
 ### If you use 0.14.0 or 0.13.0

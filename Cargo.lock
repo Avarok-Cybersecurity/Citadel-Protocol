@@ -985,6 +985,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "js-sys",
  "lazy_static",
  "libc",
  "log",
@@ -1002,6 +1003,7 @@ dependencies = [
  "ureq",
  "uuid",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]

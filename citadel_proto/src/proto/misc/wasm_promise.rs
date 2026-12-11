@@ -1,39 +1,22 @@
-//! Awaiting a JS `Promise` from Rust, by callback and oneshot (no `wasm_bindgen_futures`
-//! dependency), to match the WASM transport's style.
+//! Awaiting a JS `Promise` from Rust, and freeing a callback the browser may still hold.
 
-use citadel_io::tokio::sync::oneshot;
-use std::sync::{Arc, Mutex};
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsValue;
+use wasm_bindgen_futures::JsFuture;
 
 /// What `promise` settles to: its value, or the value it was rejected with.
+///
+/// Dropping this before then is safe. The promise settles all the same and calls back, so its
+/// callbacks belong to it and not to this future.
 pub(crate) async fn settle(promise: js_sys::Promise) -> Result<JsValue, JsValue> {
-    let (tx, rx) = oneshot::channel::<Result<JsValue, JsValue>>();
-    let tx = Arc::new(Mutex::new(Some(tx)));
+    JsFuture::from(promise).await
+}
 
-    let tx_ok = tx.clone();
-    let on_resolve = Closure::once(move |val: JsValue| {
-        if let Some(tx) = tx_ok.lock().unwrap().take() {
-            let _ = tx.send(Ok(val));
-        }
-    });
+/// Runs the wrapped `detach` when dropped. Declared after a `Closure` given to a browser object, it
+/// takes the closure back before it is freed, even when the future holding both is dropped early.
+pub(crate) struct DetachOnDrop<F: Fn()>(pub F);
 
-    let tx_err = tx.clone();
-    let on_reject = Closure::once(move |val: JsValue| {
-        if let Some(tx) = tx_err.lock().unwrap().take() {
-            let _ = tx.send(Err(val));
-        }
-    });
-
-    let _ = promise.then2(&on_resolve, &on_reject);
-
-    // Keep closures alive until promise resolves
-    let result = rx
-        .await
-        .unwrap_or_else(|_| Err(JsValue::from_str("JS promise channel dropped")));
-
-    drop(on_resolve);
-    drop(on_reject);
-
-    result
+impl<F: Fn()> Drop for DetachOnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
 }

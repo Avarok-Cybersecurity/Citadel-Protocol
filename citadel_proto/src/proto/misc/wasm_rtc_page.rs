@@ -46,10 +46,18 @@ impl RtcHost for PageRtcHost {
 }
 
 /// The responder's reliable channel: announced by `ondatachannel`, which is listened to from
-/// the moment the connection exists, so an early announcement is not missed.
+/// the moment the connection exists, so an early announcement is not missed. Dropping it stops the
+/// listening: the remote end may announce more channels for as long as the connection lives.
 struct RemoteChannel {
+    pc: RtcPeerConnection,
     rx: oneshot::Receiver<RtcDataChannel>,
     _listener: Closure<dyn FnMut(web_sys::RtcDataChannelEvent)>,
+}
+
+impl Drop for RemoteChannel {
+    fn drop(&mut self) {
+        self.pc.set_ondatachannel(None);
+    }
 }
 
 enum Reliable {
@@ -67,6 +75,7 @@ fn listen_for_remote_channel(pc: &RtcPeerConnection) -> RemoteChannel {
     }) as Box<dyn FnMut(web_sys::RtcDataChannelEvent)>);
     pc.set_ondatachannel(Some(listener.as_ref().unchecked_ref()));
     RemoteChannel {
+        pc: pc.clone(),
         rx,
         _listener: listener,
     }
@@ -80,7 +89,6 @@ struct PagePeer {
 
 impl Drop for PagePeer {
     fn drop(&mut self) {
-        self.pc.set_ondatachannel(None);
         // Channels that opened hold the connection; one nothing else holds is closed now
         // rather than left to the garbage collector.
         if Arc::strong_count(&self.pc) == 1 {
@@ -139,7 +147,7 @@ impl PagePeer {
                 let reliable = self.reliable.borrow_mut().take();
                 match reliable {
                     Some(Reliable::Local(dc)) => dc,
-                    Some(Reliable::Remote(remote)) => remote.rx.await.map_err(|_| {
+                    Some(Reliable::Remote(mut remote)) => (&mut remote.rx).await.map_err(|_| {
                         io::Error::other("the connection closed before its channel")
                     })?,
                     None => return Err(not_offered()),
