@@ -36,6 +36,9 @@
   encryption, before anything moves onto the path. A server that swapped one while relaying the
   offers is caught, and the pair stays on the server relay. Two browsers of which one is older than
   this version connect as before, without that proof.
+- `PathAttemptOutcome::peer_outdated` and `StageFailure::PeerUnmet`: a connection stays on the server
+  relay because the peer took no part, and its version is from before the two kinds of node could
+  meet. An application can then ask its user to have that person update.
 - `NodeBuilder::with_direct_transports` names the transports a node opens direct paths on. By default
   it is all the platform has.
 - `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for

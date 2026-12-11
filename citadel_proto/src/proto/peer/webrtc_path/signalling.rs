@@ -32,6 +32,7 @@ pub(super) struct Signalling<R: Ratchet, T: PlatformOps> {
     peer_cid: u64,
     inbox: UnboundedSender<WebRtcSignalingPayload>,
     received: UnboundedReceiver<WebRtcSignalingPayload>,
+    heard: bool,
 }
 
 impl<R: Ratchet, T: PlatformOps> Signalling<R, T> {
@@ -52,7 +53,13 @@ impl<R: Ratchet, T: PlatformOps> Signalling<R, T> {
             peer_cid,
             inbox,
             received,
+            heard: false,
         }
+    }
+
+    /// Whether the peer has sent a description.
+    pub(super) fn heard(&self) -> bool {
+        self.heard
     }
 
     fn send(&self, payload: WebRtcSignalingPayload) -> Result<(), NetworkError> {
@@ -77,10 +84,9 @@ impl<R: Ratchet, T: PlatformOps> Signalling<R, T> {
     }
 
     async fn next(&mut self) -> io::Result<WebRtcSignalingPayload> {
-        self.received
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::other("the signalling ended"))
+        let payload = self.received.recv().await;
+        self.heard |= payload.is_some();
+        payload.ok_or_else(|| io::Error::other("the signalling ended"))
     }
 
     /// Opens an end, exchanges the descriptions, and waits for the channels.

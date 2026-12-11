@@ -74,6 +74,11 @@ pub(crate) fn choose(local: DirectTransports, peer: Option<DirectTransports>) ->
     }
 }
 
+/// Whether a peer of this version takes part in the choice.
+pub(crate) fn can_choose(peer_protocol_version: Option<u32>) -> bool {
+    protocol_version_at_least(peer_protocol_version, DIRECT_TRANSPORTS_SINCE)
+}
+
 /// Agrees the pair's transport, once per pair. `None` when the coordination stream failed or the
 /// peer did not answer.
 pub(crate) async fn agree(
@@ -81,7 +86,7 @@ pub(crate) async fn agree(
     local: DirectTransports,
     peer_protocol_version: Option<u32>,
 ) -> Option<PathTransport> {
-    if !protocol_version_at_least(peer_protocol_version, DIRECT_TRANSPORTS_SINCE) {
+    if !can_choose(peer_protocol_version) {
         return Some(choose(local, None));
     }
     let topic = app.on(DIRECT_TRANSPORTS);

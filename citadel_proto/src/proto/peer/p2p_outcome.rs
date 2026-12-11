@@ -38,6 +38,8 @@ pub enum StageFailure {
     NotConfigured,
     /// The hole punch found no working pair of addresses.
     PunchFailed,
+    /// The peer took no part in the stage, though the server relay reaches it.
+    PeerUnmet,
     /// No TURN server granted this node an allocation.
     AllocationFailed,
     /// The peer had no TURN allocation to offer.
@@ -100,6 +102,9 @@ pub struct PathAttemptOutcome {
     pub stages: Vec<StageOutcome>,
     pub local_nat: NatClass,
     pub peer_nat: NatClass,
+    /// The peer runs a version from before a native node and a browser could meet, and took no
+    /// part in the attempt: it is the other kind of node, and must be updated first.
+    pub peer_outdated: bool,
 }
 
 impl PathAttemptOutcome {

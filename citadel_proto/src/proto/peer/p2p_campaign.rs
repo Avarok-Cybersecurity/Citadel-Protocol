@@ -140,6 +140,7 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
         direct_impossible,
         session.local_nat_type.class(),
         peer_nat_info.peer_nat.class(),
+        !transports::can_choose(peer_protocol_version),
     );
     let session_cid = session.session_cid.get();
     let weak_session = session.as_weak();
