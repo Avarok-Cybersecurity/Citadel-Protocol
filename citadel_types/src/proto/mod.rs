@@ -81,6 +81,18 @@ impl ConnectMode {
     }
 }
 
+/// An object's length in bytes. A wasm32 node keeps files on disk, so it holds objects larger
+/// than its 4 GB of address space can count; the wire form is the same either way.
+#[cfg(not(target_family = "wasm"))]
+pub type ObjectLength = usize;
+#[cfg(target_family = "wasm")]
+pub type ObjectLength = u64;
+
+/// `bytes` as an [`ObjectLength`]: lossless wherever an object of that size can be held.
+pub const fn object_length(bytes: u64) -> ObjectLength {
+    bytes as ObjectLength
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "typescript", derive(TS))]
 #[cfg_attr(feature = "typescript", ts(export))]
@@ -88,11 +100,22 @@ pub struct VirtualObjectMetadata {
     pub name: String,
     pub date_created: String,
     pub author: String,
-    pub plaintext_length: usize,
+    pub plaintext_length: ObjectLength,
     pub group_count: usize,
     pub object_id: ObjectId,
     pub cid: u64,
     pub transfer_type: TransferType,
+}
+
+impl VirtualObjectMetadata {
+    /// The object's length in bytes, in 64 bits on every target.
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "`ObjectLength` is a usize except on wasm32"
+    )]
+    pub const fn length(&self) -> u64 {
+        self.plaintext_length as u64
+    }
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]

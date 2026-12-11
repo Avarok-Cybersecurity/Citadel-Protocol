@@ -12,7 +12,9 @@ mod received_objects;
 #[path = "common/receiving_node.rs"]
 mod receiving_node;
 
+use citadel_types::proto::{ObjectId, TransferType, VirtualObjectMetadata};
 use citadel_user::backend::BackendType;
+use citadel_user::serialization::SyncIO;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -51,3 +53,25 @@ over_both_stores!(
     held_objects::held_objects_are_listed_with_their_records
     held_objects::a_held_object_is_removed_alone
 );
+
+/// A wasm32 address space is 4 GB; the files this node keeps are not bounded by it.
+#[wasm_bindgen_test]
+fn the_announcement_of_a_file_larger_than_this_nodes_memory_is_read() {
+    let size = 5 * (1u64 << 30) + 1;
+    let transfer = TransferType::FileTransfer;
+    // As a 64-bit node writes `VirtualObjectMetadata`: its fields in order, a length as a u64.
+    let announced = (
+        "big.bin",
+        "",
+        "",
+        size,
+        1708u64,
+        ObjectId(7),
+        1u64,
+        transfer,
+    );
+    let bytes = announced.serialize_to_vector().expect("serializes");
+    let read = VirtualObjectMetadata::deserialize_from_vector(&bytes).expect("is read");
+    assert_eq!(read.length(), size);
+    assert_eq!(read.group_count, 1708);
+}

@@ -48,7 +48,7 @@ use citadel_io::tokio_stream::{Stream, StreamExt};
 use citadel_io::Mutex;
 use citadel_types::crypto::SecurityLevel;
 use citadel_types::prelude::ObjectId;
-use citadel_types::proto::TransferType;
+use citadel_types::proto::{object_length, ObjectLength, TransferType};
 use futures::Future;
 use num_integer::Integer;
 use std::sync::Arc;
@@ -230,7 +230,7 @@ pub fn scramble_encrypt_source<
     transfer_type: TransferType,
     binding: WaveBinding,
     header_inscriber: F,
-) -> Result<(usize, usize, usize), CryptError> {
+) -> Result<(ObjectLength, usize, usize), CryptError> {
     if matches!(
         transfer_type,
         TransferType::RemoteEncryptedVirtualFilesystem { .. }
@@ -248,7 +248,7 @@ pub fn scramble_encrypt_source<
     };
     let object_len = opened
         .length()
-        .map_err(|err| CryptError::encrypt(err.to_string()))? as usize;
+        .map_err(|err| CryptError::encrypt(err.to_string()))?;
     log::trace!(target: "citadel", "Object length: {object_len} | Path: {path:?}");
     let max_bytes_per_group = max_group_size.unwrap_or(DEFAULT_BYTES_PER_GROUP);
 
@@ -261,10 +261,11 @@ pub fn scramble_encrypt_source<
 
     // An empty object is one empty group: the receiver counts groups to know that it has
     // everything, so an object of none would never finish there.
-    let total_groups = Integer::div_ceil(&object_len, &max_bytes_per_group).max(1);
+    let group_len = max_bytes_per_group as u64;
+    let total_groups = Integer::div_ceil(&object_len, &group_len).max(1) as usize;
 
     log::trace!(target: "citadel", "Will parallel_scramble_encrypt file object {}, which is {} bytes or {} MB. {} groups total", object_id, object_len, (object_len as f32)/(1024f32*1024f32), total_groups);
-    let reader = opened.reader(std::cmp::min(object_len, max_bytes_per_group));
+    let reader = opened.reader(std::cmp::min(object_len, group_len) as usize);
     let file_scrambler = AsyncCryptScrambler {
         total_groups,
         groups_rendered: 0,
@@ -300,7 +301,7 @@ pub fn scramble_encrypt_source<
     // drop the handle, we will not be using it
     drop(handle);
 
-    Ok((object_len, total_groups, max_bytes_per_group))
+    Ok((object_length(object_len), total_groups, max_bytes_per_group))
 }
 
 async fn stopper(stop: Receiver<()>) -> Result<(), CryptError> {
@@ -400,8 +401,8 @@ struct AsyncCryptScrambler<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> {
     security_level: SecurityLevel,
     transfer_type: TransferType,
     binding: WaveBinding,
-    file_len: usize,
-    read_cursor: usize,
+    file_len: u64,
+    read_cursor: u64,
     object_id: ObjectId,
     header_size_bytes: usize,
     target_cid: u64,
@@ -439,7 +440,7 @@ fn scramble_off_task<const N: usize>(
 impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> AsyncCryptScrambler<F, N, Ra> {
     fn poll_task(
         groups_rendered: &mut usize,
-        read_cursor: &mut usize,
+        read_cursor: &mut u64,
         poll_amt: usize,
         cur_task: &mut Option<GroupTask<N>>,
         cx: &mut Context<'_>,
@@ -452,7 +453,7 @@ impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> AsyncCryptScrambler<F, N
         match res {
             Ok(Ok(sender)) => {
                 *groups_rendered += 1;
-                *read_cursor += poll_amt;
+                *read_cursor += poll_amt as u64;
                 Poll::Ready(Some(Ok(sender)))
             }
             Ok(Err(err)) => {
@@ -502,7 +503,7 @@ impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> AsyncCryptScrambler<F, N
 
         if *groups_rendered < *total_groups {
             let remaining = *file_len - *read_cursor;
-            let poll_len = std::cmp::min(remaining, *max_bytes_per_group);
+            let poll_len = std::cmp::min(remaining, *max_bytes_per_group as u64) as usize;
             let group_id_input = *group_id + (*groups_rendered as u64);
             let header_inscriber = header_inscriber.clone();
             let security_level = *security_level;

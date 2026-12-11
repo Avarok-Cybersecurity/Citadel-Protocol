@@ -48,10 +48,12 @@ pub(crate) fn from_record(
 /// not name that size. The numbers are the owner's, so one no group can have is not believed.
 fn sealed_group_len(metadata: &VirtualObjectMetadata) -> Option<usize> {
     let level = metadata.get_security_level()?;
-    let plaintext = metadata.plaintext_length;
+    let plaintext = metadata.length();
     let group = match metadata.group_count {
-        0 | 1 if plaintext <= MAX_BYTES_PER_GROUP => plaintext,
-        groups if plaintext.div_ceil(DEFAULT_BYTES_PER_GROUP) == groups => DEFAULT_BYTES_PER_GROUP,
+        0 | 1 if plaintext <= MAX_BYTES_PER_GROUP as u64 => plaintext as usize,
+        groups if plaintext.div_ceil(DEFAULT_BYTES_PER_GROUP as u64) == groups as u64 => {
+            DEFAULT_BYTES_PER_GROUP
+        }
         _ => return None,
     };
     Some(sealed_len(group, level))

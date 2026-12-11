@@ -2,7 +2,9 @@
 
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_io::tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use citadel_types::proto::{ObjectId, ObjectTransferStatus, TransferType, VirtualObjectMetadata};
+use citadel_types::proto::{
+    object_length, ObjectId, ObjectTransferStatus, TransferType, VirtualObjectMetadata,
+};
 use citadel_user::account_manager::AccountManager;
 use citadel_user::backend::BackendType;
 use citadel_user::misc::AccountError;
@@ -72,7 +74,7 @@ pub fn announced(
         name: name.into(),
         date_created: String::new(),
         author: String::new(),
-        plaintext_length: groups.iter().map(Vec::len).sum(),
+        plaintext_length: object_length(groups.iter().map(|group| group.len() as u64).sum()),
         group_count: expected,
         object_id: ObjectId(u128::from(groups.len() as u64)),
         cid: CID,

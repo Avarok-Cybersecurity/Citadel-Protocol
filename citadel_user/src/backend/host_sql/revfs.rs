@@ -56,7 +56,7 @@ impl<R: Ratchet, Fcm: Ratchet> HostSqlBackend<R, Fcm> {
         // own encryption on top), so this refuses the hopeless upload early; the per-chunk check
         // in `stage_chunk` is what enforces the quota.
         if let StorageQuota::Bytes(limit) = quota {
-            let declared = sink_metadata.plaintext_length as u64;
+            let declared = sink_metadata.length();
             if self.usage_except(&key).await?.saturating_add(declared) > limit {
                 return Err(storage_full(limit));
             }
