@@ -56,13 +56,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::legacy(|| LinkManagerMode::Legacy)]
-    #[case::managed(managed)]
+    #[case::legacy(|| LinkManagerMode::Legacy, DirectTransports::ALL)]
+    #[case::managed(managed, DirectTransports::ALL)]
+    #[case::two_browsers(|| LinkManagerMode::Legacy, DirectTransports::WEBRTC)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn messages_and_datagrams_take_the_path_and_a_file_the_relay(
-        #[case] native_mode: fn() -> LinkManagerMode,
+    async fn messages_and_datagrams_take_the_path_and_only_two_browsers_files_do(
+        #[case] peer_mode: fn() -> LinkManagerMode,
+        #[case] peer_transports: DirectTransports,
     ) {
-        let peer: Peer = Arc::new(|me, mut conn: PeerConnectSuccess<StackedRatchet>| {
+        let files_take_it = peer_transports == DirectTransports::WEBRTC;
+        let peer: Peer = Arc::new(move |me, mut conn: PeerConnectSuccess<StackedRatchet>| {
             Box::pin(async move {
                 let cell = conn.channel.p2p_path_cell();
                 assert_eq!(cell.ensure_direct().await.unwrap(), P2pPath::Direct);
@@ -100,16 +103,17 @@ mod tests {
                 }
                 wait_for_peers().await;
                 let after = cell.bytes();
+                let carried = after.direct.tx + after.direct.rx;
+                let carried = carried - before.direct.tx - before.direct.rx;
                 assert!(
-                    after.direct.tx - before.direct.tx < size / 4
-                        && after.direct.rx - before.direct.rx < size / 4,
-                    "peer {me}: the file went over the call's path: {before:?} -> {after:?}"
+                    if files_take_it { carried >= size } else { carried < size / 4 },
+                    "peer {me}: the path carried {carried} of a file of {size}: {before:?} -> {after:?}"
                 );
                 assert_eq!(cell.get(), P2pPath::Direct);
                 wait_for_peers().await;
             })
         });
-        run(UdpMode::Enabled, native_mode, peer).await;
+        run_with(UdpMode::Enabled, peer_transports, peer_mode, peer).await;
     }
 
     /// Both peers send throughout: over the relay while the path is opened, over the path, into

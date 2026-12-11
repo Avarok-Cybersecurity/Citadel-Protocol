@@ -1,3 +1,4 @@
+use super::super::transports::{choose, DirectTransports, PathTransport};
 use super::*;
 
 const ALICE: [u8; 32] = [0xa1; 32];
@@ -88,14 +89,22 @@ fn an_old_browser_is_met_with_the_nonce_alone() {
 
 #[test]
 fn versions_lowered_on_the_way_do_not_avoid_the_check() {
-    let alice = sees(ALICE, SERVER, PeerProof::PredatesCertificates);
-    let bob = sees(BOB, SERVER, PeerProof::PredatesCertificates);
+    // Two browsers of this version, each told by the server that the other is an old one.
+    let PathTransport::WebRtc { proof, .. } = choose(DirectTransports::WEBRTC, None) else {
+        panic!("an old browser is still met on WebRTC");
+    };
+    let alice = sees(ALICE, SERVER, proof);
+    let bob = sees(BOB, SERVER, proof);
     for random in [0, 1, u64::MAX] {
         let first = bob.first_nonce(random);
         // A route's nonces count up from its first.
         for nonce in [first, first + 1_000_000] {
             assert_eq!(
                 alice.probe(&bob.payload(nonce)),
+                Err(Refused::VersionChanged)
+            );
+            assert_eq!(
+                bob.probe(&alice.payload(alice.first_nonce(random))),
                 Err(Refused::VersionChanged)
             );
         }
