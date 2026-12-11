@@ -31,6 +31,21 @@ impl OutboundPrimaryStreamSender {
         self.send(OutboundPacket::Contiguous(item))
     }
 
+    /// Runs `settle`, then queues `packet`, which announces what `settle` did: whoever receives it
+    /// may act on it at once, from another thread. Not run for a stream whose writer is gone.
+    pub(crate) fn send_once_settled<T>(
+        &self,
+        packet: BytesMut,
+        settle: impl FnOnce() -> T,
+    ) -> Result<T, SendError<OutboundPacket>> {
+        if self.is_closed() {
+            return Err(SendError(OutboundPacket::Contiguous(packet)));
+        }
+        let settled = settle();
+        self.unbounded_send(packet)?;
+        Ok(settled)
+    }
+
     /// Queue a packet whose header and payload are sent as two buffers via vectored I/O,
     /// eliminating the copy that materializing a single contiguous packet would require.
     #[inline]
@@ -172,6 +187,24 @@ mod tests {
 
     fn reply() -> BytesMut {
         BytesMut::from(&b"final reply"[..])
+    }
+
+    #[citadel_io::tokio::test]
+    async fn what_a_packet_announces_is_settled_before_it_is_queued() {
+        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
+        let settled = tx.send_once_settled(reply(), || {
+            assert!(
+                rx.0.next().now_or_never().is_none(),
+                "queued before it was settled"
+            );
+            7
+        });
+        assert_eq!(settled.ok(), Some(7));
+        assert!(matches!(rx.0.next().now_or_never(), Some(Some(_))));
+
+        drop(rx);
+        let refused = tx.send_once_settled(reply(), || panic!("settled for a stream that is gone"));
+        assert!(refused.is_err());
     }
 
     #[citadel_io::tokio::test]

@@ -92,7 +92,7 @@ Novel Multi-layered Security Architecture:
 
 ### 📋 Prerequisites
 
-- Rust toolchain
+- Rust 1.88 or later
 - OpenSSL
 - Clang
 
@@ -101,7 +101,7 @@ Novel Multi-layered Security Architecture:
 1. Add to your `Cargo.toml`:
 ```toml
 [dependencies]
-citadel_sdk = "latest_version"
+citadel_sdk = "0.15"
 ```
 
 2. Setup the development environment:
@@ -268,7 +268,7 @@ Enable multi-threaded mode by setting the appropriate feature flag:
 
 ```toml
 [dependencies]
-citadel_sdk = { version = "latest_version", features = ["multi-threaded"] }
+citadel_sdk = { version = "0.15", features = ["multi-threaded"] }
 ```
 
 ## 📂 Remote Encrypted Virtual Filesystem

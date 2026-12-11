@@ -65,28 +65,33 @@ opt-level = 3
 [profile.dev.package.hybrid-array]
 opt-level = 3
 
+# The oldest Rust that can build the published crates: wtransport's, the highest of our dependencies'.
+# ci/consumer_gate.py builds an empty consumer with it. This workspace itself uses rust-toolchain.toml.
+[workspace.package]
+rust-version = "1.88"
+
 [workspace.lints.clippy]
 await_holding_lock = "warn"
 
 [workspace.dependencies]
 # workspace deps
-citadel_wire = { path = "./citadel_wire", default-features = false, version = "0.14.0" }
-citadel_user = { path = "./citadel_user", default-features = false, version = "0.14.0" }
-citadel_crypt = { path = "./citadel_crypt", default-features = false, version = "0.14.0" }
-citadel_pqcrypto = { path = "./citadel_pqcrypto", default-features = false, version = "0.14.0" }
-citadel_proto = { path = "./citadel_proto", default-features = false, version = "0.14.0" }
-citadel_logging = { path = "./citadel_logging", default-features = false, version = "0.14.0" }
-citadel_io = { path = "./citadel_io", default-features = false, version = "0.14.0" }
-citadel_io_macros = { path = "./citadel_io_macros", version = "0.14.0" }
-citadel_treekem = { path = "./citadel_treekem", default-features = false, version = "0.14.0" }
-citadel_types = { path = "./citadel_types", default-features = false, version = "0.14.0" }
-citadel_negotiation = { path = "./citadel_negotiation", version = "0.14.0" }
-citadel_phrase = { path = "./citadel_phrase", version = "0.14.0" }
-citadel_link = { path = "./citadel_link", version = "0.1.0" }
-citadel_media = { path = "./citadel_media", default-features = false, version = "0.14.0" }
-netbeam = { path = "./netbeam", default-features = false, version = "0.14.0" }
-firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.14.0" }
-async_ip = { path = "./async_ip", default-features = false, version = "0.14.0" }
+citadel_wire = { path = "./citadel_wire", default-features = false, version = "0.15.0" }
+citadel_user = { path = "./citadel_user", default-features = false, version = "0.15.0" }
+citadel_crypt = { path = "./citadel_crypt", default-features = false, version = "0.15.0" }
+citadel_pqcrypto = { path = "./citadel_pqcrypto", default-features = false, version = "0.15.0" }
+citadel_proto = { path = "./citadel_proto", default-features = false, version = "0.15.0" }
+citadel_logging = { path = "./citadel_logging", default-features = false, version = "0.15.0" }
+citadel_io = { path = "./citadel_io", default-features = false, version = "0.15.0" }
+citadel_io_macros = { path = "./citadel_io_macros", version = "0.15.0" }
+citadel_treekem = { path = "./citadel_treekem", default-features = false, version = "0.15.0" }
+citadel_types = { path = "./citadel_types", default-features = false, version = "0.15.0" }
+citadel_negotiation = { path = "./citadel_negotiation", version = "0.15.0" }
+citadel_phrase = { path = "./citadel_phrase", version = "0.15.0" }
+citadel_link = { path = "./citadel_link", version = "0.15.0" }
+citadel_media = { path = "./citadel_media", default-features = false, version = "0.15.0" }
+netbeam = { path = "./netbeam", default-features = false, version = "0.15.0" }
+firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.15.0" }
+async_ip = { path = "./async_ip", default-features = false, version = "0.15.0" }
 
 
 # ordinary deps
@@ -189,7 +194,9 @@ http-body-util = { version = "0.1.5", default-features = false }
 sha256 = { version = "1.5.0" }
 tokio-tungstenite = { version = "0.28", default-features = false }
 # WebTransport (HTTP/3 over QUIC) for C2S, beside the WebSocket. ring, as the SDK's other TLS uses.
-wtransport = { version = "0.7.2", default-features = false, features = ["ring"] }
+# Published from our fork until a wtransport release has the fixes the `[patch]` below describes;
+# the library keeps the name `wtransport`.
+wtransport = { package = "citadel-wtransport", version = "0.7.2", default-features = false, features = ["ring"] }
 url = { version = "2.5" }
 # >=0.1.0-rc.5 clears CVE-2026-24850 (verify accepted repeated hint indices), CVE-2026-22705
 # (timing side-channel in decomposition) and GHSA-h37v-hp6w-2pp8 (UseHint off-by-two at r0==0).
@@ -213,11 +220,12 @@ check_elevation = { version = "0.3.0" }
 # The fork's README says the same: https://github.com/Avarok-Cybersecurity/quinn
 [patch.crates-io]
 quinn-proto = { git = "https://github.com/Avarok-Cybersecurity/quinn", rev = "5413bbaa53a1df59b25b75da5f572369a0c811f7" }
-# wtransport 0.7.2 plus BiagioFesta/wtransport#334's fixes for #327 and #331: a peer's SETTINGS
-# frame that arrived in two packets, with another stream between them, was misread, and the
-# connection closed with H3_EXCESSIVE_LOAD (263) or H3_FRAME_UNEXPECTED (261). The driver's
+# citadel-wtransport is wtransport 0.7.2 plus BiagioFesta/wtransport#334's fixes for #327 and #331: a
+# peer's SETTINGS frame that arrived in two packets, with another stream between them, was misread,
+# and the connection closed with H3_EXCESSIVE_LOAD (263) or H3_FRAME_UNEXPECTED (261). The driver's
 # `select!` dropped a half-done frame read and the bytes it had consumed. Linux CI hit it on
-# WebTransport sign-ins. Drop this once a wtransport release carries #331's fix; see
-# native_wt_split_settings_tests.rs. Consumers' workspaces need the same two lines.
-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "07c803a0e5e309805e560d329ba2bc960660ac2e" }
-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "07c803a0e5e309805e560d329ba2bc960660ac2e" }
+# WebTransport sign-ins. Go back to wtransport once a release of it carries #331's fix; see
+# native_wt_split_settings_tests.rs. Consumers get it from crates.io and need no patch; these two
+# lines are the same code from its source, and can go once the crates are published.
+citadel-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "80f9279f39442206f355871cd0d3b03af9bb6819" }
+citadel-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "80f9279f39442206f355871cd0d3b03af9bb6819" }

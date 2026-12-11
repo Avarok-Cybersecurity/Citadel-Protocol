@@ -1703,8 +1703,8 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
 
             // since this is the server, we just need to route this to the target_cid
             let sess_mgr = inner!(session.session_manager);
-            // Taken under the session manager's lock, which the accept that forges the route holds
-            // until the route exists.
+            // The route exists by now: the accept that forges it is relayed only afterwards
+            // (`send_once_settled`), and each end sends its stages once it hears of the accept.
             let route_to = {
                 let state_container = inner_state!(session.state_container);
                 let route = state_container.active_virtual_connections.get(&target_cid);

@@ -716,6 +716,45 @@ jobs:
         timeout-minutes: 30
         run: docker compose -f ./docker/wasm_p2p.yml up --build --abort-on-container-exit --exit-code-from wasm_tests
 
+  # What a user gets: an empty project per published crate, with no lock file and none of our
+  # patches, on the oldest Rust we support and on today's stable. Everything above builds from the
+  # committed Cargo.lock, so 0.14.0 could stop compiling for every user with all of it green.
+  consumers:
+    name: an empty project builds every crate
+    needs: [static_gates, clippy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: none
+          cache-on-failure: "false"
+          targets: ""
+          components: ""
+          tools: ""
+      - name: The check fails on 0.14.0
+        run: python3 ci/consumer_gate_control.py "$RUNNER_TEMP/control"
+      # Without a lock file: a package's is never used by a consumer, and writing it needs every
+      # dependency to be on crates.io already.
+      - name: Package every crate
+        id: package
+        run: cargo package --locked --workspace --exclude citadel-examples --no-verify --exclude-lockfile
+      - name: Stable Rust
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: python3 ci/consumer_gate.py packaged --crates target/package --toolchain stable --work "$RUNNER_TEMP/work"
+      - name: Minimum Rust
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: rm -rf "$RUNNER_TEMP/work" && python3 ci/consumer_gate.py packaged --crates target/package --toolchain minimum --work "$RUNNER_TEMP/work"
+      - name: wasm32, stable Rust
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: rm -rf "$RUNNER_TEMP/work" && python3 ci/consumer_gate.py packaged --crates target/package --toolchain stable --target wasm32-unknown-unknown --work "$RUNNER_TEMP/work"
+      - name: wasm32, minimum Rust
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: rm -rf "$RUNNER_TEMP/work" && python3 ci/consumer_gate.py packaged --crates target/package --toolchain minimum --target wasm32-unknown-unknown --work "$RUNNER_TEMP/work"
+
   # ------------------------------------------------------------------------------------ result
 
   all_checks:
@@ -729,6 +768,7 @@ jobs:
       - citadel_sdk_release
       - coverage
       - docker
+      - consumers
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

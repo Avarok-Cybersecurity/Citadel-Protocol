@@ -2579,16 +2579,14 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 let peer_sender = sess_ref.to_primary_stream.as_ref().unwrap();
                 let accessor = EndpointCryptoAccessor::C2S(sess_ref.state_container.clone());
 
-                accessor
-                    .borrow_hr(None, |hr, _| {
-                        let packet = packet(hr).map_err(|err| err.into_string())?;
-                        peer_sender
-                            .unbounded_send(packet)
-                            .map_err(|err| err.to_string())
-                    })
-                    .map_err(|err| err.into_string())??;
-
-                Ok((post_send)(sess_ref, tracked_posting))
+                let packet = accessor
+                    .borrow_hr(None, |hr, _| packet(hr))
+                    .and_then(|packet| packet)
+                    .map_err(|err| err.into_string())?;
+                // Recorded first: the peer may act on the answer before this thread runs again.
+                peer_sender
+                    .send_once_settled(packet, || (post_send)(sess_ref, tracked_posting))
+                    .map_err(|err| err.to_string())
             } else {
                 // session no longer exists. Could have been that the `session_cid` responded too late. Send an error back, saying it expired
                 Err(format!(

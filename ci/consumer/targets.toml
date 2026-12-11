@@ -1,0 +1,25 @@
+# Which crates ci/consumer_gate.py builds for a target, and how. Every crate we publish is either
+# listed or `unsupported`, so a new one cannot go unbuilt by being forgotten.
+[wasm32-unknown-unknown]
+# firebase-rtdb builds its HTTP client on rustls, which reqwest has no use for in a browser.
+unsupported = ["firebase-rtdb"]
+crate = [
+    { name = "async_ip" },
+    { name = "citadel_crypt" },
+    { name = "citadel_io" },
+    { name = "citadel_io_macros" },
+    { name = "citadel_link" },
+    { name = "citadel_logging" },
+    { name = "citadel_media" },
+    { name = "citadel_negotiation" },
+    { name = "citadel_phrase" },
+    { name = "citadel_pqcrypto" },
+    { name = "citadel_proto" },
+    { name = "citadel_sdk" },
+    { name = "citadel_sdk", default-features = false },
+    { name = "citadel_treekem" },
+    { name = "citadel_types" },
+    { name = "citadel_user" },
+    { name = "citadel_wire" },
+    { name = "netbeam" },
+]

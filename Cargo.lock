@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "async_ip"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "auto_impl",
@@ -716,8 +716,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "citadel-wtransport"
+version = "0.7.2"
+source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=80f9279f39442206f355871cd0d3b03af9bb6819#80f9279f39442206f355871cd0d3b03af9bb6819"
+dependencies = [
+ "bytes",
+ "citadel-wtransport-proto",
+ "pem 3.0.6",
+ "quinn",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "sha2 0.11.1",
+ "socket2",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "x509-parser",
+]
+
+[[package]]
+name = "citadel-wtransport-proto"
+version = "0.7.2"
+source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=80f9279f39442206f355871cd0d3b03af9bb6819#80f9279f39442206f355871cd0d3b03af9bb6819"
+dependencies = [
+ "httlib-huffman",
+ "octets",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "citadel_crypt"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "arrayvec",
  "async-trait",
@@ -762,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_io"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bincode",
  "bytes",
@@ -783,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_io_macros"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -792,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_link"
-version = "0.1.0"
+version = "0.15.0"
 dependencies = [
  "citadel_link",
  "citadel_media",
@@ -805,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_logging"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -813,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_media"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytes",
  "rstest",
@@ -822,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_negotiation"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bincode",
  "citadel_io",
@@ -835,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_phrase"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "sha256",
  "sha3",
@@ -844,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_pqcrypto"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -873,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_proto"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -886,6 +920,7 @@ dependencies = [
  "bytes",
  "check_elevation",
  "chrono",
+ "citadel-wtransport",
  "citadel_crypt",
  "citadel_io",
  "citadel_link",
@@ -922,14 +957,13 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "webrtc-util 0.11.0",
- "wtransport",
  "zerocopy 0.7.35",
  "zeroize",
 ]
 
 [[package]]
 name = "citadel_sdk"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -974,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_treekem"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "arrayvec",
  "bincode",
@@ -992,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_types"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bincode",
  "bytes",
@@ -1013,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_user"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "bincode",
@@ -1063,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_wire"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait-with-sync",
@@ -1721,7 +1755,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "firebase-rtdb"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "citadel_io",
  "citadel_logging",
@@ -3023,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "netbeam"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -3368,9 +3402,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
@@ -4253,9 +4287,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -4292,22 +4326,22 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -6020,40 +6054,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "wtransport"
-version = "0.7.2"
-source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=07c803a0e5e309805e560d329ba2bc960660ac2e#07c803a0e5e309805e560d329ba2bc960660ac2e"
-dependencies = [
- "bytes",
- "pem 3.0.6",
- "quinn",
- "rcgen",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
- "sha2 0.11.1",
- "socket2",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tracing",
- "url",
- "wtransport-proto",
- "x509-parser",
-]
-
-[[package]]
-name = "wtransport-proto"
-version = "0.7.2"
-source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=07c803a0e5e309805e560d329ba2bc960660ac2e#07c803a0e5e309805e560d329ba2bc960660ac2e"
-dependencies = [
- "httlib-huffman",
- "octets",
- "thiserror 2.0.21",
- "url",
-]
 
 [[package]]
 name = "wyz"

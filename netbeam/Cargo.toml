@@ -1,13 +1,14 @@
 [package]
 name = "netbeam"
-version = "0.14.0"
+version = "0.15.0"
 description = "a pure-rust asynchronous network synchronization crate (using tokio) that recreates familiar asynchronous paradigms but in a network context"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 edition = "2021"
+rust-version.workspace = true
 workspace = ".."
 homepage = "https://avarok.net/"
 repository = "https://github.com/Avarok-Cybersecurity/Citadel-Protocol"
-readme = "../README.md"
+readme = "README.md"
 categories = ["cryptography", "network-programming", "asynchronous"]
 license = "MIT OR Apache-2.0"
 

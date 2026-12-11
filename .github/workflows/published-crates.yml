@@ -1,0 +1,42 @@
+name: Published crates
+
+# Whether a new user can build what crates.io serves today. 0.14.0 stopped compiling after a release
+# of one of its dependencies, with no change here, and nothing noticed. Daily, because the cause is
+# other people's releases; a failure means a fixed version has to be published.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * *"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  consumers:
+    name: An empty project builds every published crate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: none
+          cache-on-failure: "false"
+          targets: ""
+          components: ""
+          tools: ""
+      - name: Stable Rust
+        run: python3 ci/consumer_gate.py published --toolchain stable --work "$RUNNER_TEMP/work"
+      - name: Minimum Rust
+        if: ${{ !cancelled() }}
+        run: rm -rf "$RUNNER_TEMP/work" && python3 ci/consumer_gate.py published --toolchain minimum --work "$RUNNER_TEMP/work"
+      - name: wasm32, stable Rust
+        if: ${{ !cancelled() }}
+        run: rm -rf "$RUNNER_TEMP/work" && python3 ci/consumer_gate.py published --toolchain stable --target wasm32-unknown-unknown --work "$RUNNER_TEMP/work"
+      - name: wasm32, minimum Rust
+        if: ${{ !cancelled() }}
+        run: rm -rf "$RUNNER_TEMP/work" && python3 ci/consumer_gate.py published --toolchain minimum --target wasm32-unknown-unknown --work "$RUNNER_TEMP/work"

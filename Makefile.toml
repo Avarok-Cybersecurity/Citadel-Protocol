@@ -312,8 +312,8 @@ run_task = [
 ]
 
 # NOTE: crates.io releases are handled by the `.github/workflows/publish_crates.yml`
-# workflow (manually invocable; cargo-workspaces under the hood, with a dry-run/plan,
-# dependency-ordered publishing, and lockstep version bumping). That workflow is the
+# workflow (run by hand; dry run first). It publishes the versions committed on master,
+# which a pull request raises. That workflow is the
 # single source of truth for publishing — there are intentionally no `cargo make
 # publish-*` tasks, which previously duplicated this logic (and whose bump tasks were
 # buggy: every level ran `version minor`).
