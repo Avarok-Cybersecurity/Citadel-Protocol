@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **A browser node no longer crashes when its network drops.** A browser sends `close` after the
+  `error` of a failed WebSocket, and by then the callback for it had been freed. That threw "closure
+  invoked recursively or after being dropped", which ended the worker the node runs in. A connect that
+  fails, or that its caller stops waiting for, now detaches its callbacks and closes its socket.
+- The same error could come from a WebTransport dial, a Firebase request or a security-key prompt
+  given up before the browser answered, from ICE gathering given up midway, and from a peer that
+  opened a second WebRTC data channel. None of them throws any more.
+- A failed WebTransport dial no longer reports an unhandled rejection to the page in Firefox and
+  WebKit.
+- A failed IndexedDB transaction now reports its cause. It reported `undefined`, and threw the same
+  uncaught error when more than one of its requests failed.
 - **A browser peer that asked for relays only was connected directly.** The WebRTC path ignored the
   attempt's plan, so `TurnPolicy::RelayOnly` (and a path policy without the direct path) still let the
   peers learn each other's addresses. Only relayed candidates are gathered now, and with no usable

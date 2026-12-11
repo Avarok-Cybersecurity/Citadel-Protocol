@@ -108,12 +108,16 @@ mod stream_io;
 
 // ── WebSocket stream ────────────────────────────────────────────────
 
-/// Event listeners attached to a WebSocket; kept so they can be detached on drop.
+/// A WebSocket and the listeners attached to it. Dropping it detaches them and closes the socket,
+/// whether or not it ever opened: a browser still sends `close` after the `error` of a failed
+/// connect, and calling a listener freed by then throws into the page.
 ///
 /// `addEventListener` rather than the `on*` setters: the setters are a browser convenience that the
 /// server half of a Workers `WebSocketPair` does not honour, while listeners work in every runtime
 /// this stream runs in (browsers, Node, workerd).
 struct WsListeners {
+    ws: web_sys::WebSocket,
+    onopen: Closure<dyn FnMut(web_sys::Event)>,
     onmessage: Closure<dyn FnMut(web_sys::MessageEvent)>,
     onerror: Closure<dyn FnMut(web_sys::Event)>,
     onclose: Closure<dyn FnMut(web_sys::Event)>,
@@ -124,14 +128,21 @@ type OpenSignal = Arc<std::sync::Mutex<Option<oneshot::Sender<Result<(), String>
 
 impl WsListeners {
     fn attach(
-        ws: &web_sys::WebSocket,
+        ws: web_sys::WebSocket,
         state: &Arc<std::sync::Mutex<WasmStreamState>>,
-        on_error: Option<OpenSignal>,
+        opened: Option<OpenSignal>,
     ) -> io::Result<Self> {
         // Binary frames surface as `ArrayBuffer` only when asked: the standard default is `Blob`,
         // which Workers deliver to the server half of a pair unless told otherwise, and which the
         // message handler below rejects.
         ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
+        let on_open = opened.clone();
+        let onopen = Closure::wrap(Box::new(move |_: web_sys::Event| {
+            if let Some(tx) = on_open.as_ref().and_then(|tx| tx.lock().unwrap().take()) {
+                let _ = tx.send(Ok(()));
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+
         let state_msg = state.clone();
         let onmessage = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
             let mut s = state_msg.lock().unwrap();
@@ -153,7 +164,7 @@ impl WsListeners {
             if let Some(waker) = s.read_waker.take() {
                 waker.wake();
             }
-            if let Some(tx) = on_error.as_ref().and_then(|tx| tx.lock().unwrap().take()) {
+            if let Some(tx) = opened.as_ref().and_then(|tx| tx.lock().unwrap().take()) {
                 let _ = tx.send(Err("WebSocket error".to_string()));
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
@@ -168,29 +179,36 @@ impl WsListeners {
         }) as Box<dyn FnMut(web_sys::Event)>);
 
         let this = Self {
+            ws,
+            onopen,
             onmessage,
             onerror,
             onclose,
         };
         for (name, cb) in this.callbacks() {
-            ws.add_event_listener_with_callback(name, cb)
+            this.ws
+                .add_event_listener_with_callback(name, cb)
                 .map_err(|e| io::Error::other(format!("{e:?}")))?;
         }
         Ok(this)
     }
 
-    fn callbacks(&self) -> [(&'static str, &js_sys::Function); 3] {
+    fn callbacks(&self) -> [(&'static str, &js_sys::Function); 4] {
         [
+            ("open", self.onopen.as_ref().unchecked_ref()),
             ("message", self.onmessage.as_ref().unchecked_ref()),
             ("error", self.onerror.as_ref().unchecked_ref()),
             ("close", self.onclose.as_ref().unchecked_ref()),
         ]
     }
+}
 
-    fn detach(&self, ws: &web_sys::WebSocket) {
+impl Drop for WsListeners {
+    fn drop(&mut self) {
         for (name, cb) in self.callbacks() {
-            let _ = ws.remove_event_listener_with_callback(name, cb);
+            let _ = self.ws.remove_event_listener_with_callback(name, cb);
         }
+        let _ = self.ws.close();
     }
 }
 
@@ -199,9 +217,8 @@ impl WsListeners {
 /// Incoming binary frames are buffered and surfaced via `AsyncRead`.
 /// Outgoing bytes are sent as binary WebSocket messages via `AsyncWrite`.
 pub struct WasmWebSocketStream {
-    ws: web_sys::WebSocket,
+    socket: WsListeners,
     state: Arc<std::sync::Mutex<WasmStreamState>>,
-    listeners: WsListeners,
 }
 
 unsafe impl Send for WasmWebSocketStream {}
@@ -220,16 +237,7 @@ impl WasmWebSocketStream {
         let (open_tx, open_rx) = oneshot::channel::<Result<(), String>>();
         let open_tx = Arc::new(std::sync::Mutex::new(Some(open_tx)));
 
-        let tx_open = open_tx.clone();
-        let onopen = Closure::once(move || {
-            if let Some(tx) = tx_open.lock().unwrap().take() {
-                let _ = tx.send(Ok(()));
-            }
-        });
-        ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
-        onopen.forget();
-
-        let listeners = WsListeners::attach(&ws, &state, Some(open_tx))?;
+        let socket = WsListeners::attach(ws, &state, Some(open_tx))?;
 
         match open_rx.await {
             Ok(Ok(())) => {}
@@ -242,11 +250,7 @@ impl WasmWebSocketStream {
             }
         }
 
-        Ok(Self {
-            ws,
-            state,
-            listeners,
-        })
+        Ok(Self { socket, state })
     }
 
     /// Wrap a WebSocket that a host has already accepted — the server half of a Workers
@@ -254,19 +258,8 @@ impl WasmWebSocketStream {
     /// `open` event to await.
     pub fn from_accepted(ws: web_sys::WebSocket) -> io::Result<Self> {
         let state = Arc::new(std::sync::Mutex::new(WasmStreamState::new()));
-        let listeners = WsListeners::attach(&ws, &state, None)?;
-        Ok(Self {
-            ws,
-            state,
-            listeners,
-        })
-    }
-}
-
-impl Drop for WasmWebSocketStream {
-    fn drop(&mut self) {
-        self.listeners.detach(&self.ws);
-        let _ = self.ws.close();
+        let socket = WsListeners::attach(ws, &state, None)?;
+        Ok(Self { socket, state })
     }
 }
 
@@ -287,7 +280,8 @@ impl AsyncWrite for WasmWebSocketStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         check_write_state(&self.state)?;
-        self.ws
+        self.socket
+            .ws
             .send_with_u8_array(buf)
             .map_err(|e| io::Error::other(format!("{e:?}")))?;
         Poll::Ready(Ok(buf.len()))
@@ -298,7 +292,7 @@ impl AsyncWrite for WasmWebSocketStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let _ = self.ws.close();
+        let _ = self.socket.ws.close();
         Poll::Ready(Ok(()))
     }
 }

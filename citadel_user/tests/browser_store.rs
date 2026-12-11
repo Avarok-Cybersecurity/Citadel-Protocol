@@ -7,11 +7,15 @@
 
 #![cfg(all(target_family = "wasm", feature = "browser-storage"))]
 
+#[path = "../../citadel_sdk/tests/common_wasm/uncaught.rs"]
+mod uncaught;
+
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_user::account_manager::AccountManager;
 use citadel_user::backend::browser::{IdbFileIO, OpfsFileIO};
 use citadel_user::backend::file_io::FileIO;
 use citadel_user::backend::BackendType;
+use uncaught::Uncaught;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -120,4 +124,28 @@ async fn opfs_files_behave_as_the_filesystem_does() {
 #[wasm_bindgen_test]
 async fn indexeddb_files_behave_as_the_filesystem_does() {
     files_behave(&IdbFileIO::new(fresh("idb-files")), "root").await;
+}
+
+/// Every `delete` fails as the browser's own do when the disk does: once as a request, and again
+/// for each request still waiting in the transaction that failure aborts.
+const DELETES_FAIL: &str = r#"(() => {
+    const original = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function () { return this.add(new Uint8Array(), "root/s"); };
+    return () => { IDBObjectStore.prototype.delete = original; };
+})()"#;
+
+#[wasm_bindgen_test]
+async fn an_indexeddb_transaction_whose_requests_all_fail_is_one_error() {
+    let uncaught = Uncaught::watch();
+    let io = IdbFileIO::new(fresh("idb-fails"));
+    io.write_file("root/s", b"kept").await.unwrap();
+    let restore: js_sys::Function = js_sys::eval(DELETES_FAIL).unwrap().into();
+    let removed = io.remove_dir_all("root").await;
+    let _ = restore.call0(&wasm_bindgen::JsValue::NULL).unwrap();
+    let err = removed.expect_err("both deletes failed").to_string();
+    assert!(!err.contains("undefined"), "the cause is lost: {err}");
+    uncaught
+        .assert_none("a transaction of failed requests")
+        .await;
+    assert_eq!(io.read_file("root/s").await.unwrap(), b"kept");
 }

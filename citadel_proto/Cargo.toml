@@ -46,7 +46,6 @@ google-services = ["citadel_user/google-services"]
 security-key = [
     "dep:authenticator",
     "dep:check_elevation",
-    "dep:wasm-bindgen-futures",
     "web-sys/AbortController",
     "web-sys/AbortSignal",
     "web-sys/AuthenticationExtensionsClientOutputs",
@@ -162,7 +161,7 @@ web-sys = { workspace = true, features = [
 ] }
 js-sys = { workspace = true }
 serde_json = { workspace = true }
-wasm-bindgen-futures = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true }
 
 [dev-dependencies]
 citadel_logging = { workspace = true }
