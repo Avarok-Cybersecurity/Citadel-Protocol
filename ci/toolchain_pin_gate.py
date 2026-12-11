@@ -7,6 +7,9 @@ on each Rust release; #391's release legs went cold and timed out that way. This
 workflow and local action, and every Dockerfile: an image must install the pinned toolchain
 (`rustup toolchain install`, after copying the tree) before it runs cargo.
 
+A command of ci/consumer_gate.py is the one exception: it builds what our users build, with the
+compiler they have, and a new stable breaking them is what it is there to report.
+
 Usage: toolchain_pin_gate.py <repo root>
 """
 from __future__ import annotations
@@ -25,6 +28,7 @@ FLOATING = [
     re.compile(r"--toolchain[\s=](stable|beta|nightly)\b"),
     re.compile(r"\"--toolchain\",\s*\"(stable|beta|nightly)\""),
 ]
+CONSUMER_GATE = "python3 ci/consumer_gate.py "
 INSTALL = re.compile(r"\brustup\s+toolchain\s+install\s*(&&|$|\\)", re.M)
 CARGO = re.compile(r"\b(cargo|wasm-pack)\s")
 
@@ -37,6 +41,7 @@ def pinned_channel_problem(toolchain_toml: str) -> str | None:
 
 
 def floating_uses(text: str) -> list[str]:
+    text = "\n".join(line for line in text.splitlines() if CONSUMER_GATE not in line)
     return [m.group(0) for pattern in FLOATING for m in pattern.finditer(text)]
 
 

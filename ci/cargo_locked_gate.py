@@ -41,7 +41,6 @@ NON_RESOLVING = {
     "generate-lockfile": "writes the lockfile by definition",
     "update": "updates the lockfile by definition",
     "make": "judged through the cargo-make task it names",
-    "workspaces": "cargo-workspaces version/publish: the release workflow, run by hand; it bumps versions and so must rewrite the lockfile",
     "--version": "prints the version",
 }
 # Forms of resolving subcommands that resolve nothing: `cargo afl system-config` configures the
