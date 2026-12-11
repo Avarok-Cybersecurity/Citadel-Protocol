@@ -383,6 +383,11 @@ description = "Run the browser WebTransport test against a native server (requir
 command = "bash"
 args = ["ci/wasm-webtransport-test.sh"]
 
+[tasks.test-wasm-dropped-callbacks]
+description = "Run the browser tests of failed and dropped connects (requires Chrome)"
+command = "bash"
+args = ["ci/wasm-dropped-callbacks-test.sh"]
+
 [tasks.test-wasm-p2p-docker]
 description = "Run WASM P2P integration tests in Docker (native server + 2 WASM clients)"
 script_runner = "@shell"

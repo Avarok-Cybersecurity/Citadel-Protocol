@@ -436,6 +436,10 @@ jobs:
           artifacts=$(python3 ../ci/wasm-test-executables.py "$RUNNER_TEMP/sdk-wasm-tests.json" "${tests[@]}")
           mapfile -t paths <<< "$artifacts"
           python3 ../ci/wasm-imports-are-bindgen-only.py "${paths[@]}"
+      # The runner image ships Chrome and its driver.
+      - name: Failed and dropped connects leave no callback behind (browser)
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
+        run: ci/wasm-dropped-callbacks-test.sh
       - name: Run citadel_media WASM tests
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'single-threaded' }}
         working-directory: citadel_media

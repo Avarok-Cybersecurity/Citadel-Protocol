@@ -22,7 +22,7 @@ use web_sys::{
 };
 
 use super::wasm_io::IceServerConfig;
-use super::wasm_promise::settle;
+use super::wasm_promise::{settle, DetachOnDrop};
 use crate::proto::peer::peer_crypt::IceCandidateData;
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -113,10 +113,9 @@ pub(super) async fn gather_ice_candidates(
         }
     }) as Box<dyn FnMut(RtcPeerConnectionIceEvent)>);
 
+    let _detach = DetachOnDrop(|| pc.set_onicecandidate(None));
     pc.set_onicecandidate(Some(cb.as_ref().unchecked_ref()));
     let _ = done_rx.await;
-    pc.set_onicecandidate(None);
-    drop(cb);
 
     let result = candidates.lock().unwrap().clone();
     Ok(result)
@@ -184,16 +183,12 @@ pub async fn wait_for_datachannel_open(dc: &RtcDataChannel) -> io::Result<()> {
             let _ = tx.send(Err(io::Error::other("DataChannel error during open")));
         }
     }) as Box<dyn FnMut(web_sys::Event)>);
+    let _detach = DetachOnDrop(|| {
+        dc.set_onopen(None);
+        dc.set_onerror(None);
+    });
     dc.set_onerror(Some(onerror.as_ref().unchecked_ref()));
 
-    let result = rx
-        .await
-        .map_err(|_| io::Error::other("DC open channel dropped"))?;
-
-    dc.set_onopen(None);
-    dc.set_onerror(None);
-    drop(onopen);
-    drop(onerror);
-
-    result
+    rx.await
+        .map_err(|_| io::Error::other("DC open channel dropped"))?
 }
