@@ -66,7 +66,8 @@ pub const MINOR_VERSION: u8 = 12;
 // (`MULTI_DEVICE_SESSIONS_SINCE`). Patches, not minors: a deployed 0.12.9 node's own gate
 // refuses any other minor, so a minor bump would cut every installed client off.
 // 11 -> 12: a pair agrees what to open its direct path on, so a native node meets a browser over
-// WebRTC; a WebRTC path's probes name its certificates (`DIRECT_TRANSPORTS_SINCE`).
+// WebRTC; a WebRTC path's probes name its certificates (`DIRECT_TRANSPORTS_SINCE`); a managed
+// pair shares the release of its TURN route (an older peer is released alone, after a wait).
 pub const PATCH_VERSION: u8 = 12;
 
 /// Each end of a pair names the transports it can open a direct path on, and a probe over a

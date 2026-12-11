@@ -75,23 +75,23 @@ await_holding_lock = "warn"
 
 [workspace.dependencies]
 # workspace deps
-citadel_wire = { path = "./citadel_wire", default-features = false, version = "0.15.0" }
-citadel_user = { path = "./citadel_user", default-features = false, version = "0.15.0" }
-citadel_crypt = { path = "./citadel_crypt", default-features = false, version = "0.15.0" }
-citadel_pqcrypto = { path = "./citadel_pqcrypto", default-features = false, version = "0.15.0" }
-citadel_proto = { path = "./citadel_proto", default-features = false, version = "0.15.0" }
-citadel_logging = { path = "./citadel_logging", default-features = false, version = "0.15.0" }
-citadel_io = { path = "./citadel_io", default-features = false, version = "0.15.0" }
-citadel_io_macros = { path = "./citadel_io_macros", version = "0.15.0" }
-citadel_treekem = { path = "./citadel_treekem", default-features = false, version = "0.15.0" }
-citadel_types = { path = "./citadel_types", default-features = false, version = "0.15.0" }
-citadel_negotiation = { path = "./citadel_negotiation", version = "0.15.0" }
-citadel_phrase = { path = "./citadel_phrase", version = "0.15.0" }
-citadel_link = { path = "./citadel_link", version = "0.15.0" }
-citadel_media = { path = "./citadel_media", default-features = false, version = "0.15.0" }
-netbeam = { path = "./netbeam", default-features = false, version = "0.15.0" }
-firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.15.0" }
-async_ip = { path = "./async_ip", default-features = false, version = "0.15.0" }
+citadel_wire = { path = "./citadel_wire", default-features = false, version = "0.15.1" }
+citadel_user = { path = "./citadel_user", default-features = false, version = "0.15.1" }
+citadel_crypt = { path = "./citadel_crypt", default-features = false, version = "0.15.1" }
+citadel_pqcrypto = { path = "./citadel_pqcrypto", default-features = false, version = "0.15.1" }
+citadel_proto = { path = "./citadel_proto", default-features = false, version = "0.15.1" }
+citadel_logging = { path = "./citadel_logging", default-features = false, version = "0.15.1" }
+citadel_io = { path = "./citadel_io", default-features = false, version = "0.15.1" }
+citadel_io_macros = { path = "./citadel_io_macros", version = "0.15.1" }
+citadel_treekem = { path = "./citadel_treekem", default-features = false, version = "0.15.1" }
+citadel_types = { path = "./citadel_types", default-features = false, version = "0.15.1" }
+citadel_negotiation = { path = "./citadel_negotiation", version = "0.15.1" }
+citadel_phrase = { path = "./citadel_phrase", version = "0.15.1" }
+citadel_link = { path = "./citadel_link", version = "0.15.1" }
+citadel_media = { path = "./citadel_media", default-features = false, version = "0.15.1" }
+netbeam = { path = "./netbeam", default-features = false, version = "0.15.1" }
+firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.15.1" }
+async_ip = { path = "./async_ip", default-features = false, version = "0.15.1" }
 
 
 # ordinary deps

@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "async_ip"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "async-trait",
  "auto_impl",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_crypt"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "arrayvec",
  "async-trait",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_io"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bincode",
  "bytes",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_io_macros"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_link"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "citadel_link",
  "citadel_media",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_logging"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_media"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytes",
  "rstest",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_negotiation"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bincode",
  "citadel_io",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_phrase"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "sha256",
  "sha3",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_pqcrypto"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_proto"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_sdk"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_treekem"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "arrayvec",
  "bincode",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_types"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bincode",
  "bytes",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_user"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "async-trait",
  "bincode",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "citadel_wire"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "anyhow",
  "async-trait-with-sync",
@@ -1773,7 +1773,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "firebase-rtdb"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "citadel_io",
  "citadel_logging",
@@ -3088,7 +3088,7 @@ dependencies = [
 
 [[package]]
 name = "netbeam"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "anyhow",
  "async-recursion",

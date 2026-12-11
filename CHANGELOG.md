@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.15.1
+
+Protocol 0.12.12. A 0.15.0 node is admitted; what it cannot do with this version is said
+under each change.
 
 ### Fixed
 
