@@ -19,8 +19,22 @@
   of any, and a refused port is given up at once. Each server's IPv4 and IPv6 addresses are raced the
   same way, so an IPv6-only network reaches it.
 
+- **A browser's offer that reached its peer first was lost**, and that peer then waited for it without
+  limit. Both ends now start once both are listening, and meeting a peer takes at most 30 s.
+
 ### Added
 
+- **A native node and a browser connect to each other directly**, over WebRTC. They could only reach
+  each other through the server before. Both need this version; with an older one on either side the
+  pair stays on the server relay. Two native nodes still use QUIC. The session inside is the same
+  post-quantum one as on every other path, and files between a native node and a browser keep to the
+  server relay.
+- **Each end of a WebRTC path proves it saw the same two certificates**, inside the peers' own
+  encryption, before anything moves onto the path. A server that swapped one while relaying the
+  offers is caught, and the pair stays on the server relay. Two browsers of which one is older than
+  this version connect as before, without that proof.
+- `NodeBuilder::with_direct_transports` names the transports a node opens direct paths on. By default
+  it is all the platform has.
 - `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for
   0.15.0 still compiles. Such a host cannot keep a connection to relays only, so a relay-only pair
   stays on the server relay until it implements the first.

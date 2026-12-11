@@ -38,52 +38,66 @@ pub const UDP_DATACHANNEL_LABEL: &str = "citadel-udp";
 /// channel), so a fixed high id never collides with them.
 pub const UDP_DATACHANNEL_ID: u16 = 101;
 
-/// The certificates the two ends' DTLS is bound to, as `sha-256 AB:CD:…`.
+/// The SHA-256 digests of the certificates the two ends' DTLS is bound to.
 ///
 /// Each end of a connection checks the other's certificate against the description it was given,
 /// so the two ends are who they think only once they have confirmed these to each other.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fingerprints {
-    pub local: String,
-    pub remote: String,
+    pub local: [u8; 32],
+    pub remote: [u8; 32],
 }
 
 impl Fingerprints {
-    /// The fingerprints named by this end's description and the peer's.
+    /// The certificates named by this end's description and the peer's.
     pub fn of(local_sdp: &str, remote_sdp: &str) -> io::Result<Self> {
         Ok(Self {
-            local: fingerprint(local_sdp)?,
-            remote: fingerprint(remote_sdp)?,
+            local: certificate(local_sdp)?,
+            remote: certificate(remote_sdp)?,
         })
     }
 }
 
 /// The one certificate `sdp` names. A description that names several is refused: which of them
 /// the DTLS below would accept is not this code's to guess.
-fn fingerprint(sdp: &str) -> io::Result<String> {
+fn certificate(sdp: &str) -> io::Result<[u8; 32]> {
     let mut named = sdp
         .lines()
-        .filter_map(|line| line.trim_end().strip_prefix("a=fingerprint:"));
+        .filter_map(|line| line.trim_end().strip_prefix("a=fingerprint:"))
+        .map(sha256_digest);
     let refused = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     let first = named
         .next()
-        .ok_or_else(|| refused("the WebRTC description names no certificate"))?;
-    if named.any(|other| !other.eq_ignore_ascii_case(first)) {
+        .ok_or_else(|| refused("the WebRTC description names no certificate"))?
+        .ok_or_else(|| refused("the WebRTC certificate is not named by a SHA-256 digest"))?;
+    if named.any(|other| other != Some(first)) {
         return Err(refused("the WebRTC description names several certificates"));
     }
-    match first.split_once(' ') {
-        Some((hash, digest)) if hash.eq_ignore_ascii_case("sha-256") => {
-            Ok(format!("sha-256 {}", digest.trim().to_ascii_uppercase()))
-        }
-        _ => Err(refused("the WebRTC certificate is not named by SHA-256")),
+    Ok(first)
+}
+
+/// The digest of `sha-256 AB:CD:…`.
+fn sha256_digest(fingerprint: &str) -> Option<[u8; 32]> {
+    let (hash, digest) = fingerprint.split_once(' ')?;
+    if !hash.eq_ignore_ascii_case("sha-256") {
+        return None;
     }
+    let bytes = digest.trim().split(':').map(|byte| {
+        let is_byte = byte.len() == 2 && byte.bytes().all(|digit| digit.is_ascii_hexdigit());
+        is_byte.then(|| u8::from_str_radix(byte, 16).ok())?
+    });
+    bytes.collect::<Option<Vec<u8>>>()?.try_into().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn named(fingerprints: &[&str]) -> String {
+    fn digest(byte: &str) -> String {
+        [byte; 32].join(":")
+    }
+
+    fn named(fingerprints: &[String]) -> String {
         let lines = fingerprints
             .iter()
             .map(|f| format!("a=fingerprint:{f}\r\n"));
@@ -92,19 +106,23 @@ mod tests {
 
     #[test]
     fn a_certificate_is_the_same_however_its_digest_is_written() {
-        let pair = Fingerprints::of(&named(&["sha-256 ab:0C"]), &named(&["SHA-256 AB:0c"]));
-        let pair = pair.unwrap();
-        assert_eq!(pair.local, "sha-256 AB:0C");
-        assert_eq!(pair.local, pair.remote);
+        let lower = named(&[format!("sha-256 {}", digest("ab"))]);
+        let upper = named(&[format!("SHA-256 {}", digest("AB"))]);
+        let pair = Fingerprints::of(&lower, &upper).unwrap();
+        assert_eq!((pair.local, pair.remote), ([0xab; 32], [0xab; 32]));
     }
 
     #[test]
     fn a_description_must_name_exactly_one_certificate_by_sha_256() {
-        let good = named(&["sha-256 AB", "sha-256 AB"]);
+        let ab = format!("sha-256 {}", digest("AB"));
+        let good = named(&[ab.clone(), ab.clone()]);
         for bad in [
             named(&[]),
-            named(&["sha-256 AB", "sha-256 CD"]),
-            named(&["sha-1 AB"]),
+            named(&[ab.clone(), format!("sha-256 {}", digest("CD"))]),
+            named(&[ab.clone(), format!("sha-1 {}", digest("AB"))]),
+            named(&[format!("sha-1 {}", digest("AB"))]),
+            named(&["sha-256 AB:CD".into()]),
+            named(&[format!("sha-256 {}", digest("+B"))]),
         ] {
             assert!(Fingerprints::of(&good, &bad).is_err(), "{bad}");
             assert!(Fingerprints::of(&bad, &good).is_err(), "{bad}");

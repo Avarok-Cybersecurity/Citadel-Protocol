@@ -2,8 +2,8 @@
 //!
 //! Provides the internal interface for UDP communication in the Citadel Protocol.
 //! Trait definitions are available on all platforms. Concrete transports: QUIC unreliable
-//! datagrams (`quic`) and a hole-punched raw socket (`raw`) on native; an unordered WebRTC
-//! DataChannel (`wasm`) in the browser.
+//! datagrams (`quic`), a hole-punched raw socket (`raw`) and an unordered WebRTC channel
+//! (`webrtc`) on native; the browser's own WebRTC channel (`wasm`) there.
 
 use crate::error::NetworkError;
 use crate::macros::ContextRequirements;
@@ -44,6 +44,8 @@ mod quic;
 mod raw;
 #[cfg(target_family = "wasm")]
 mod wasm;
+#[cfg(not(target_family = "wasm"))]
+mod webrtc;
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use native::*;
@@ -51,6 +53,8 @@ pub(crate) use native::*;
 pub use quic::QuicUdpSocketConnector;
 #[cfg(not(target_family = "wasm"))]
 pub use raw::RawUdpSocketConnector;
+#[cfg(not(target_family = "wasm"))]
+pub use webrtc::RtcDatagrams;
 
 #[cfg(target_family = "wasm")]
 pub(crate) use wasm::*;

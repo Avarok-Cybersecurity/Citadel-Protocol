@@ -80,6 +80,7 @@ pub struct NodeBuilder<R: Ratchet = StackedRatchet, T: PlatformOps = DefaultTran
     webtransport: citadel_io::WebTransportSetup,
     injected_listener: Option<T::Listener>,
     link_mode: Option<LinkManagerMode>,
+    direct_transports: citadel_proto::prelude::DirectTransports,
     #[cfg(target_family = "wasm")]
     serverless_config: Option<ServerlessConfig>,
     _ratchet: PhantomData<R>,
@@ -120,6 +121,7 @@ impl<R: Ratchet, T: PlatformOps> Default for NodeBuilder<R, T> {
             webtransport: citadel_io::WebTransportSetup::NONE,
             injected_listener: None,
             link_mode: None,
+            direct_transports: citadel_proto::prelude::DirectTransports::PLATFORM,
             #[cfg(target_family = "wasm")]
             serverless_config: None,
             _ratchet: Default::default(),
@@ -216,6 +218,7 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
             std::mem::replace(&mut self.webtransport, citadel_io::WebTransportSetup::NONE);
         let injected_listener = self.injected_listener.take();
         let link_mode = required_link_mode(self.link_mode.take())?;
+        let direct_transports = self.direct_transports;
         #[cfg(target_family = "wasm")]
         let serverless_config = self.serverless_config.take();
 
@@ -295,6 +298,7 @@ impl<R: Ratchet + ContextRequirements, T: PlatformOps> NodeBuilder<R, T> {
                     webtransport,
                     pre_built_listener,
                     link_mode,
+                    direct_transports,
                 };
 
                 log::trace!(target: "citadel", "[NodeBuilder] Creating KernelExecutor ...");

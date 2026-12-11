@@ -38,7 +38,7 @@ use crate::proto::packet_processor::header_to_response_vconn_type;
 use crate::proto::packet_processor::primary_group_packet::{
     get_orientation_safe_ratchet, get_resp_target_cid_from_header, ordered_channel_cid,
 };
-use crate::proto::{get_preferred_primary_stream, send_with_error_logging};
+use crate::proto::{get_file_primary_stream, send_with_error_logging};
 use citadel_crypt::ratchets::Ratchet;
 use citadel_types::proto::TransferType;
 
@@ -157,7 +157,7 @@ pub fn process_file_packet<R: Ratchet, T: PlatformOps>(
 
                             let preferred_primary_stream = {
                                 let state_container = inner_state!(session.state_container);
-                                return_if_none!(get_preferred_primary_stream(
+                                return_if_none!(get_file_primary_stream(
                                     &header,
                                     session,
                                     &state_container
@@ -268,7 +268,7 @@ pub fn process_file_packet<R: Ratchet, T: PlatformOps>(
                             let session = session.clone();
                             let preferred_primary_stream = {
                                 let state_container = inner_state!(session.state_container);
-                                return_if_none!(get_preferred_primary_stream(
+                                return_if_none!(get_file_primary_stream(
                                     &header,
                                     &session,
                                     &state_container
@@ -414,7 +414,7 @@ pub fn process_file_packet<R: Ratchet, T: PlatformOps>(
 
                             let preferred_primary_stream = {
                                 let state_container = inner_state!(session.state_container);
-                                return_if_none!(get_preferred_primary_stream(
+                                return_if_none!(get_file_primary_stream(
                                     &header,
                                     session,
                                     &state_container

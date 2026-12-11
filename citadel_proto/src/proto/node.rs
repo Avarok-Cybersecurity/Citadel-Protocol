@@ -115,6 +115,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
         webtransport: citadel_io::WebTransportSetup,
         pre_built_listener: Option<T::Listener>,
         link_mode: crate::proto::link::LinkManagerMode,
+        direct_transports: crate::proto::peer::webrtc_path::transports::DirectTransports,
     ) -> io::Result<(
         NodeRemote<R>,
         Pin<Box<dyn RuntimeFuture>>,
@@ -188,6 +189,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelNode<R, T> {
             });
         let session_manager = CitadelSessionManager::new(
             link_mode,
+            direct_transports,
             local_node_type,
             to_kernel.clone(),
             account_manager.clone(),

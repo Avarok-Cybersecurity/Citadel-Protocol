@@ -6,7 +6,7 @@
 //! TLS roots: it reaches every session at build time whatever order the calls came in.
 
 use super::NodeBuilder;
-use crate::prelude::{DirectPathPolicy, PlatformOps, Ratchet};
+use crate::prelude::{DirectPathPolicy, DirectTransports, PlatformOps, Ratchet};
 use citadel_io::{ErrorCode, NetworkError};
 
 impl<R: Ratchet, T: PlatformOps> NodeBuilder<R, T> {
@@ -16,6 +16,15 @@ impl<R: Ratchet, T: PlatformOps> NodeBuilder<R, T> {
     /// timeout.
     pub fn with_direct_path(&mut self, policy: DirectPathPolicy) -> &mut Self {
         self.direct_path = Some(policy);
+        self
+    }
+
+    /// Narrows what this node opens a direct path to a peer on, from all its platform can
+    /// ([`DirectTransports::PLATFORM`]): a native node that names only
+    /// [`DirectTransports::WEBRTC`] meets every peer as a browser would. A pair with none in
+    /// common stays on the server relay.
+    pub fn with_direct_transports(&mut self, transports: DirectTransports) -> &mut Self {
+        self.direct_transports = transports.and(DirectTransports::PLATFORM);
         self
     }
 }

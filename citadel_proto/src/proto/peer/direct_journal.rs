@@ -29,8 +29,7 @@ use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 pub(crate) struct JournaledMessage {
     pub(crate) plaintext: BytesMut,
     pub(crate) security_level: SecurityLevel,
-    /// For the WebRTC route's ack timeout (`peer::direct_probe`); unused natively so far.
-    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    /// For a WebRTC route's ack timeout (`peer::direct_probe`).
     recorded_at: Instant,
 }
 
@@ -59,7 +58,6 @@ impl DirectJournal {
     }
 
     /// How long the longest-waiting unacknowledged message has waited, as of `now`.
-    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) fn oldest_wait(&self, now: Instant) -> Option<Duration> {
         self.unacked
             .values()

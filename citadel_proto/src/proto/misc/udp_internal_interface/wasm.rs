@@ -3,6 +3,7 @@
 
 use super::{UdpSink, UdpSplittable, UdpStream};
 use crate::proto::misc::wasm_rtc_host::{RtcChannel, RtcChannelEvent, RtcChannelSender};
+use crate::proto::peer::webrtc_path::end::DATAGRAM_LEN;
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio::sync::mpsc::UnboundedReceiver;
 use citadel_io::NetworkError;
@@ -12,9 +13,6 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
-
-/// SCTP caps a single DataChannel message; anything at or below this is delivered as one unit.
-pub(crate) const WEBRTC_MAX_DATAGRAM_LEN: usize = u16::MAX as usize;
 
 // `pub` for the same reason as the native variant: it is surfaced by the public `PlatformOps`
 // trait and a crate-private type cannot leak through a public interface (E0446).
@@ -50,7 +48,7 @@ impl UdpSplittableTypes {
     }
 
     pub(crate) fn max_datagram_len(&self) -> Result<usize, NetworkError> {
-        Ok(WEBRTC_MAX_DATAGRAM_LEN)
+        Ok(DATAGRAM_LEN)
     }
 }
 

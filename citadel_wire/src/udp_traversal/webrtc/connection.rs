@@ -1,26 +1,18 @@
-//! The protocol half of a peer connection: str0m's sans-I/O `Rtc`, told what arrived and when,
-//! and asked what to send. Nothing here touches a socket or the clock.
+//! The protocol half of a peer connection: str0m's sans-I/O `Rtc`. No socket or clock is here.
 
 use std::io;
-use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
-use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::channel::ChannelId;
 use str0m::net::{Protocol, Receive, Transmit};
 use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
 
-use super::super::webrtc_types::{
-    RtcChannelKind, RELIABLE_DATACHANNEL_LABEL, UDP_DATACHANNEL_ID, UDP_DATACHANNEL_LABEL,
-};
+use super::super::webrtc_types::{RtcChannelKind, RELIABLE_DATACHANNEL_LABEL};
+use super::early::EarlyDtls;
+use super::limits::{most_buffered, udp_channel, MAX_BUFFERED};
+use super::paths::Arrived;
 use super::route::Route;
-
-/// Room for both channels' unacknowledged data.
-const MAX_BUFFERED: usize = 1024 * 1024;
-/// The reliable channel's share, so a file or a burst of messages leaves room for a call.
-const MAX_BUFFERED_RELIABLE: usize = 512 * 1024;
-/// Past this, a datagram would only arrive late: it is refused, and its sender sheds it.
-const MAX_BUFFERED_UNRELIABLE: usize = 64 * 1024;
 
 /// How long the peer may be out of reach, on every path, before the connection is over: a phone
 /// changing networks is back within it, and one that vanished would otherwise be waited for.
@@ -45,20 +37,11 @@ pub(super) struct Connection {
     now: Instant,
     /// Since when no path to the peer has answered.
     lost: Option<Instant>,
+    early: EarlyDtls,
 }
 
 pub(super) fn failed(what: &str, err: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("{what}: {err}"))
-}
-
-fn udp_channel() -> ChannelConfig {
-    ChannelConfig {
-        label: UDP_DATACHANNEL_LABEL.into(),
-        ordered: false,
-        reliability: Reliability::MaxRetransmits { retransmits: 0 },
-        negotiated: Some(UDP_DATACHANNEL_ID),
-        ..ChannelConfig::default()
-    }
 }
 
 impl Connection {
@@ -79,6 +62,7 @@ impl Connection {
             route,
             now,
             lost: None,
+            early: EarlyDtls::default(),
         }
     }
 
@@ -122,33 +106,50 @@ impl Connection {
         }
     }
 
-    pub(super) fn receive(
-        &mut self,
-        now: Instant,
-        source: SocketAddr,
-        destination: SocketAddr,
-        datagram: &[u8],
-    ) {
+    /// Anything can reach an open port; what does not parse, or is not this peer's, is dropped.
+    pub(super) fn receive(&mut self, now: Instant, datagram: Arrived) {
         self.now = now;
-        // Anything can reach an open port; what does not parse, or is not this peer's, is dropped.
-        let Ok(contents) = datagram.try_into() else {
+        if self.is_peers(&datagram) {
+            self.handle(&datagram);
+        } else if !self.rtc.is_connected() {
+            self.early.hold(datagram);
+        }
+    }
+
+    fn input<'a>(&self, datagram: &'a Arrived) -> Option<Input<'a>> {
+        let receive = Receive {
+            proto: Protocol::Udp,
+            source: datagram.from,
+            destination: datagram.to,
+            contents: datagram.bytes.as_slice().try_into().ok()?,
+        };
+        Some(Input::Receive(self.now, receive))
+    }
+
+    fn is_peers(&self, datagram: &Arrived) -> bool {
+        self.input(datagram)
+            .is_some_and(|input| self.rtc.accepts(&input))
+    }
+
+    fn handle(&mut self, datagram: &Arrived) {
+        let Some(input) = self.input(datagram) else {
             return;
         };
-        let input = Input::Receive(
-            now,
-            Receive {
-                proto: Protocol::Udp,
-                source,
-                destination,
-                contents,
-            },
-        );
-        if !self.rtc.accepts(&input) {
-            return;
-        }
         if let Err(err) = self.rtc.handle_input(input) {
-            log::warn!(target: "citadel", "[WebRTC] a datagram from {source} was refused: {err}");
+            log::warn!(target: "citadel", "[WebRTC] a datagram from {} was refused: {err}", datagram.from);
         }
+    }
+
+    /// Handles a message that came before its sender was known to be the peer, if it now is.
+    fn handle_early(&mut self) -> bool {
+        if self.rtc.is_connected() {
+            self.early.forget();
+            return false;
+        }
+        let mut early = std::mem::take(&mut self.early);
+        let found = early.take(|datagram| self.is_peers(datagram));
+        self.early = early;
+        found.inspect(|datagram| self.handle(datagram)).is_some()
     }
 
     pub(super) fn tick(&mut self, now: Instant) -> io::Result<()> {
@@ -173,15 +174,11 @@ impl Connection {
 
     /// Queues one message; `false` when the channel holds as much as it should already.
     pub(super) fn send(&mut self, kind: RtcChannelKind, message: &[u8]) -> io::Result<bool> {
-        let limit = match kind {
-            RtcChannelKind::Reliable => MAX_BUFFERED_RELIABLE,
-            RtcChannelKind::Unreliable => MAX_BUFFERED_UNRELIABLE,
-        };
         let mut channel = self
             .id(kind)
             .and_then(|id| self.rtc.channel(id))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "the channel is closed"))?;
-        if channel.buffered_amount() + message.len() > limit {
+        if channel.buffered_amount() + message.len() > most_buffered(kind) {
             return Ok(false);
         }
         channel
@@ -214,6 +211,7 @@ impl Connection {
                 .poll_output()
                 .map_err(|e| failed("the WebRTC connection", e))?;
             match output {
+                Output::Timeout(_) if self.handle_early() => {}
                 Output::Timeout(at) => return Ok(Step::Wait(at)),
                 Output::Transmit(transmit) => {
                     self.route.sent(&transmit);
@@ -246,3 +244,7 @@ impl Connection {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "connection_tests.rs"]
+mod tests;

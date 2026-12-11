@@ -79,6 +79,9 @@ struct PathShared {
     /// Which classes of traffic each path may carry, set from the stamped plan before the
     /// channel reaches the application.
     gates: watch::Sender<super::class_gates::ClassGates>,
+    /// Whether files keep to the server relay whatever path the rest takes: a browser and a
+    /// native node carry them there, not on the WebRTC channel their calls share.
+    files_on_relay: AtomicBool,
 }
 
 impl P2pPathCell {
@@ -98,6 +101,7 @@ impl P2pPathCell {
             outcomes: watch::channel(None).0,
             bytes: Default::default(),
             gates: watch::Sender::new(super::class_gates::ClassGates::OPEN),
+            files_on_relay: AtomicBool::new(false),
         }))
     }
 
@@ -145,14 +149,28 @@ impl P2pPathCell {
         *self.0.gates.borrow()
     }
 
-    /// Whether the path traffic takes right now may carry `class`.
+    /// The path `class` takes right now.
+    pub fn path_of(&self, class: citadel_types::proto::PathClass) -> P2pPath {
+        let on_relay = class == citadel_types::proto::PathClass::File
+            && self.0.files_on_relay.load(Ordering::SeqCst);
+        match on_relay {
+            true => P2pPath::ServerRelay,
+            false => self.get(),
+        }
+    }
+
+    pub(crate) fn keep_files_on_relay(&self) {
+        self.0.files_on_relay.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the path `class` takes right now may carry it.
     pub fn permits(&self, class: citadel_types::proto::PathClass) -> bool {
-        self.class_gates().permits(self.get(), class)
+        self.class_gates().permits(self.path_of(class), class)
     }
 
     /// `Ok` when the current path may carry `class`, else the typed refusal.
     pub fn check(&self, class: citadel_types::proto::PathClass) -> Result<(), NetworkError> {
-        let path = self.get();
+        let path = self.path_of(class);
         if self.class_gates().permits(path, class) {
             Ok(())
         } else {

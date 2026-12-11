@@ -1,10 +1,6 @@
 //! Kernel Executor Implementation
 //!
-//! This module provides the runtime execution environment for the Citadel Protocol kernel.
-//! It manages concurrent operations, handles protocol message routing, and coordinates
-//! between different components of the system.
-//!
-//! # Features
+//! The runtime execution environment for the Citadel Protocol kernel:
 //!
 //! - Asynchronous task execution
 //! - Configurable concurrency limits
@@ -101,6 +97,7 @@ impl<K: NetKernel<R>, R: Ratchet> KernelExecutor<K, R> {
             webtransport,
             pre_built_listener,
             link_mode,
+            direct_transports,
         } = args;
         let (server_to_kernel_tx, server_to_kernel_rx) = unbounded();
         let (server_shutdown_alerter_tx, server_shutdown_alerter_rx) =
@@ -124,6 +121,7 @@ impl<K: NetKernel<R>, R: Ratchet> KernelExecutor<K, R> {
             webtransport,
             pre_built_listener,
             link_mode,
+            direct_transports,
         )
         .await
         .map_err(NetworkError::from)?;

@@ -12,11 +12,13 @@
 mod channel;
 mod connection;
 mod driver;
+mod early;
 mod gather;
+mod limits;
 mod paths;
 mod peer;
 mod route;
 
 pub use channel::RtcChannel;
-pub use gather::{RelaySource, RtcReach};
+pub use gather::{local_ips, RelaySource, RtcReach};
 pub use peer::{RtcLink, RtcPeer, RtcPeerSpec};

@@ -600,6 +600,7 @@ pub mod prelude {
         wasm_stream_wt::WasmWebTransportStream,
     };
     pub use crate::proto::peer::direct_probe::{DirectPathPolicy, PRODUCTION_DIRECT_PATH_POLICY};
+    pub use crate::proto::peer::webrtc_path::transports::DirectTransports;
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 

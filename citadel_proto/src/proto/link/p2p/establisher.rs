@@ -21,7 +21,7 @@ use super::direct::{open_direct_path, DirectStage};
 use super::failure::link_failure;
 use super::handles::{OpenedRoute, P2pChannel, P2pPath, P2pSeal, P2pTarget};
 use super::wrap::wrap_p2p_stream;
-use crate::proto::misc::native_io_platform::generate_hole_punch_crypt_container;
+use crate::proto::misc::hole_punch_crypt::generate_hole_punch_crypt_container;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::peer::coordination::RETRY_RENDEZVOUS;
 use crate::proto::peer::turn_p2p::open_relayed_path;

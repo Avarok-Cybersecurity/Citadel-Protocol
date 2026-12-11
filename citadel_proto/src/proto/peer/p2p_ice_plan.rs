@@ -1,5 +1,5 @@
-//! What a browser's ICE agent is told to do for one P2P attempt, from the attempt's
-//! [`P2pPlan`]. A browser runs the hole punch and the TURN relay as one exchange, so the plan's
+//! What an ICE agent is told to do for one P2P attempt over WebRTC, from the attempt's
+//! [`P2pPlan`]. ICE runs the hole punch and the TURN relay as one exchange, so the plan's
 //! steps become one set of relays and one rule: may it connect directly at all.
 //! Pure: no I/O, no clock.
 
@@ -13,7 +13,7 @@ use super::p2p_plan::{P2pPlan, PlanStep};
 /// The ICE exchange of one attempt.
 #[derive(Clone, Debug)]
 pub(crate) struct IcePlan {
-    /// Relays with unexpired credentials, in configured order. A browser tries them all at once.
+    /// Relays with unexpired credentials, in configured order. ICE tries them all at once.
     pub(crate) relays: Vec<TurnServerCredential>,
     /// Only relayed candidates may be gathered: the peer must never learn this one's addresses.
     pub(crate) relay_only: bool,

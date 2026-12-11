@@ -7,6 +7,7 @@ use str0m::net::Transmit;
 use str0m::{Candidate, CandidateKind};
 
 use super::super::webrtc_types::RtcRoute;
+use super::early::is_dtls;
 
 #[derive(Default)]
 pub(super) struct Route {
@@ -29,10 +30,9 @@ impl Route {
         }
     }
 
-    /// ICE checks every pair; DTLS goes over the chosen one alone (its records start with 20 to
-    /// 63, RFC 7983 section 7).
+    /// ICE checks every pair; DTLS goes over the chosen one alone.
     pub(super) fn sent(&mut self, transmit: &Transmit) {
-        if matches!(transmit.contents.first(), Some(20..=63)) {
+        if is_dtls(&transmit.contents) {
             self.chosen = Some((transmit.source, transmit.destination));
         }
     }

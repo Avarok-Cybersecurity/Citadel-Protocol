@@ -1,6 +1,6 @@
 //! Who owns a browser node's WebRTC objects.
 //!
-//! The P2P hole punch (`wasm_p2p_signaling.rs`) and the streams it yields speak only to an
+//! The P2P hole punch (`peer::webrtc_path`) and the streams it yields speak only to an
 //! [`RtcHost`]; none of them touch `RTCPeerConnection` themselves. That separation is what lets
 //! a node run where the browser offers no WebRTC: in a dedicated Worker, `RTCPeerConnection`
 //! does not exist, so the in-page agent's host forwards each call to the page that owns the
@@ -18,15 +18,8 @@ use citadel_io::tokio::sync::mpsc::UnboundedReceiver;
 use futures::future::LocalBoxFuture;
 
 pub use super::wasm_io::IceServerConfig;
-pub use crate::proto::peer::peer_crypt::IceCandidateData;
+pub use crate::proto::peer::webrtc_path::end::SessionDescription;
 pub use citadel_wire::udp_traversal::webrtc_types::{RtcChannelKind, RtcRole, RtcRoute};
-
-/// One side of the SDP exchange: the description and every ICE candidate gathered for it.
-#[derive(Clone, Debug)]
-pub struct SessionDescription {
-    pub sdp: String,
-    pub ice_candidates: Vec<IceCandidateData>,
-}
 
 /// What a peer connection is opened with.
 #[derive(Clone, Debug)]

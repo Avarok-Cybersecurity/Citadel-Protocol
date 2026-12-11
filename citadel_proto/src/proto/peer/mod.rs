@@ -119,9 +119,7 @@ pub mod p2p_outcome;
 pub(crate) mod p2p_outcome_context;
 
 pub(crate) mod direct_journal;
-/// Whether a direct route has earned, and keeps, the connection's traffic. Only the WebRTC route
-/// (wasm) is probed so far, so natively parts of it are unused.
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+/// Whether a WebRTC route has earned, and keeps, the connection's traffic.
 pub mod direct_probe;
 pub(crate) mod direct_probe_link;
 
@@ -129,9 +127,9 @@ pub(crate) mod direct_route;
 pub(crate) mod disconnect_request;
 pub(crate) mod pair_role;
 
-/// Only a browser node runs its attempts through an ICE agent.
-#[cfg(any(test, target_family = "wasm"))]
 pub(crate) mod p2p_ice_plan;
+
+pub mod webrtc_path;
 
 pub(crate) mod p2p_campaign;
 

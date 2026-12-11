@@ -1735,9 +1735,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     virtual_path,
                     delete_on_pull,
                 )?;
-                let primary_stream = endpoint_container
-                    .get_direct_p2p_primary_stream()
-                    .unwrap_or_else(|| self.to_primary_stream.as_ref().unwrap());
+                let primary_stream = state_container
+                    .get_file_stream(target_cid)
+                    .ok_or_else(|| error!(ErrorCode::SessionConnectionUnavailable))?;
                 primary_stream
                     .unbounded_send(packet)
                     .map_err(|err| NetworkError::generic(err.to_string()))
@@ -1795,9 +1795,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     target_cid,
                     virtual_path,
                 )?;
-                let primary_stream = endpoint_container
-                    .get_direct_p2p_primary_stream()
-                    .unwrap_or_else(|| self.to_primary_stream.as_ref().unwrap());
+                let primary_stream = state_container
+                    .get_file_stream(target_cid)
+                    .ok_or_else(|| error!(ErrorCode::SessionConnectionUnavailable))?;
                 primary_stream
                     .unbounded_send(packet)
                     .map_err(|err| NetworkError::generic(err.to_string()))
@@ -2002,7 +2002,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         .unwrap();
 
                     let preferred_primary_stream = state_container
-                        .get_preferred_stream(target_cid)
+                        .get_file_stream(target_cid)
                         .ok_or_else(|| error!(ErrorCode::SessionConnectionUnavailable))?
                         .clone();
 

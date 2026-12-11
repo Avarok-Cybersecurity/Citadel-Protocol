@@ -110,8 +110,7 @@ impl Driver {
     }
 
     fn take(&mut self, arrived: Arrived) {
-        self.connection
-            .receive(Instant::now(), arrived.from, arrived.to, &arrived.bytes);
+        self.connection.receive(Instant::now(), arrived);
     }
 
     /// Does everything the connection wants done now.

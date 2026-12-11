@@ -7,8 +7,19 @@
 /// how many descriptors were replaced.
 #[cfg(unix)]
 pub fn kill_udp_socket(addr: std::net::SocketAddr) -> usize {
+    kill_udp_sockets(addr.ip(), |bound| bound.port() == addr.port())
+}
+
+/// [`kill_udp_socket`] for every UDP socket bound to `ip` itself, whatever its port.
+#[cfg(unix)]
+pub fn kill_udp_sockets_at(ip: std::net::IpAddr) -> usize {
+    kill_udp_sockets(ip, |bound| bound.ip() == ip)
+}
+
+#[cfg(unix)]
+fn kill_udp_sockets(ip: std::net::IpAddr, chosen: impl Fn(std::net::SocketAddr) -> bool) -> usize {
     use std::mem::{size_of, zeroed};
-    let family = if addr.is_ipv4() {
+    let family = if ip.is_ipv4() {
         libc::AF_INET
     } else {
         libc::AF_INET6
@@ -46,17 +57,20 @@ pub fn kill_udp_socket(addr: std::net::SocketAddr) -> usize {
             {
                 continue;
             }
-            let port = if family == libc::AF_INET {
-                (*(&storage as *const _ as *const libc::sockaddr_in)).sin_port
+            chosen(if family == libc::AF_INET {
+                let bound = &*(&storage as *const _ as *const libc::sockaddr_in);
+                let ip = std::net::Ipv4Addr::from(u32::from_be(bound.sin_addr.s_addr));
+                std::net::SocketAddr::new(ip.into(), u16::from_be(bound.sin_port))
             } else {
-                (*(&storage as *const _ as *const libc::sockaddr_in6)).sin6_port
-            };
-            u16::from_be(port) == addr.port()
+                let bound = &*(&storage as *const _ as *const libc::sockaddr_in6);
+                let ip = std::net::Ipv6Addr::from(bound.sin6_addr.s6_addr);
+                std::net::SocketAddr::new(ip.into(), u16::from_be(bound.sin6_port))
+            })
         };
         if !bound_here {
             continue;
         }
-        let bind_to = std::net::SocketAddr::new(addr.ip(), 0);
+        let bind_to = std::net::SocketAddr::new(ip, 0);
         let replacement = std::net::UdpSocket::bind(bind_to).expect("replacement socket");
         replacement.set_nonblocking(true).unwrap();
         use std::os::fd::AsRawFd;

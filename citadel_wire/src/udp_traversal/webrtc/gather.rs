@@ -5,6 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use citadel_io::time::{timeout, Duration};
 use citadel_io::tokio::net::UdpSocket;
 use str0m::Candidate;
 
@@ -16,6 +17,9 @@ use crate::stun_servers::StunServers;
 use crate::udp_traversal::turn_relay::{
     allocate_first, TransportOrder, TurnAllocation, TurnServerCredential,
 };
+
+/// How long an end with addresses of its own waits for a relay as well: what a browser waits.
+const RELAY_PATIENCE: Duration = Duration::from_secs(4);
 
 /// The TURN servers a relayed path may use, and the TLS their `turns:` forms are checked with.
 #[derive(Clone)]
@@ -36,6 +40,16 @@ pub enum RtcReach {
         stun_servers: StunServers,
         relay: Option<RelaySource>,
     },
+}
+
+/// This device's addresses a peer may reach it at: the one it sends from in each IP family.
+pub async fn local_ips() -> Vec<IpAddr> {
+    let (v4, v6) = futures::future::join(
+        async_ip::get_internal_ip(false),
+        async_ip::get_internal_ip(true),
+    )
+    .await;
+    v4.into_iter().chain(v6).collect()
 }
 
 async fn allocate(relay: RelaySource) -> io::Result<TurnAllocation> {
@@ -92,7 +106,11 @@ pub(super) async fn gather(reach: RtcReach) -> io::Result<(Paths, Vec<Candidate>
         futures::future::join_all(local_ips.iter().map(|ip| listen(*ip, &stun_servers)));
     let allocating = async {
         match relay {
-            Some(relay) => Some(allocate(relay).await),
+            Some(relay) => Some(
+                timeout(RELAY_PATIENCE, allocate(relay))
+                    .await
+                    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
+            ),
             None => None,
         }
     };

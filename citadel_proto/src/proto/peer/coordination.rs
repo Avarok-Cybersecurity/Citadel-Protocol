@@ -21,3 +21,7 @@ pub(crate) const RETRY_RENDEZVOUS: Topic = Topic::new(0x5032_0003);
 pub(crate) const PARKED: Topic = Topic::new(0x5032_0004);
 /// Waiting, on a direct route, for either side to lose it.
 pub(crate) const PATH_LOST: Topic = Topic::new(0x5032_0005);
+/// Each end's direct transports (`webrtc_path::transports`), once per pair.
+pub(crate) const DIRECT_TRANSPORTS: Topic = Topic::new(0x5032_0006);
+/// Both ends of a WebRTC attempt listen for the other's description.
+pub(crate) const WEBRTC_READY: Topic = Topic::new(0x5032_0007);
