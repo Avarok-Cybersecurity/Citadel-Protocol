@@ -64,6 +64,30 @@ async fn a_deleted_accounts_virtual_filesystem_is_removed() {
     assert!(b_kept, "deleting one account removed another's files");
 }
 
+/// The files the account received, and what is left of one that was still coming in.
+#[tokio::test]
+async fn the_files_a_deleted_account_received_are_removed() {
+    let dir = fresh_dir("deleted_account_received");
+    let mgr = manager(file_backend(&dir), cheap_argon()).await;
+    let (a, _) = register(&mgr, "deleted_received_a", "password123").await;
+    let (b, _) = register(&mgr, "deleted_received_b", "password123").await;
+    let received = |cid: u64| dir.join("transfers").join(cid.to_string());
+    for cid in [a, b] {
+        std::fs::create_dir_all(received(cid)).unwrap();
+        std::fs::write(received(cid).join("photo.png"), b"whole").unwrap();
+        std::fs::write(received(cid).join("0123.cnactmp"), b"half").unwrap();
+    }
+
+    mgr.delete_client_by_cid(a).await.unwrap();
+    let (a_left, b_kept) = (received(a).exists(), received(b).join("photo.png").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !a_left,
+        "the deleted account's received files are still there"
+    );
+    assert!(b_kept, "deleting one account removed another's files");
+}
+
 #[tokio::test]
 async fn values_stored_about_a_deleted_account_are_dropped() {
     let mgr = manager(BackendType::InMemory, cheap_argon()).await;

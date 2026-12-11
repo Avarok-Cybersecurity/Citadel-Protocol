@@ -131,6 +131,7 @@ mod crossed_redials_after_a_refused_exchange_connect;
 mod deliberate_drop_is_not_a_lost_link;
 mod each_connection_chooses_its_certificate_check;
 mod ephemeral_groups;
+mod files_sent_from_a_store;
 mod group_broadcasts_have_one_order;
 mod group_closes_when_its_last_member_leaves;
 mod group_end_closes_it_for_everyone;

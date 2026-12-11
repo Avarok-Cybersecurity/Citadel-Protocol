@@ -1,22 +1,17 @@
 //! [`FileIO`] over IndexedDB, for a browser without a writable Origin Private File System.
 //!
-//! One object store holds every file: the key is the file's path (`paths::key`), the value its
-//! bytes. Directories are implicit, as in an object store: a directory exists while a file under
-//! it does. Every write is one transaction, and a call returns only once it has committed, so a
-//! page killed mid-write leaves the previous value.
+//! How files lie in the database is `idb_db`. Directories are implicit, as in an object store: a
+//! directory exists while a file under it does. Every write is one transaction, and a call
+//! returns only once it has committed, so a page killed mid-write leaves the previous file.
 
+use super::idb_db as db;
+use super::idb_manifest::{Manifest, Stored, CHUNK};
 use super::js::{self, fail, local};
 use super::paths;
-use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
+use crate::backend::file_io::{partial_write_name, AsyncStreamWriter, DirEntry, FileIO, FileStat};
 use crate::misc::AccountError;
 use async_trait::async_trait;
-use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{IdbDatabase, IdbKeyRange, IdbObjectStore, IdbTransactionMode};
-
-const STORE: &str = "files";
-const VERSION: u32 = 1;
-/// Above every character a path segment holds, so `[prefix, prefix + HIGH)` spans a directory.
-const HIGH: char = '\u{10FFFF}';
+use wasm_bindgen::JsValue;
 
 /// The IndexedDB database `name`, holding the files of one store.
 pub struct IdbFileIO {
@@ -29,90 +24,49 @@ impl IdbFileIO {
     }
 }
 
-async fn open(name: &str) -> Result<IdbDatabase, JsValue> {
-    let request = js::idb_factory()?.open_with_u32(name, VERSION)?;
-    let upgrading = request.clone();
-    let on_upgrade = wasm_bindgen::closure::Closure::once_into_js(move |_: web_sys::Event| {
-        if let Ok(db) = upgrading
-            .result()
-            .and_then(|db| db.dyn_into::<IdbDatabase>())
-        {
-            if !db.object_store_names().contains(STORE) {
-                let _ = db.create_object_store(STORE);
-            }
+async fn read(name: &str, key: String) -> Result<Option<Vec<u8>>, JsValue> {
+    match db::get(name, &key).await? {
+        None => Ok(None),
+        Some(Stored::Whole(bytes)) => Ok(Some(bytes.to_vec())),
+        Some(Stored::Chunked(manifest)) => {
+            let len = usize::try_from(manifest.len)
+                .map_err(|_| JsValue::from_str("the file is too large to read whole"))?;
+            db::read_chunks(name, &manifest, 0, len).await.map(Some)
         }
-    });
-    request.set_onupgradeneeded(Some(on_upgrade.unchecked_ref()));
-    js::request(&request).await?.dyn_into()
-}
-
-fn store(
-    db: &IdbDatabase,
-    mode: IdbTransactionMode,
-) -> Result<(web_sys::IdbTransaction, IdbObjectStore), JsValue> {
-    let tx = db.transaction_with_str_and_mode(STORE, mode)?;
-    let store = tx.object_store(STORE)?;
-    Ok((tx, store))
-}
-
-/// The keys of every file under the directory `prefix` (all files for the root).
-fn under(prefix: &str) -> Result<Option<IdbKeyRange>, JsValue> {
-    match prefix.is_empty() {
-        true => Ok(None),
-        false => IdbKeyRange::bound(
-            &JsValue::from_str(prefix),
-            &JsValue::from_str(&format!("{prefix}{HIGH}")),
-        )
-        .map(Some),
     }
 }
 
-async fn put(name: &str, key: String, data: &[u8]) -> Result<(), JsValue> {
-    let db = open(name).await?;
-    let (tx, store) = store(&db, IdbTransactionMode::Readwrite)?;
-    let value = js_sys::Uint8Array::from(data);
-    let _put = store.put_with_key(&value, &JsValue::from_str(&key))?;
-    let done = js::committed(&tx).await;
-    db.close();
-    done
-}
-
-async fn get(name: &str, key: String) -> Result<Option<Vec<u8>>, JsValue> {
-    let db = open(name).await?;
-    let (_tx, store) = store(&db, IdbTransactionMode::Readonly)?;
-    let value = js::request(&store.get(&JsValue::from_str(&key))?).await;
-    db.close();
-    let value = value?;
-    match value.is_undefined() {
-        true => Ok(None),
-        false => Ok(Some(js_sys::Uint8Array::new(&value).to_vec())),
+async fn read_range(
+    name: &str,
+    key: String,
+    offset: u64,
+    len: usize,
+) -> Result<Option<Vec<u8>>, JsValue> {
+    match db::get(name, &key).await? {
+        None => Ok(None),
+        Some(Stored::Whole(bytes)) => {
+            let from = u32::try_from(offset).unwrap_or(u32::MAX);
+            let to = offset.saturating_add(len as u64);
+            let to = u32::try_from(to).unwrap_or(u32::MAX);
+            Ok(Some(bytes.subarray(from, to).to_vec()))
+        }
+        Some(Stored::Chunked(manifest)) => db::read_chunks(name, &manifest, offset, len)
+            .await
+            .map(Some),
     }
 }
 
-/// Deletes `key` itself, and everything under it when `prefix` is given.
-async fn delete(name: &str, key: String, prefix: Option<String>) -> Result<(), JsValue> {
-    let db = open(name).await?;
-    let (tx, store) = store(&db, IdbTransactionMode::Readwrite)?;
-    let _file = store.delete(&JsValue::from_str(&key))?;
-    if let Some(range) = prefix.as_deref().map(under).transpose()?.flatten() {
-        let _under = store.delete(&range)?;
-    }
-    let done = js::committed(&tx).await;
-    db.close();
-    done
-}
-
-async fn keys(name: &str, prefix: &str) -> Result<Vec<String>, JsValue> {
-    let db = open(name).await?;
-    let (_tx, store) = store(&db, IdbTransactionMode::Readonly)?;
-    let request = match under(prefix)? {
-        Some(range) => store.get_all_keys_with_key(&range)?,
-        None => store.get_all_keys()?,
-    };
-    let found = js::request(&request).await;
-    db.close();
-    let found: js_sys::Array = found?.dyn_into()?;
-    Ok(found.iter().filter_map(|key| key.as_string()).collect())
+async fn stat(name: &str, key: String) -> Result<Option<FileStat>, JsValue> {
+    Ok(db::get(name, &key).await?.map(|stored| match stored {
+        Stored::Whole(bytes) => FileStat {
+            len: u64::from(bytes.length()),
+            modified_ms: None,
+        },
+        Stored::Chunked(manifest) => FileStat {
+            len: manifest.len,
+            modified_ms: Some(manifest.modified_ms),
+        },
+    }))
 }
 
 fn not_found(path: &str) -> AccountError {
@@ -128,14 +82,14 @@ impl FileIO for IdbFileIO {
 
     async fn write_file(&self, path: &str, data: &[u8]) -> Result<(), AccountError> {
         let key = paths::key(path)?;
-        local(put(&self.name, key, data))
+        local(db::put_whole(&self.name, key, data))
             .await
             .map_err(|e| fail("write", path, e))
     }
 
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, AccountError> {
         let key = paths::key(path)?;
-        local(get(&self.name, key))
+        local(read(&self.name, key))
             .await
             .map_err(|e| fail("read", path, e))?
             .ok_or_else(|| not_found(path))
@@ -143,64 +97,138 @@ impl FileIO for IdbFileIO {
 
     async fn remove_file(&self, path: &str) -> Result<(), AccountError> {
         let key = paths::key(path)?;
-        local(delete(&self.name, key, None))
+        local(db::delete(&self.name, key, None))
             .await
             .map_err(|e| fail("remove", path, e))
     }
 
     async fn remove_dir_all(&self, path: &str) -> Result<(), AccountError> {
         let (key, prefix) = (paths::key(path)?, paths::dir_prefix(path)?);
-        local(delete(&self.name, key, Some(prefix)))
+        local(db::delete(&self.name, key, Some(prefix)))
             .await
             .map_err(|e| fail("remove dir", path, e))
     }
 
     async fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>, AccountError> {
         let prefix = paths::dir_prefix(path)?;
-        let keys = local(keys(&self.name, &prefix))
+        let keys = local(db::keys(&self.name, &prefix))
             .await
             .map_err(|e| fail("list", path, e))?;
         paths::children(path, keys.iter().map(String::as_str))
     }
 
-    /// IndexedDB has no partial write: the chunks are gathered, and stored as one value on
-    /// `finish`, so a stream cut short stores nothing.
     async fn create_streaming_writer(
         &self,
         path: &str,
     ) -> Result<Box<dyn AsyncStreamWriter>, AccountError> {
+        let key = paths::key(path)?;
+        let partial = match key.rsplit_once('/') {
+            Some((dir, _name)) => format!("{dir}/{}", partial_write_name()),
+            None => partial_write_name(),
+        };
+        let manifest = Manifest::begin();
+        // First, so the chunks of a write cut short are found by the name of its partial file.
+        local(db::put_manifest(&self.name, &partial, None, &manifest))
+            .await
+            .map_err(|e| fail("open for writing", path, e))?;
         Ok(Box::new(IdbStream {
             name: self.name.clone(),
             path: path.to_string(),
-            key: paths::key(path)?,
-            gathered: Vec::new(),
+            key,
+            partial,
+            manifest,
+            unwritten: Vec::new(),
         }))
+    }
+
+    async fn stat(&self, path: &str) -> Result<FileStat, AccountError> {
+        let key = paths::key(path)?;
+        local(stat(&self.name, key))
+            .await
+            .map_err(|e| fail("stat", path, e))?
+            .ok_or_else(|| not_found(path))
+    }
+
+    async fn read_range(
+        &self,
+        path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, AccountError> {
+        let key = paths::key(path)?;
+        local(read_range(&self.name, key, offset, len))
+            .await
+            .map_err(|e| fail("read", path, e))?
+            .ok_or_else(|| not_found(path))
+    }
+
+    async fn available_bytes(&self) -> Result<Option<u64>, AccountError> {
+        local(js::available_bytes())
+            .await
+            .map_err(|e| fail("estimate", "", e))
     }
 }
 
+/// A file being written: its chunks are stored as they fill, under a manifest at `partial`.
 struct IdbStream {
     name: String,
     path: String,
     key: String,
-    gathered: Vec<u8>,
+    partial: String,
+    /// `len` counts the bytes stored, which are whole chunks until `finish`.
+    manifest: Manifest,
+    unwritten: Vec<u8>,
+}
+
+impl IdbStream {
+    /// Stores the first `len` unwritten bytes.
+    async fn store(&mut self, len: usize) -> Result<(), AccountError> {
+        if len == 0 {
+            return Ok(());
+        }
+        let first = self.manifest.len / CHUNK as u64;
+        local(db::put_chunks(
+            &self.name,
+            &self.manifest,
+            first,
+            &self.unwritten[..len],
+        ))
+        .await
+        .map_err(|e| fail("write", &self.path, e))?;
+        let _stored = self.unwritten.drain(..len);
+        self.manifest.len += len as u64;
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl AsyncStreamWriter for IdbStream {
     async fn write_chunk(&mut self, data: &[u8]) -> Result<(), AccountError> {
-        self.gathered.extend_from_slice(data);
-        Ok(())
+        self.unwritten.extend_from_slice(data);
+        self.store(self.unwritten.len() / CHUNK * CHUNK).await
     }
 
-    async fn finish(self: Box<Self>) -> Result<(), AccountError> {
+    async fn finish(mut self: Box<Self>) -> Result<(), AccountError> {
+        self.store(self.unwritten.len()).await?;
+        local(db::put_manifest(
+            &self.name,
+            &self.key,
+            Some(&self.partial),
+            &self.manifest,
+        ))
+        .await
+        .map_err(|e| fail("close", &self.path, e))
+    }
+
+    async fn abort(self: Box<Self>) -> Result<(), AccountError> {
         let IdbStream {
             name,
             path,
-            key,
-            gathered,
+            partial,
+            ..
         } = *self;
-        local(put(&name, key, &gathered))
+        local(db::delete(&name, partial, None))
             .await
-            .map_err(|e| fail("write", &path, e))
+            .map_err(|e| fail("give up", &path, e))
     }
 }

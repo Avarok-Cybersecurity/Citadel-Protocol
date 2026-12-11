@@ -33,6 +33,7 @@ use std::pin::Pin;
 use tokio::sync::mpsc::Sender as GroupChanneler;
 use tokio::sync::oneshot::Receiver;
 
+use super::async_source::AsyncObjectStream;
 use crate::packet_vector::PacketVector;
 use crate::ratchets::entropy_bank::EntropyBank;
 use crate::revfs_seal::RevfsKey;
@@ -97,6 +98,11 @@ pub trait ObjectSource: Send + Sync + 'static {
     /// encrypted group by group, which decrypts only in the groups it was encrypted in; any
     /// other source may be split as the sender chooses.
     fn required_group_size(&self) -> Option<usize> {
+        None
+    }
+    /// The object as an asynchronous stream, for a source that cannot read where it is called.
+    /// `None` for every other source, which is read through [`Self::try_get_stream`].
+    fn try_get_async_stream(&mut self) -> Option<Result<Box<dyn AsyncObjectStream>, CryptError>> {
         None
     }
 }
@@ -236,8 +242,11 @@ pub fn scramble_encrypt_source<
         ));
     }
     let path = source.path();
-    let source = source.try_get_stream()?;
-    let object_len = source
+    let opened = match source.try_get_async_stream() {
+        Some(stream) => Opened::Async(stream?),
+        None => Opened::Blocking(source.try_get_stream()?),
+    };
+    let object_len = opened
         .length()
         .map_err(|err| CryptError::encrypt(err.to_string()))? as usize;
     log::trace!(target: "citadel", "Object length: {object_len} | Path: {path:?}");
@@ -250,24 +259,14 @@ pub fn scramble_encrypt_source<
         ));
     }
 
-    let total_groups = Integer::div_ceil(&object_len, &max_bytes_per_group);
+    // An empty object is one empty group: the receiver counts groups to know that it has
+    // everything, so an object of none would never finish there.
+    let total_groups = Integer::div_ceil(&object_len, &max_bytes_per_group).max(1);
 
     log::trace!(target: "citadel", "Will parallel_scramble_encrypt file object {}, which is {} bytes or {} MB. {} groups total", object_id, object_len, (object_len as f32)/(1024f32*1024f32), total_groups);
-    let reader = Arc::new(Mutex::new(BufReader::with_capacity(
-        std::cmp::min(object_len, max_bytes_per_group),
-        source,
-    )));
-
-    let buffer = Arc::new(Mutex::new(vec![
-        0u8;
-        std::cmp::min(
-            object_len,
-            max_bytes_per_group
-        )
-    ]));
+    let reader = opened.reader(std::cmp::min(object_len, max_bytes_per_group));
     let file_scrambler = AsyncCryptScrambler {
         total_groups,
-        buffer,
         groups_rendered: 0,
         object_id,
         header_size_bytes,
@@ -311,14 +310,9 @@ async fn stopper(stop: Receiver<()>) -> Result<(), CryptError> {
 
 /// Forwards each group to the sender. A group that fails to read or scramble ends the transfer
 /// with that error, which the caller forwards, so a failed transfer is never reported as complete.
-async fn file_streamer<
-    F: HeaderInscriberFn,
-    R: Read + Send + 'static,
-    const N: usize,
-    Ra: Ratchet,
->(
+async fn file_streamer<F: HeaderInscriberFn, const N: usize, Ra: Ratchet>(
     group_sender: GroupChanneler<Result<GroupSenderDevice<N>, CryptError>>,
-    mut file_scrambler: AsyncCryptScrambler<F, R, N, Ra>,
+    mut file_scrambler: AsyncCryptScrambler<F, N, Ra>,
 ) -> Result<(), CryptError> {
     while let Some(val) = file_scrambler.next().await {
         group_sender
@@ -330,10 +324,77 @@ async fn file_streamer<
     Ok(())
 }
 
+/// A source once opened, before its groups are read.
+enum Opened {
+    Blocking(Box<dyn FixedSizedSource>),
+    Async(Box<dyn AsyncObjectStream>),
+}
+
+impl Opened {
+    fn length(&self) -> std::io::Result<u64> {
+        match self {
+            Self::Blocking(source) => source.length(),
+            Self::Async(stream) => Ok(stream.length()),
+        }
+    }
+
+    /// `group_len`: the most bytes any one group reads.
+    fn reader(self, group_len: usize) -> GroupReader {
+        match self {
+            Self::Blocking(source) => GroupReader::Blocking(Arc::new(Mutex::new((
+                BufReader::with_capacity(group_len, source),
+                vec![0u8; group_len],
+            )))),
+            Self::Async(stream) => GroupReader::Async(Arc::new(tokio::sync::Mutex::new(stream))),
+        }
+    }
+}
+
+/// A source, and the buffer its groups are read into.
+type BlockingSource = (BufReader<Box<dyn FixedSizedSource>>, Vec<u8>);
+
+/// Where each group's bytes come from.
+#[derive(Clone)]
+enum GroupReader {
+    /// Read, into the one buffer every group reuses, on the scrambling task rather than the async
+    /// one, so a slow source never blocks the runtime.
+    Blocking(Arc<Mutex<BlockingSource>>),
+    /// Awaited, then scrambled on the scrambling task.
+    Async(Arc<tokio::sync::Mutex<Box<dyn AsyncObjectStream>>>),
+}
+
+impl GroupReader {
+    /// Reads the next `len` bytes and hands them to `scramble`, off the async task.
+    fn next_group<const N: usize>(
+        &self,
+        len: usize,
+        scramble: impl FnOnce(&[u8]) -> Result<GroupSenderDevice<N>, CryptError> + Send + 'static,
+    ) -> GroupTask<N> {
+        let unreadable = |err: std::io::Error| {
+            citadel_io::error!(citadel_io::ErrorCode::ObjectSourceReadFailed, err)
+        };
+        match self.clone() {
+            Self::Blocking(source) => scramble_off_task(move || {
+                let mut source = source.lock();
+                let (reader, buffer) = &mut *source;
+                let bytes = &mut buffer[..len];
+                reader.read_exact(bytes).map_err(unreadable)?;
+                scramble(bytes)
+            }),
+            Self::Async(stream) => Box::pin(async move {
+                let bytes = match stream.lock().await.next_exact(len).await {
+                    Ok(bytes) => bytes,
+                    Err(err) => return Ok(Err(unreadable(err))),
+                };
+                scramble_off_task(move || scramble(&bytes)).await
+            }),
+        }
+    }
+}
+
 #[allow(dead_code)]
-struct AsyncCryptScrambler<F: HeaderInscriberFn, R: Read, const N: usize, Ra: Ratchet> {
-    /// Read on the scrambling task, not the async one, so a slow source never blocks the runtime.
-    reader: Arc<Mutex<BufReader<R>>>,
+struct AsyncCryptScrambler<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> {
+    reader: GroupReader,
     ratchet: Ra,
     revfs_key: Option<RevfsKey>,
     security_level: SecurityLevel,
@@ -349,7 +410,6 @@ struct AsyncCryptScrambler<F: HeaderInscriberFn, R: Read, const N: usize, Ra: Ra
     groups_rendered: usize,
     max_bytes_per_group: usize,
     poll_amt: usize,
-    buffer: Arc<Mutex<Vec<u8>>>,
     header_inscriber: Arc<F>,
     cur_task: Option<GroupTask<N>>,
 }
@@ -376,9 +436,7 @@ fn scramble_off_task<const N: usize>(
     }
 }
 
-impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet>
-    AsyncCryptScrambler<F, R, N, Ra>
-{
+impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> AsyncCryptScrambler<F, N, Ra> {
     fn poll_task(
         groups_rendered: &mut usize,
         read_cursor: &mut usize,
@@ -409,14 +467,9 @@ impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet
     }
 }
 
-impl<F: HeaderInscriberFn, R: Read, const N: usize, Ra: Ratchet> Unpin
-    for AsyncCryptScrambler<F, R, N, Ra>
-{
-}
+impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> Unpin for AsyncCryptScrambler<F, N, Ra> {}
 
-impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet>
-    AsyncCryptScrambler<F, R, N, Ra>
-{
+impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> AsyncCryptScrambler<F, N, Ra> {
     fn poll_scramble_next_group(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -426,8 +479,8 @@ impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet
             revfs_key,
             file_len,
             read_cursor,
-            buffer,
             group_id,
+            total_groups,
             groups_rendered,
             header_size_bytes,
             target_cid,
@@ -447,13 +500,11 @@ impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet
             return Self::poll_task(groups_rendered, read_cursor, *poll_amt, cur_task, cx);
         }
 
-        if *read_cursor != *file_len {
+        if *groups_rendered < *total_groups {
             let remaining = *file_len - *read_cursor;
             let poll_len = std::cmp::min(remaining, *max_bytes_per_group);
             let group_id_input = *group_id + (*groups_rendered as u64);
-            let reader = reader.clone();
             let header_inscriber = header_inscriber.clone();
-            let buffer = buffer.clone();
             let security_level = *security_level;
             let ratchet = ratchet.clone();
             let revfs_key = revfs_key.clone();
@@ -464,12 +515,7 @@ impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet
             let transfer_type = transfer_type.clone();
             let binding = *binding;
 
-            let task = scramble_off_task(move || {
-                let mut buffer = buffer.lock();
-                let bytes = &mut buffer[..poll_len];
-                reader.lock().read_exact(bytes).map_err(|err| {
-                    citadel_io::error!(citadel_io::ErrorCode::ObjectSourceReadFailed, err)
-                })?;
+            let task = reader.next_group(poll_len, move |bytes| {
                 par_scramble_encrypt_group(
                     bytes,
                     security_level,
@@ -497,9 +543,7 @@ impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet
     }
 }
 
-impl<F: HeaderInscriberFn, R: Read + Send + 'static, const N: usize, Ra: Ratchet> Stream
-    for AsyncCryptScrambler<F, R, N, Ra>
-{
+impl<F: HeaderInscriberFn, const N: usize, Ra: Ratchet> Stream for AsyncCryptScrambler<F, N, Ra> {
     type Item = Result<GroupSenderDevice<N>, CryptError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {

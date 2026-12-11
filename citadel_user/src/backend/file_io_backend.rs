@@ -8,18 +8,18 @@ use crate::account_loader::load_cnac_files;
 use crate::backend::account_write_order::AccountWriteOrder;
 use crate::backend::file_io::{discard_interrupted_writes, FileIO};
 use crate::backend::memory::MemoryBackend;
-use crate::backend::stored_groups::{sealed_group_len, InGroupsOf};
+use crate::backend::received_object::Reception;
+use crate::backend::stored_groups::{self, InGroupsOf};
 use crate::backend::BackendConnection;
 use crate::client_account::ClientNetworkAccount;
 use crate::directory_store::DirectoryStore;
+use crate::file_names::sanitize_file_name;
 use crate::misc::{AccountError, CNACMetadata};
 use crate::prelude::CNAC_SERIALIZED_EXTENSION;
-use crate::serialization::SyncIO;
 use async_trait::async_trait;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_crypt::scramble::streaming_crypt_scrambler::ObjectSource;
 use citadel_io::tokio;
-use citadel_io::tokio_stream::StreamExt;
 use citadel_types::proto::{ObjectTransferStatus, TransferType, VirtualObjectMetadata};
 use citadel_types::user::MutualPeer;
 use std::collections::HashMap;
@@ -141,7 +141,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
                 self.save_cnac_by_cid(peer).await?;
             }
         }
-        self.remove_virtual_dir(cid).await
+        self.remove_files_of(cid).await
     }
 
     async fn purge(&self) -> Result<usize, AccountError> {
@@ -451,37 +451,25 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         let file_path_str = file_path.to_string_lossy().to_string();
         log::debug!(target: "citadel", "Will stream object to {file_path_str}");
 
-        let mut writer = self.file_io.create_streaming_writer(&file_path_str).await?;
+        let reception =
+            Reception::begin(self.file_io.as_ref(), &file_path_str, metadata.group_count).await?;
 
         let _ = status_tx.send(ObjectTransferStatus::ReceptionBeginning(
             file_path.clone(),
             sink_metadata.clone(),
         ));
 
+        let received = reception.run(source).await?;
+        // Once the object is there: a transfer that ends early leaves the record of the object
+        // it would have replaced, which is still the one stored.
         if is_virtual_file {
+            let record = stored_groups::to_record(&metadata, received.group_len)?;
             let metadata_path = get_revfs_file_metadata_path(&file_path);
-            let metadata_path_str = metadata_path.to_string_lossy().to_string();
-            let serialized = metadata.serialize_to_vector()?;
             self.file_io
-                .write_file(&metadata_path_str, &serialized)
+                .write_file(&metadata_path.to_string_lossy(), &record)
                 .await?;
         }
-
-        let mut stream = citadel_io::tokio_stream::wrappers::UnboundedReceiverStream::new(source);
-
-        let mut total_bytes = 0usize;
-        while let Some(chunk) = stream.next().await {
-            log::debug!(target: "citadel", "Received {} byte chunk", chunk.len());
-            total_bytes += chunk.len();
-            if let Err(err) = writer.write_chunk(&chunk).await {
-                let err_msg = format!("{err}");
-                let _ = status_tx.send(ObjectTransferStatus::Fail(err_msg.clone()));
-                return Err(AccountError::io(err_msg));
-            }
-        }
-
-        writer.finish().await?;
-        log::info!(target: "citadel", "Successfully wrote {total_bytes} bytes to {file_path_str}");
+        log::info!(target: "citadel", "Successfully wrote {} bytes to {file_path_str}", received.bytes);
 
         Ok(())
     }
@@ -506,13 +494,11 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
 
         let metadata_path = get_revfs_file_metadata_path(&file_path);
         let metadata_path_str = metadata_path.to_string_lossy().to_string();
-        let raw_metadata = self.file_io.read_file(&metadata_path_str).await?;
-        let metadata: VirtualObjectMetadata =
-            VirtualObjectMetadata::deserialize_from_owned_vector(raw_metadata)?;
-
+        let record = self.file_io.read_file(&metadata_path_str).await?;
+        let (metadata, group_len) = stored_groups::from_record(record)?;
         let source = InGroupsOf {
-            object: stored_object(file_path, self.file_io.as_ref()).await?,
-            group_len: sealed_group_len(&metadata),
+            object: stored_object(file_path, &self.file_io).await?,
+            group_len,
         };
         Ok((Box::new(source), metadata))
     }
@@ -562,19 +548,23 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
         outcome
     }
 
-    /// Removes the account's encrypted virtual filesystem, if it ever stored anything there.
-    async fn remove_virtual_dir(&self, cid: u64) -> Result<(), AccountError> {
-        let virtual_dir = self.directory_store.as_ref().unwrap().virtual_dir.as_str();
+    /// Removes every file stored for the account: its encrypted virtual filesystem, and the files
+    /// it received, finished or not.
+    async fn remove_files_of(&self, cid: u64) -> Result<(), AccountError> {
+        let dirs = self.directory_store.as_ref().unwrap();
+        for dir in [&dirs.virtual_dir, &dirs.file_transfer_dir] {
+            self.remove_dir_of(cid, dir).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes `cid`'s directory in `dir`, if it ever stored anything there.
+    async fn remove_dir_of(&self, cid: u64, dir: &str) -> Result<(), AccountError> {
         let name = cid.to_string();
-        let owned = self
-            .file_io
-            .read_dir(virtual_dir)
-            .await?
-            .into_iter()
-            .find(|entry| {
-                !entry.is_file
-                    && Path::new(&entry.path).file_name() == Some(std::ffi::OsStr::new(&name))
-            });
+        let owned = self.file_io.read_dir(dir).await?.into_iter().find(|entry| {
+            !entry.is_file
+                && Path::new(&entry.path).file_name() == Some(std::ffi::OsStr::new(&name))
+        });
         match owned {
             Some(entry) => self.file_io.remove_dir_all(&entry.path).await,
             None => Ok(()),
@@ -609,12 +599,12 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
     }
 }
 
-/// A stored RE-VFS object as a source to send: the file itself where the SDK can open paths, its
-/// bytes read through the store where it cannot (a browser's OPFS or IndexedDB).
+/// A stored RE-VFS object as a source to send: the file itself where this process can open paths,
+/// and otherwise (a browser's OPFS or IndexedDB) its bytes as the store reads them.
 #[cfg(not(target_family = "wasm"))]
 async fn stored_object(
     path: PathBuf,
-    _file_io: &dyn FileIO,
+    _store: &Arc<dyn FileIO>,
 ) -> Result<Box<dyn ObjectSource>, AccountError> {
     Ok(Box::new(path))
 }
@@ -622,12 +612,11 @@ async fn stored_object(
 #[cfg(target_family = "wasm")]
 async fn stored_object(
     path: PathBuf,
-    file_io: &dyn FileIO,
+    store: &Arc<dyn FileIO>,
 ) -> Result<Box<dyn ObjectSource>, AccountError> {
-    let bytes = file_io.read_file(&path.to_string_lossy()).await?;
-    Ok(Box::new(
-        citadel_crypt::scramble::streaming_crypt_scrambler::BytesSource::from(bytes),
-    ))
+    use crate::backend::stored_object::StoredObject;
+    let path = path.to_string_lossy().into_owned();
+    Ok(Box::new(StoredObject::open(store.clone(), path).await?))
 }
 
 /// Ensures a sender-supplied file-transfer name cannot be used for path traversal.
@@ -677,7 +666,8 @@ async fn get_file_path(
             file_io.create_dir_all(&base_path_str).await?;
 
             let mut base_path = PathBuf::from(base_path_str);
-            base_path.push(name);
+            // Past the check above this is one file's name; what is left to it is how it shows.
+            base_path.push(sanitize_file_name(name, "file"));
             Ok(base_path)
         }
         TransferType::RemoteEncryptedVirtualFilesystem { virtual_path, .. } => {

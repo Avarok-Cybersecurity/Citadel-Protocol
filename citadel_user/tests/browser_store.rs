@@ -9,13 +9,16 @@
 
 #[path = "../../citadel_sdk/tests/common_wasm/uncaught.rs"]
 mod uncaught;
+#[path = "common/file_store_conformance.rs"]
+mod file_store_conformance;
 
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_user::account_manager::AccountManager;
 use citadel_user::backend::browser::{IdbFileIO, OpfsFileIO};
-use citadel_user::backend::file_io::FileIO;
+use citadel_user::backend::file_io::{discard_interrupted_writes, FileIO};
 use citadel_user::backend::BackendType;
 use uncaught::Uncaught;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -68,62 +71,64 @@ async fn memory_forgets_across_runs() {
     assert_eq!(kept_across_runs(BackendType::InMemory).await, None);
 }
 
-async fn files_behave(io: &dyn FileIO, root: &str) {
-    io.create_dir_all(&format!("{root}/a/b")).await.unwrap();
-    io.write_file(&format!("{root}/a/b/1.hca"), b"one")
-        .await
-        .unwrap();
-    io.write_file(&format!("{root}/a/2.hca"), b"two")
-        .await
-        .unwrap();
-    io.write_file(&format!("{root}/a/2.hca"), b"two!")
-        .await
-        .unwrap();
-    assert_eq!(
-        io.read_file(&format!("{root}/a/2.hca")).await.unwrap(),
-        b"two!"
-    );
-
-    let mut listed: Vec<(String, bool, Option<String>)> = io
-        .read_dir(&format!("{root}/a"))
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|e| (e.path, e.is_file, e.extension))
-        .collect();
-    listed.sort();
-    assert_eq!(
-        listed,
-        vec![
-            (format!("{root}/a/2.hca"), true, Some("hca".into())),
-            (format!("{root}/a/b"), false, None),
-        ]
-    );
-
-    let mut stream = io
-        .create_streaming_writer(&format!("{root}/s"))
-        .await
-        .unwrap();
-    stream.write_chunk(b"ab").await.unwrap();
-    stream.write_chunk(b"cd").await.unwrap();
-    stream.finish().await.unwrap();
-    assert_eq!(io.read_file(&format!("{root}/s")).await.unwrap(), b"abcd");
-
-    io.remove_file(&format!("{root}/a/2.hca")).await.unwrap();
-    assert!(io.read_file(&format!("{root}/a/2.hca")).await.is_err());
-    io.remove_dir_all(&format!("{root}/a")).await.unwrap();
-    assert!(io.read_file(&format!("{root}/a/b/1.hca")).await.is_err());
-    assert_eq!(io.read_file(&format!("{root}/s")).await.unwrap(), b"abcd");
+mod opfs {
+    use super::*;
+    conformance!([wasm_bindgen_test](OpfsFileIO::new(), fresh("opfs-files")));
 }
 
-#[wasm_bindgen_test]
-async fn opfs_files_behave_as_the_filesystem_does() {
-    files_behave(&OpfsFileIO::new(), &fresh("opfs-files")).await;
+mod indexed_db {
+    use super::*;
+    conformance!([wasm_bindgen_test](
+        IdbFileIO::new(fresh("idb-files")),
+        "root".to_string()
+    ));
 }
 
+#[wasm_bindgen(inline_js = r#"
+export const records = (name) => new Promise((resolve, reject) => {
+  const opening = indexedDB.open(name);
+  opening.onerror = () => reject(opening.error);
+  opening.onsuccess = () => {
+    const db = opening.result;
+    const count = db.transaction('files').objectStore('files').count();
+    count.onsuccess = () => { db.close(); resolve(count.result); };
+  };
+});
+"#)]
+extern "C" {
+    #[wasm_bindgen(catch)]
+    async fn records(name: &str) -> Result<JsValue, JsValue>;
+}
+
+/// A streamed file is many records, which no listing shows: none outlives its file.
 #[wasm_bindgen_test]
-async fn indexeddb_files_behave_as_the_filesystem_does() {
-    files_behave(&IdbFileIO::new(fresh("idb-files")), "root").await;
+async fn indexeddb_keeps_no_chunk_of_a_file_that_is_gone() {
+    let name = fresh("idb-chunks");
+    let io = IdbFileIO::new(name.clone());
+    let count = || async { records(&name).await.unwrap().as_f64().unwrap() };
+    let data = vec![1; 3 * 1024 * 1024];
+    let stream = |path: &'static str| {
+        let (io, data) = (&io, &data);
+        async move {
+            let mut writer = io.create_streaming_writer(path).await.unwrap();
+            writer.write_chunk(data).await.unwrap();
+            writer
+        }
+    };
+    stream("dir/a").await.finish().await.unwrap();
+    assert_eq!(count().await, 4.0, "a manifest and three chunks");
+    stream("dir/a").await.finish().await.unwrap();
+    assert_eq!(count().await, 4.0, "the file replaced by another");
+    io.write_file("dir/a", b"small").await.unwrap();
+    assert_eq!(count().await, 1.0, "the file replaced by a small one");
+    stream("dir/b").await.abort().await.unwrap();
+    assert_eq!(count().await, 1.0, "a stream given up");
+    drop(stream("dir/c").await);
+    discard_interrupted_writes(&io, "dir").await.unwrap();
+    assert_eq!(count().await, 1.0, "a stream cut short");
+    stream("dir/d").await.finish().await.unwrap();
+    io.remove_dir_all("dir").await.unwrap();
+    assert_eq!(count().await, 0.0, "the directory removed");
 }
 
 /// Every `delete` fails as the browser's own do when the disk does: once as a request, and again

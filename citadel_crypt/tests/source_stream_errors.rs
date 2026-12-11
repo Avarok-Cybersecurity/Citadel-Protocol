@@ -7,6 +7,7 @@ use citadel_crypt::endpoint_crypto_container::EndpointRatchetConstructor;
 use citadel_crypt::misc::CryptError;
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_crypt::ratchets::Ratchet;
+use citadel_crypt::scramble::async_source::AsyncObjectStream;
 use citadel_crypt::scramble::streaming_crypt_scrambler::{
     scramble_encrypt_source, FixedSizedSource, ObjectSource,
 };
@@ -85,7 +86,7 @@ impl ObjectSource for Failing {
 }
 
 /// Runs the transfer and returns (groups delivered, whether the channel then carried an error).
-async fn run(source: Failing) -> (usize, bool) {
+async fn run(source: impl ObjectSource) -> (usize, bool) {
     let (alice, bob) = pair();
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
@@ -157,4 +158,74 @@ async fn a_source_that_ends_early_ends_the_transfer_with_an_error() {
         .await,
         (1, true)
     );
+}
+
+/// The same source read asynchronously, as a browser's stores are. `try_get_stream` is refused, so
+/// a pass proves the asynchronous path was taken.
+struct Promised(Failing);
+
+struct PromisedStream(Failing);
+
+#[async_trait::async_trait]
+impl AsyncObjectStream for PromisedStream {
+    fn length(&self) -> u64 {
+        3 * GROUP as u64
+    }
+    async fn next_exact(&mut self, len: usize) -> std::io::Result<Vec<u8>> {
+        tokio::task::yield_now().await;
+        if self.0.readable < len {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.0.readable -= len;
+        Ok(vec![7; len])
+    }
+}
+
+impl ObjectSource for Promised {
+    fn try_get_stream(&mut self) -> Result<Box<dyn FixedSizedSource>, CryptError> {
+        Err(CryptError::encrypt("read asynchronously only".to_string()))
+    }
+    fn try_get_async_stream(&mut self) -> Option<Result<Box<dyn AsyncObjectStream>, CryptError>> {
+        Some(Ok(Box::new(PromisedStream(Failing {
+            readable: self.0.readable,
+            fail: true,
+        }))))
+    }
+    fn get_source_name(&self) -> Result<String, CryptError> {
+        self.0.get_source_name()
+    }
+    fn path(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+fn promised(readable: usize) -> Promised {
+    Promised(Failing {
+        readable,
+        fail: true,
+    })
+}
+
+#[tokio::test]
+async fn an_asynchronous_source_delivers_every_group() {
+    assert_eq!(run(promised(3 * GROUP)).await, (3, false));
+}
+
+/// Boxed is how the protocol holds every source, so the box must forward the stream.
+#[tokio::test]
+async fn a_boxed_asynchronous_source_is_still_asynchronous() {
+    let boxed: Box<dyn ObjectSource> = Box::new(promised(3 * GROUP));
+    assert_eq!(run(boxed).await, (3, false));
+}
+
+#[tokio::test]
+async fn an_asynchronous_source_that_fails_part_way_ends_the_transfer_with_an_error() {
+    assert_eq!(run(promised(GROUP + 10)).await, (1, true));
+}
+
+/// An empty file is one group, so the receiver has something to finish on.
+#[tokio::test]
+async fn an_empty_source_is_one_group() {
+    let empty = citadel_crypt::scramble::streaming_crypt_scrambler::BytesSource::from(Vec::new());
+    assert_eq!(run(empty).await, (1, false));
 }

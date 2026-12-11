@@ -2,12 +2,17 @@
 //!
 //! Implements [`FileIO`] using `tokio::fs` for standard filesystem operations.
 
-use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO, PARTIAL_WRITE_EXTENSION};
+use crate::backend::file_io::{
+    AsyncStreamWriter, DirEntry, FileIO, FileStat, PARTIAL_WRITE_EXTENSION,
+};
 use crate::misc::AccountError;
 use async_trait::async_trait;
 use citadel_io::tokio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::io::AsyncWriteExt;
+use std_stream::StdStreamWriter;
+
+#[path = "std_stream.rs"]
+mod std_stream;
 
 /// Build an I/O error naming the operation and path, with the origin at the
 /// invoking line rather than inside a shared constructor.
@@ -170,40 +175,35 @@ impl FileIO for StdFileIO {
         &self,
         path: &str,
     ) -> Result<Box<dyn AsyncStreamWriter>, AccountError> {
-        let file = tokio::fs::File::create(path)
+        StdStreamWriter::begin(path)
             .await
-            .map_err(|err| io_err!("create", path, err))?;
-        Ok(Box::new(StdStreamWriter {
-            path: path.to_string(),
-            writer: tokio::io::BufWriter::new(file),
-        }))
-    }
-}
-
-struct StdStreamWriter {
-    path: String,
-    writer: tokio::io::BufWriter<tokio::fs::File>,
-}
-
-#[async_trait]
-impl AsyncStreamWriter for StdStreamWriter {
-    async fn write_chunk(&mut self, data: &[u8]) -> Result<(), AccountError> {
-        self.writer
-            .write_all(data)
-            .await
-            .map_err(|err| io_err!("write_chunk", self.path, err))
+            .map(|writer| Box::new(writer) as Box<dyn AsyncStreamWriter>)
     }
 
-    async fn finish(mut self: Box<Self>) -> Result<(), AccountError> {
-        self.writer
-            .flush()
+    async fn stat(&self, path: &str) -> Result<FileStat, AccountError> {
+        let metadata = tokio::fs::metadata(path)
             .await
-            .map_err(|err| io_err!("flush", self.path, err))?;
-        self.writer
-            .into_inner()
-            .sync_all()
+            .map_err(|err| io_err!("stat", path, err))?;
+        let modified_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| u64::try_from(since.as_millis()).ok());
+        Ok(FileStat {
+            len: metadata.len(),
+            modified_ms,
+        })
+    }
+
+    async fn read_range(
+        &self,
+        path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, AccountError> {
+        std_stream::read_range(path, offset, len)
             .await
-            .map_err(|err| io_err!("sync_all", self.path, err))
+            .map_err(|err| io_err!("read_range", path, err))
     }
 }
 

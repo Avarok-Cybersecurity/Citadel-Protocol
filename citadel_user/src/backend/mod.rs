@@ -77,11 +77,19 @@ pub mod file_io;
     all(feature = "browser-storage", target_family = "wasm")
 ))]
 pub mod file_io_backend;
+/// Where a backend keeps its files
+pub mod file_store;
 /// A backend over SQL storage the host provides (e.g. a Durable Object's SQLite)
 pub mod host_sql;
 /// Implementation for an in-memory backend. No synchronization occurs.
 /// This is useful for no-fs environments
 pub mod memory;
+/// An object being received, written whole or not at all (for `file_io_backend`, so under its cfg)
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+mod received_object;
 #[cfg(all(feature = "redis", not(coverage)))]
 /// Implementation for the redis backend
 pub mod redis_backend;
@@ -97,6 +105,8 @@ pub mod std_file_io;
     all(feature = "browser-storage", target_family = "wasm")
 ))]
 mod stored_groups;
+/// A stored file as the source of a transfer
+pub mod stored_object;
 /// Utils for the backend trait
 #[allow(missing_docs)]
 pub mod utils;
@@ -182,7 +192,7 @@ impl BackendType {
     /// Whether this backend stores the objects streamed to it (file transfers, RE-VFS). Nodes
     /// exchange it when they connect, and a node refuses to send a file to one that cannot.
     pub fn stores_streamed_objects(&self) -> bool {
-        self.is_filesystem_backend() || matches!(self, BackendType::HostSql(_))
+        self.file_store().is_some() || matches!(self, BackendType::HostSql(_))
     }
 
     /// Creates a new [`BackendType`] given the provided `url`. Returns an error

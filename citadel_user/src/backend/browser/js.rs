@@ -11,8 +11,19 @@ use web_sys::{IdbFactory, IdbRequest, IdbTransaction, StorageManager};
 
 pub(crate) use citadel_io::wasm::single_threaded::single_threaded as local;
 
+/// Whether `err` is the browser's exception called `name`.
+pub(crate) fn is_named(err: &JsValue, name: &str) -> bool {
+    js_sys::Reflect::get(err, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|found| found.as_string())
+        .is_some_and(|found| found == name)
+}
+
 /// `op` on `path` failed with the browser's `err`.
 pub(crate) fn fail(op: &str, path: &str, err: JsValue) -> AccountError {
+    if is_named(&err, "QuotaExceededError") {
+        return citadel_io::error!(citadel_io::ErrorCode::BackendStorageFull, path.to_string());
+    }
     let detail = err
         .dyn_ref::<js_sys::Error>()
         .map(|e| String::from(e.message()))
@@ -38,6 +49,23 @@ pub(crate) fn storage_manager() -> Result<StorageManager, JsValue> {
     storage
         .dyn_into::<StorageManager>()
         .map_err(|_| JsValue::from_str("this global scope has no navigator.storage"))
+}
+
+/// How many more bytes this origin may store, where the browser says (an estimate: it keeps its
+/// own overhead, and lowers the quota as the disk fills).
+pub(crate) async fn available_bytes() -> Result<Option<u64>, JsValue> {
+    let storage = storage_manager()?;
+    if js_sys::Reflect::get(&storage, &JsValue::from_str("estimate"))?.is_undefined() {
+        return Ok(None);
+    }
+    let estimate = promise(storage.estimate()?).await?;
+    let number = |name: &str| -> Result<Option<f64>, JsValue> {
+        js_sys::Reflect::get(&estimate, &JsValue::from_str(name)).map(|value| value.as_f64())
+    };
+    Ok(match (number("quota")?, number("usage")?) {
+        (Some(quota), Some(usage)) => Some((quota - usage).max(0.0) as u64),
+        _ => None,
+    })
 }
 
 /// `indexedDB` of this window or worker.
@@ -70,12 +98,12 @@ pub(crate) async fn request(request: &IdbRequest) -> Result<JsValue, JsValue> {
     promise(settled).await
 }
 
-/// Resolves when `tx` commits; rejects when it aborts or fails. A request's success is not yet a
-/// commit: only this says the write is in the database.
+/// Resolves when `tx` commits; rejects when it aborts. A request's success is not yet a commit: only
+/// this says the write is in the database.
 ///
 /// Only `abort` is listened to for failure. Every failure ends in exactly one, with the cause in the
-/// transaction's `error`, while `error` reaches a transaction once per failed request: the second
-/// would call a callback already spent.
+/// transaction's `error` (a full store is found out only at the commit), while `error` reaches a
+/// transaction once per failed request: the second would call a callback already spent.
 pub(crate) async fn committed(tx: &IdbTransaction) -> Result<(), JsValue> {
     let settled = js_sys::Promise::new(&mut |resolve, reject| {
         let on_complete = Closure::once_into_js(move |_: web_sys::Event| {

@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- **A browser node sends, receives and keeps files.** A node whose accounts are in OPFS or
+  IndexedDB takes file transfers and holds RE-VFS objects as one on a filesystem does; it had
+  refused both. `BackendType::file_store()` gives an application the store and the directory its
+  node keeps files in, and `StoredObject` sends a file from one without holding it in memory.
+  `FileIO` gains `stat`, `read_range` and `available_bytes`, `AsyncStreamWriter` gains `abort`,
+  and `ObjectSource` gains `try_get_async_stream`, each with a default, so existing
+  implementations still compile. `file_names::sanitize_file_name` makes a received name safe.
+- **A stored RE-VFS object names the length of its groups**, so one sealed in groups of a size of
+  its owner's choosing opens again. Objects stored before still open, and an older node still
+  reads the new records.
+
 ### Fixed
 
+- **A transfer that ends early leaves no file.** A sender that vanished, or a disk that filled,
+  left the part that had arrived under the file's own name, and replaced a file already there. A
+  received file now appears only once all of it is stored. A full store is reported as
+  `BackendStorageFull`, and a transfer cut short as `FileTransferIncomplete`.
+- **Deleting an account deletes the files it received**, finished or not, with its RE-VFS objects.
+- **A file with nothing in it is sent**, as one empty group.
 - **A browser node no longer crashes when its network drops.** A browser sends `close` after the
   `error` of a failed WebSocket, and by then the callback for it had been freed. That threw "closure
   invoked recursively or after being dropped", which ended the worker the node runs in. A connect that
