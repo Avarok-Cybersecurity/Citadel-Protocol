@@ -173,6 +173,7 @@ mod wasm_runtime {
     /// Spawn an async task on the runtime.
     ///
     /// On WASM: delegates to `tokio::task::spawn_local` (no multi-thread runtime).
+    #[track_caller]
     pub fn spawn<F>(f: F) -> crate::tokio::task::JoinHandle<F::Output>
     where
         F: std::future::Future + 'static,
