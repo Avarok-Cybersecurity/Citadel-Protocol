@@ -19,6 +19,10 @@ concurrency:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    # The last step pushes gh-pages. The repository's default token is read-only, so a job that
+    # writes says so: without this every push was refused with a 403 (48602132934).
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-rust
