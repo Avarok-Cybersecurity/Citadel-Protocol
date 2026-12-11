@@ -164,7 +164,7 @@ async fn scramble_and_reassemble() {
         header_inscribe,
     )
     .expect("scramble_encrypt_source");
-    assert_eq!((len, groups), (plaintext.len(), 4));
+    assert_eq!((len, groups), (plaintext.len() as u64, 4));
 
     let mut out = Vec::new();
     for _ in 0..groups {
