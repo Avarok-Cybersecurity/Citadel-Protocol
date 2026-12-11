@@ -14,6 +14,10 @@
   was always reported as direct.
 - **A browser's offer no longer waits for a relay that never answers.** After 4 s it is sent with the
   candidates found so far.
+- **A TURN server that does not answer no longer uses up the relay stage.** Each dead UDP server cost
+  15.5 s, one after another. Servers are now raced 500 ms apart, one of each transport before a second
+  of any, and a refused port is given up at once. Each server's IPv4 and IPv6 addresses are raced the
+  same way, so an IPv6-only network reaches it.
 
 ### Added
 

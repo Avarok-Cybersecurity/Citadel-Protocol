@@ -21,6 +21,8 @@ mod codec;
 #[cfg(not(target_family = "wasm"))]
 mod driver;
 #[cfg(not(target_family = "wasm"))]
+mod race;
+#[cfg(not(target_family = "wasm"))]
 mod socket;
 #[cfg(not(target_family = "wasm"))]
 mod transaction;
@@ -33,6 +35,8 @@ pub use config::{TurnPolicy, TurnRelayConfig, TurnServerCredential, TurnTranspor
 pub use client::TurnAllocation;
 #[cfg(not(target_family = "wasm"))]
 pub use codec::CHANNEL_DATA_HEADER_LEN;
+#[cfg(not(target_family = "wasm"))]
+pub use race::{allocate_first, TransportOrder};
 #[cfg(not(target_family = "wasm"))]
 pub use socket::TurnRelaySocket;
 

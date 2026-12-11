@@ -36,12 +36,12 @@ pub(crate) struct Link {
 /// Frames received from the server, in order.
 pub(crate) type LinkInbound = mpsc::Receiver<Vec<u8>>;
 
-/// `tls` is the root-verifying client config used for `turns:` URLs; SNI is the URL host.
+/// `server_addr` is one of `url`'s addresses ([`resolve`]); `tls` is the root-verifying client config used for `turns:` URLs; SNI is the URL host.
 pub(crate) async fn connect(
     url: &TurnUrl,
+    server_addr: SocketAddr,
     tls: Option<Arc<rustls::ClientConfig>>,
 ) -> io::Result<(Link, LinkInbound)> {
-    let server_addr = resolve(url).await?;
     let timeout = |e| io::Error::new(io::ErrorKind::TimedOut, format!("TURN connect: {e}"));
     match url.transport {
         TurnTransport::Udp => {
@@ -97,17 +97,18 @@ pub(crate) async fn connect(
     }
 }
 
-async fn resolve(url: &TurnUrl) -> io::Result<SocketAddr> {
-    let addrs: Vec<SocketAddr> = citadel_io::tokio::net::lookup_host((url.host.as_str(), url.port))
-        .await?
-        .collect();
-    // Prefer IPv4 for the client leg: it is the family every TURN deployment serves.
-    addrs
-        .iter()
-        .find(|a| a.is_ipv4())
-        .or_else(|| addrs.first())
-        .copied()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TURN host did not resolve"))
+/// `url`'s addresses, the two families alternating, IPv4 first: the family every TURN deployment
+/// serves leads, and a network without it (IPv6-only, with or without NAT64) reaches the other.
+pub(crate) async fn resolve(url: &TurnUrl) -> io::Result<Vec<SocketAddr>> {
+    let found = citadel_io::tokio::net::lookup_host((url.host.as_str(), url.port)).await?;
+    let (v4, v6): (Vec<_>, Vec<_>) = found.partition(SocketAddr::is_ipv4);
+    if v4.is_empty() && v6.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "TURN host did not resolve",
+        ));
+    }
+    Ok(itertools::interleave(v4, v6).collect())
 }
 
 fn stream_link<S: AsyncRead + AsyncWrite + Send + 'static>(
@@ -141,15 +142,22 @@ async fn udp_writer(socket: Arc<UdpSocket>, mut rx: mpsc::Receiver<Vec<u8>>) {
 
 async fn udp_reader(socket: Arc<UdpSocket>, tx: mpsc::Sender<Vec<u8>>) {
     let mut buf = vec![0u8; MAX_FRAME];
+    let mut answered = false;
     loop {
         match socket.recv(&mut buf).await {
             Ok(n) => {
+                answered = true;
                 if tx.send(buf[..n].to_vec()).await.is_err() {
                     return;
                 }
             }
-            // ICMP port-unreachable surfaces as ConnectionRefused on a connected UDP socket; the
-            // allocation driver's timeouts decide whether the server is gone.
+            // ICMP port-unreachable surfaces as ConnectionRefused on a connected UDP socket. From
+            // a server that never answered it is the answer: closing the link fails the Allocate
+            // at once. Once the server has answered, the allocation driver's timeouts decide.
+            Err(err) if !answered && err.kind() == io::ErrorKind::ConnectionRefused => {
+                log::debug!(target: "citadel", "TURN UDP refused: {err}");
+                return;
+            }
             Err(err) => log::trace!(target: "citadel", "TURN UDP recv error: {err}"),
         }
     }

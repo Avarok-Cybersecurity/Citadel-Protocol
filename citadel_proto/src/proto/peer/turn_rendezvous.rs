@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime};
 use citadel_io::tokio::net::UdpSocket;
 use citadel_wire::exports::tokio_rustls::rustls;
 use citadel_wire::udp_traversal::turn_relay::{
-    reflexive_address, TurnAllocation, TurnRelayConfig, TurnTransport,
+    allocate_first, reflexive_address, TransportOrder, TurnAllocation, TurnRelayConfig,
+    TurnTransport,
 };
 
 use crate::proto::peer::p2p_conn_handler::generic_error;
@@ -30,27 +31,13 @@ fn tagged(magic: &[u8; 5], nonce: &[u8; 16]) -> Vec<u8> {
     [&magic[..], &nonce[..]].concat()
 }
 
-/// `stream_first`: try TCP/TLS servers before UDP ones — for a peer that has seen its UDP fail.
 pub(super) async fn allocate_first_usable(
     config: &TurnRelayConfig,
     tls: Arc<rustls::ClientConfig>,
-    stream_first: bool,
+    order: TransportOrder,
 ) -> io::Result<TurnAllocation> {
-    let mut last_err = generic_error("no TURN server with unexpired credentials");
-    let mut servers: Vec<_> = config.usable_servers(SystemTime::now()).collect();
-    if stream_first {
-        servers.sort_by_key(|s| s.url.transport == TurnTransport::Udp);
-    }
-    for server in servers {
-        match TurnAllocation::allocate(server, Some(tls.clone())).await {
-            Ok(a) => return Ok(a),
-            Err(err) => {
-                log::warn!(target: "citadel", "[TURN] allocation via {}:{} failed: {err}", server.url.host, server.url.port);
-                last_err = err;
-            }
-        }
-    }
-    Err(last_err)
+    let servers: Vec<_> = config.usable_servers(SystemTime::now()).collect();
+    allocate_first(&servers, Some(tls), order).await
 }
 
 pub(super) fn unspecified_like(addr: SocketAddr) -> SocketAddr {

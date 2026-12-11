@@ -40,12 +40,13 @@ impl std::fmt::Debug for TurnAllocation {
 }
 
 impl TurnAllocation {
-    /// Connects to `server` and allocates a UDP relay. `tls` must be `Some` for `turns:` URLs.
-    pub async fn allocate(
+    /// Allocates on `server` at `addr`, one of its addresses.
+    pub(super) async fn allocate_at(
         server: &TurnServerCredential,
+        addr: SocketAddr,
         tls: Option<Arc<rustls::ClientConfig>>,
     ) -> io::Result<Self> {
-        let (link, inbound) = transport::connect(&server.url, tls).await?;
+        let (link, inbound) = transport::connect(&server.url, addr, tls).await?;
         let shared = Arc::new(Shared::new(link.out.clone(), link.is_stream));
         let (data_tx, data_rx) = mpsc::channel(LINK_QUEUE_FRAMES);
         let demux = AbortOnDrop::spawn(driver::demultiplex(shared.clone(), inbound, data_tx));
