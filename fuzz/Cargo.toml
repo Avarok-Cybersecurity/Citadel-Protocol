@@ -56,5 +56,5 @@ debug = true
 # it is declared, and without them this would fuzz crates the SDK does not run.
 [patch.crates-io]
 quinn-proto = { git = "https://github.com/Avarok-Cybersecurity/quinn", rev = "5413bbaa53a1df59b25b75da5f572369a0c811f7" }
-citadel-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "579959ff8809f2e7cf3c7c1a6652f414a78b13bf" }
-citadel-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "579959ff8809f2e7cf3c7c1a6652f414a78b13bf" }
+citadel-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "80f9279f39442206f355871cd0d3b03af9bb6819" }
+citadel-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "80f9279f39442206f355871cd0d3b03af9bb6819" }

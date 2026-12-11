@@ -227,5 +227,5 @@ quinn-proto = { git = "https://github.com/Avarok-Cybersecurity/quinn", rev = "54
 # WebTransport sign-ins. Go back to wtransport once a release of it carries #331's fix; see
 # native_wt_split_settings_tests.rs. Consumers get it from crates.io and need no patch; these two
 # lines are the same code from its source, and can go once the crates are published.
-citadel-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "579959ff8809f2e7cf3c7c1a6652f414a78b13bf" }
-citadel-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "579959ff8809f2e7cf3c7c1a6652f414a78b13bf" }
+citadel-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "80f9279f39442206f355871cd0d3b03af9bb6819" }
+citadel-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "80f9279f39442206f355871cd0d3b03af9bb6819" }

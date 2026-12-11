@@ -718,7 +718,7 @@ dependencies = [
 [[package]]
 name = "citadel-wtransport"
 version = "0.7.2"
-source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=579959ff8809f2e7cf3c7c1a6652f414a78b13bf#579959ff8809f2e7cf3c7c1a6652f414a78b13bf"
+source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=80f9279f39442206f355871cd0d3b03af9bb6819#80f9279f39442206f355871cd0d3b03af9bb6819"
 dependencies = [
  "bytes",
  "citadel-wtransport-proto",
@@ -741,7 +741,7 @@ dependencies = [
 [[package]]
 name = "citadel-wtransport-proto"
 version = "0.7.2"
-source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=579959ff8809f2e7cf3c7c1a6652f414a78b13bf#579959ff8809f2e7cf3c7c1a6652f414a78b13bf"
+source = "git+https://github.com/Avarok-Cybersecurity/wtransport?rev=80f9279f39442206f355871cd0d3b03af9bb6819#80f9279f39442206f355871cd0d3b03af9bb6819"
 dependencies = [
  "httlib-huffman",
  "octets",
