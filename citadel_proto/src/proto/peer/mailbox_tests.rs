@@ -149,3 +149,41 @@ fn a_key_names_only_its_own_sender() {
     assert!(!is_from(&key, 4));
     assert!(!is_from(&Uuid::new_v4().to_string(), 42));
 }
+
+fn group_mail(group: u128, broadcast: fn(MessageGroupKey) -> GroupBroadcast) -> PeerSignal {
+    PeerSignal::BroadcastConnected {
+        session_cid: 0,
+        group_broadcast: broadcast(MessageGroupKey::new(9, group)),
+    }
+}
+
+/// Control: match any group in `withdraw_invitation` → the invitation to the other group goes too.
+#[tokio::test]
+async fn an_unread_invitation_goes_with_its_group_and_nothing_else_does() {
+    let (manager, target, sender, _) = backend().await;
+    let pers = manager.get_persistence_handler();
+    let invite = |key| GroupBroadcast::Invitation { sender: 9, key };
+    let held = [
+        group_mail(1, invite),
+        group_mail(2, invite),
+        group_mail(1, |key| GroupBroadcast::GroupAvailable { key }),
+        invitation(sender, target),
+    ];
+    for signal in held {
+        CitadelNodePeerLayer::try_add_mailbox(pers, target, signal)
+            .await
+            .expect("held");
+    }
+    let key = MessageGroupKey::new(9, 1);
+    assert!(withdraw_invitation(pers, target, key).await.expect("read"));
+    assert!(!withdraw_invitation(pers, target, key).await.expect("read"));
+    let left = delivered_at_login(&manager, target).await;
+    assert_eq!(left.len(), 3);
+    assert!(
+        !left.iter().any(|signal| matches!(
+            signal,
+            PeerSignal::BroadcastConnected { group_broadcast: GroupBroadcast::Invitation { key: to, .. }, .. } if *to == key
+        )),
+        "still invited to a group that is gone"
+    );
+}

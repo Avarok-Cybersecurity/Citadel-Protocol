@@ -82,6 +82,8 @@ pub(crate) mod group_log_plan;
 pub mod group_mail;
 /// Positioning a group broadcast on the server, with its order stored first.
 pub(crate) mod group_position;
+/// What the server tells those invited to a group who have not answered.
+pub(crate) mod group_invitees;
 /// Whom the server relays a group broadcast to, and whether a message is within its caps
 pub mod group_relay;
 /// A replay group's log at the server: started, turned on, described and read.

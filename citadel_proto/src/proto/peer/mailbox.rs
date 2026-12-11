@@ -15,9 +15,11 @@
 //! layer's write lock, which serializes them.
 
 use crate::error::NetworkError;
+use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
 use crate::proto::peer::peer_layer::{MailboxTransfer, PeerSignal, PEER_MAILBOX_MAP};
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
+use citadel_types::proto::MessageGroupKey;
 use citadel_user::backend::PersistenceHandler;
 use citadel_user::serialization::SyncIO;
 use uuid::Uuid;
@@ -140,6 +142,35 @@ pub(crate) async fn acknowledge<R: Ratchet>(
             .await?;
     }
     Ok(())
+}
+
+/// Lets go of the invitations to the group `key` still held for `cid`, now that it has ended:
+/// they would be read as invitations to a group that is there. Whether there was one.
+pub(crate) async fn withdraw_invitation<R: Ratchet>(
+    pers: &PersistenceHandler<R, R>,
+    cid: u64,
+    key: MessageGroupKey,
+) -> Result<bool, NetworkError> {
+    let held = pers
+        .get_byte_map_values_by_key(cid, 0, PEER_MAILBOX_MAP)
+        .await?;
+    let mut withdrawn = false;
+    for (sub_key, value) in held {
+        let Ok(PeerSignal::BroadcastConnected {
+            group_broadcast: GroupBroadcast::Invitation { key: to, .. },
+            ..
+        }) = PeerSignal::deserialize_from_owned_vector(value)
+        else {
+            continue;
+        };
+        if to == key {
+            let _ = pers
+                .remove_byte_map_value(cid, 0, PEER_MAILBOX_MAP, &sub_key)
+                .await?;
+            withdrawn = true;
+        }
+    }
+    Ok(withdrawn)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
