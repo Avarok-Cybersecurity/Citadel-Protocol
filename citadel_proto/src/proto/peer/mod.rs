@@ -137,6 +137,8 @@ pub(crate) mod coordination;
 
 pub(crate) mod p2p_rearm;
 
+pub(crate) mod p2p_release;
+
 pub(crate) mod p2p_retry;
 
 #[cfg(not(target_family = "wasm"))]

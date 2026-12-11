@@ -25,3 +25,6 @@ pub(crate) const PATH_LOST: Topic = Topic::new(0x5032_0005);
 pub(crate) const DIRECT_TRANSPORTS: Topic = Topic::new(0x5032_0006);
 /// Both ends of a WebRTC attempt listen for the other's description.
 pub(crate) const WEBRTC_READY: Topic = Topic::new(0x5032_0007);
+/// Both ends wait for either to release the pair's TURN route (`link::p2p::release`).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const RELEASED: Topic = Topic::new(0x5032_0008);

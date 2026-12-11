@@ -24,6 +24,14 @@
 - `adopt_account_record` waits its turn behind a write of the same account, and a write that waited
   saves the account as it is then. A save already under way could put the replaced account back,
   in memory and on disk.
+- **A TURN route nobody used kept its allocation for as long as the connection lived**, refreshed,
+  so sessions that were never signed out filled the relay. A TURN route with no message or file for
+  5 minutes (`TURN_IDLE_RELEASE`), and nothing holding it, is now released: the connection moves
+  to the server relay and stays there until either peer asks for an upgrade, on both peers and
+  under both link modes. A managed peer of 0.15.0 is not told of the release and keeps retrying,
+  but takes no new allocation, since each retry waits for this side to meet it first. Direct routes
+  cost no relay and are kept. A process that stops can wait for its releases to reach the relay
+  (`all_turn_allocations_released`), instead of leaving its allocations to expire.
 - **Unreliable datagrams no longer wait behind seconds of older ones.** Each transport held a large
   queue (a WebRTC channel's grew without limit, QUIC's held 1 MiB), so on a slow or lossy link a
   call's audio arrived seconds late. The queues are now a few kilobytes: a WebRTC channel's grows only
@@ -50,6 +58,13 @@
 - `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for
   0.15.0 still compiles. Such a host cannot keep a connection to relays only, so a relay-only pair
   stays on the server relay until it implements the first.
+- `PathControl::release` gives up a connection's TURN route now; `PathControl::hold` keeps it from
+  being released as idle, for traffic the idle rule does not count (UDP datagrams, such as a
+  call's); `PathControl::restore_udp_on_retry` asks for the UDP channel back with the next retry
+  without asking for a retry, so it never undoes a release.
+- `all_turn_allocations_released` and `TURN_RELEASE_TIMEOUT`.
+- `citadel_link::LossCause::Released`, for a route given up on purpose. `LossCause` is not
+  `#[non_exhaustive]`, so a `match` on it that names every cause needs the new one.
 - `OutboundUdpSender::room` waits until the path can take another datagram without queueing it
   behind others, so an application can drop or replace what is stale rather than send it late.
 - `RtcChannelSender::poll_ready`, with a default that is always ready, so a host written for 0.15.0

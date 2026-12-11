@@ -50,6 +50,7 @@ use crate::proto::peer::p2p_outcome::{
 use crate::proto::peer::p2p_path::CampaignEndGuard;
 use crate::proto::peer::p2p_plan::P2pPlan;
 use crate::proto::peer::p2p_rearm;
+use crate::proto::peer::p2p_release;
 use crate::proto::peer::p2p_retry::{wait_for_shared_fall_back, Retry, RetryEnd, Schedule};
 use crate::proto::peer::peer_crypt::PeerNatInfo;
 use crate::proto::peer::peer_layer::PeerConnectionType;
@@ -283,13 +284,21 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
                         let _ = state_container.cut_direct_route(peer_cid);
                     }
                 };
-                if !wait_for_shared_fall_back(&cell, &app, cut).await {
+                let fell_back = citadel_io::tokio::select! {
+                    fell_back = wait_for_shared_fall_back(&cell, &app, &cut) => fell_back,
+                    never = p2p_release::release_when_due(&cell, &cut) => match never {},
+                };
+                if !fell_back {
                     return;
                 }
                 if attached_at.elapsed() >= STABLE_ROUTE {
                     schedule = Schedule::fresh(true);
                 }
                 schedule.wait_first = true;
+                // Released: no retry on either side (the peer agrees to the smaller budget).
+                if cell.release_slot().take() {
+                    schedule.budget = 0;
+                }
             } else {
                 // Out of attempts: stay on the relay and wait to be re-armed.
                 cell.stop_upgrading();

@@ -72,6 +72,8 @@ struct PathShared {
     campaign_alive: AtomicBool,
     /// An upgrade the application asked for (`PeerChannel::upgrade`), for the campaign.
     rearm: super::p2p_rearm::RearmSlot,
+    /// A release the application asked for, and what holds the route in use (`p2p_release`).
+    release: Arc<super::p2p_release::ReleaseSlot>,
     /// The latest upgrade attempt's outcome, published as each attempt ends.
     outcomes: watch::Sender<Option<PathAttemptOutcome>>,
     /// Bytes this connection carried on each path, counted by the streams that carry them.
@@ -98,6 +100,7 @@ impl P2pPathCell {
             status,
             campaign_alive: AtomicBool::new(false),
             rearm: Default::default(),
+            release: Default::default(),
             outcomes: watch::channel(None).0,
             bytes: Default::default(),
             gates: watch::Sender::new(super::class_gates::ClassGates::OPEN),
@@ -288,6 +291,10 @@ impl P2pPathCell {
 
     pub(crate) fn rearm(&self) -> &super::p2p_rearm::RearmSlot {
         &self.0.rearm
+    }
+
+    pub(crate) fn release_slot(&self) -> &Arc<super::p2p_release::ReleaseSlot> {
+        &self.0.release
     }
 
     fn publish(&self, change: impl FnOnce(&PathShared, &mut P2pPathStatus)) {

@@ -14,6 +14,7 @@ use stun::attributes::{ATTR_NONCE, ATTR_REALM, ATTR_XORMAPPED_ADDRESS, ATTR_XOR_
 use super::codec::{self, Attr, LongTermAuth};
 use super::config::{TurnServerCredential, TurnTransport};
 use super::driver::{self, Shared};
+use super::release;
 use super::transaction::{invalid, request, transact, turn_error};
 use super::transport::{self, LINK_QUEUE_FRAMES};
 use crate::udp_traversal::abort_on_drop::AbortOnDrop;
@@ -87,6 +88,7 @@ impl TurnAllocation {
                 async move { transact(&shared, method, &attrs).await }
             },
         ));
+        release::allocated();
         log::info!(target: "citadel", "TURN allocation {relayed_addr} on {} via {:?} (lifetime {lifetime:?})", link.server_addr, server.url.transport);
         Ok(Self {
             shared,
@@ -235,13 +237,21 @@ impl Drop for TurnAllocation {
             return;
         };
         let shared = self.shared.clone();
-        if let Ok(rt) = citadel_io::tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                let attrs = [Attr::Lifetime(Duration::ZERO)];
-                let release = transact(&shared, codec::METHOD_REFRESH, &attrs);
-                let _ = citadel_io::tokio::time::timeout(Duration::from_secs(2), release).await;
-                drop(tasks);
-            });
+        match citadel_io::tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    let attrs = [Attr::Lifetime(Duration::ZERO)];
+                    let release = transact(&shared, codec::METHOD_REFRESH, &attrs);
+                    let _ =
+                        citadel_io::tokio::time::timeout(release::TURN_RELEASE_TIMEOUT, release)
+                            .await;
+                    drop(tasks);
+                    release::released();
+                });
+            }
+            Err(_) => {
+                release::released();
+            }
         }
     }
 }
