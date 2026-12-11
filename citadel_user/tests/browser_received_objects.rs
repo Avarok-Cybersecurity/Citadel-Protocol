@@ -3,6 +3,8 @@
 
 #![cfg(all(target_family = "wasm", feature = "browser-storage"))]
 
+#[path = "common/held_objects.rs"]
+mod held_objects;
 #[path = "common/received_names.rs"]
 mod received_names;
 #[path = "common/received_objects.rs"]
@@ -46,4 +48,6 @@ over_both_stores!(
     received_names::a_file_sent_again_after_it_broke_off_has_its_own_name
     received_names::a_fetched_copy_replaces_the_last_copy_only
     received_names::a_file_put_there_meanwhile_is_not_overwritten
+    held_objects::held_objects_are_listed_with_their_records
+    held_objects::a_held_object_is_removed_alone
 );

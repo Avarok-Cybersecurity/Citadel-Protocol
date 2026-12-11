@@ -3,6 +3,8 @@
 
 #![cfg(all(feature = "filesystem", not(target_family = "wasm")))]
 
+#[path = "common/held_objects.rs"]
+mod held_objects;
 #[path = "common/received_names.rs"]
 mod received_names;
 #[path = "common/received_objects.rs"]
@@ -62,4 +64,14 @@ async fn a_fetched_copy_replaces_the_last_copy_only() {
 #[tokio::test]
 async fn a_file_put_there_meanwhile_is_not_overwritten() {
     received_names::a_file_put_there_meanwhile_is_not_overwritten(backend()).await;
+}
+
+#[tokio::test]
+async fn held_objects_are_listed_with_their_records() {
+    held_objects::held_objects_are_listed_with_their_records(backend()).await;
+}
+
+#[tokio::test]
+async fn a_held_object_is_removed_alone() {
+    held_objects::a_held_object_is_removed_alone(backend()).await;
 }

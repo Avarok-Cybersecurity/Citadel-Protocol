@@ -11,6 +11,9 @@
   `FileIO` gains `stat`, `read_range` and `available_bytes`, `AsyncStreamWriter` gains `abort`,
   and `ObjectSource` gains `try_get_async_stream`, each with a default, so existing
   implementations still compile. `file_names::sanitize_file_name` makes a received name safe.
+- **The objects a node holds for others can be listed, read and removed**
+  (`FileStore::held_objects`, `held_object`, `held_object_file`, `remove_held_object`), so an
+  application can move them to another store. `backend_kv_store::DATA_MAP_KEY` is public.
 - **A stored RE-VFS object names the length of its groups**, so one sealed in groups of a size of
   its owner's choosing opens again. Objects stored before still open, and an older node still
   reads the new records.
@@ -28,7 +31,9 @@
   pulled from its holder is kept apart, in `transfers/pulled/`, where it replaces the last copy
   (`BackendConnection::stream_pulled_object_to_backend`, with a default). `FileIO` gains `exists`,
   with a default.
-- **Deleting an account deletes the files it received**, finished or not, with its RE-VFS objects.
+- **Deleting an account deletes its files.** At a server, what the account sent it, finished or
+  not. At a client, the objects held for, and the copies fetched from, the peers that no other
+  account of the node has.
 - **A file with nothing in it is sent**, as one empty group.
 - **A browser node no longer crashes when its network drops.** A browser sends `close` after the
   `error` of a failed WebSocket, and by then the callback for it had been freed. That threw "closure

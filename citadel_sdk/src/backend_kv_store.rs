@@ -42,7 +42,9 @@
 use crate::prelude::*;
 use std::collections::HashMap;
 
-const DATA_MAP_KEY: &str = "_INTERNAL_DATA_MAP";
+/// The byte map that [`BackendHandler`] keeps an application's values in, for an application that
+/// reads them from a backend with no node running.
+pub const DATA_MAP_KEY: &str = "_INTERNAL_DATA_MAP";
 
 #[async_trait]
 /// Contains a trait for persisting application-level data in a K,V store that is unique

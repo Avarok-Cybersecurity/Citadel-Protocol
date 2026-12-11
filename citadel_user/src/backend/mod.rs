@@ -79,6 +79,12 @@ pub mod file_io;
 pub mod file_io_backend;
 /// Where a backend keeps its files
 pub mod file_store;
+/// The objects a backend holds for other nodes
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+pub mod held_objects;
 /// A backend over SQL storage the host provides (e.g. a Durable Object's SQLite)
 pub mod host_sql;
 /// Implementation for an in-memory backend. No synchronization occurs.

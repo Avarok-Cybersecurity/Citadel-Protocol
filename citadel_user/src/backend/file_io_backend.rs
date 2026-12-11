@@ -140,12 +140,16 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         self.write_order.forget(cid);
         // The memory backend removed the account from its peers' accounts; their files still
         // list it until they are written again, and would bring it back at the next load.
-        for peer in peers {
-            if self.memory_backend.cid_is_registered(peer).await? {
-                self.save_cnac_by_cid(peer).await?;
+        for peer in &peers {
+            if self.memory_backend.cid_is_registered(*peer).await? {
+                self.save_cnac_by_cid(*peer).await?;
             }
         }
-        self.remove_files_of(cid).await
+        self.remove_files_of(cid).await?;
+        if is_personal {
+            self.remove_files_held_for(&peers).await?;
+        }
+        Ok(())
     }
 
     async fn purge(&self) -> Result<usize, AccountError> {
@@ -576,37 +580,6 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
         Ok(stored)
     }
 
-    /// Removes every file stored for the account: its encrypted virtual filesystem, and the files
-    /// it received or fetched, finished or not.
-    async fn remove_files_of(&self, cid: u64) -> Result<(), AccountError> {
-        let dirs = self.directory_store.as_ref().unwrap();
-        let pulled = format!("{}{PULLED_SUBDIR}/", dirs.file_transfer_dir);
-        for dir in [&dirs.virtual_dir, &dirs.file_transfer_dir, &pulled] {
-            self.remove_dir_of(cid, dir).await?;
-        }
-        Ok(())
-    }
-
-    /// Removes `cid`'s directory in `dir`, if it ever stored anything there.
-    async fn remove_dir_of(&self, cid: u64, dir: &str) -> Result<(), AccountError> {
-        if !self
-            .file_io
-            .exists(dir.trim_end_matches(['/', '\\']))
-            .await?
-        {
-            return Ok(());
-        }
-        let name = cid.to_string();
-        let owned = self.file_io.read_dir(dir).await?.into_iter().find(|entry| {
-            !entry.is_file
-                && Path::new(&entry.path).file_name() == Some(std::ffi::OsStr::new(&name))
-        });
-        match owned {
-            Some(entry) => self.file_io.remove_dir_all(&entry.path).await,
-            None => Ok(()),
-        }
-    }
-
     /// May a "nothing changed in memory" skip be trusted for this CID?
     ///
     /// Only when the file is known to match memory. After a failed save it does
@@ -696,6 +669,9 @@ async fn delete_paths<T: AsRef<Path>>(
     }
     Ok(())
 }
+
+#[path = "file_io_backend_removal.rs"]
+mod removal;
 
 #[path = "file_io_backend_records.rs"]
 mod records;
