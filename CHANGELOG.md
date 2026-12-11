@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 0.15.0
+
+### If you use 0.14.0 or 0.13.0
+
+**New projects can't build either one, so please move to 0.15.0.** Both stopped compiling when their
+dependencies released new versions: 0.14.0 because it named `tokio` twice, 0.13.0 because it used a
+private part of `serde`. A project with an older `Cargo.lock` may still build. The broken 0.14.0
+crates are yanked.
+
+- **Rust 1.88 or later is required (breaking).** No minimum was stated before. Every crate now
+  states it, so cargo can choose dependency versions that support your compiler.
+- **Upgrade every node together (breaking).** 0.15.0 speaks protocol 0.12.11 and refuses anything
+  older than 0.12.10. 0.14.0 spoke 0.10.0 and 0.13.0 spoke 0.7.0, so neither can talk to it.
+- **We have not tested opening accounts or files stored by 0.14.0 or earlier.** Back them up first.
+- **Settings that used to be assumed are now required (breaking).** `NodeBuilder::build` returns an
+  error that names the missing one:
+  - every node: `with_stun_servers` (three or more), `with_direct_path`, `with_link_manager` and
+    `with_max_security_level`;
+  - a server as well: `with_path_policy` and `with_server_limits`.
+
+  The examples at the top of the `citadel_sdk` documentation set all of them, and are compiled in CI.
+  The other API changes are under Breaking, below.
+- **Your dependency tree gains `citadel-wtransport`.** It is a temporary copy of `wtransport` 0.7.2
+  with two fixes that are not released yet. We'll return to `wtransport` when they are.
+
+Known limits:
+
+- A debug build can panic in `quinn-proto` 0.11 after a failed change of network path. Release builds
+  leave that check out. The fix is on quinn's main branch and not yet in a 0.11 release.
+- Build with a stable compiler. A nightly one can select an AVX-512 backend of `curve25519-dalek` 4
+  that has a security advisory (RUSTSEC-2026-0620).
+
+All 18 crates now carry one version number. `citadel_link`, `citadel_media`, `citadel_negotiation`
+and `citadel_phrase` are published for the first time.
+
 ### Added
 
 - **WebTransport carries C2S beside the WebSocket (native).** A server takes WebTransport

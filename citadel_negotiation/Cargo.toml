@@ -1,9 +1,10 @@
 [package]
 name = "citadel_negotiation"
-version = "0.14.0"
+version = "0.15.0"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 description = "A pure, glare-safe negotiator for in-session settings between two Citadel peers"
 edition = "2021"
+rust-version.workspace = true
 homepage = "https://avarok.net/"
 repository = "https://github.com/Avarok-Cybersecurity/Citadel-Protocol"
 readme = "../README.md"

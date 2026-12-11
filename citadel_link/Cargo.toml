@@ -1,9 +1,10 @@
 [package]
 name = "citadel_link"
-version = "0.1.0"
+version = "0.15.0"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 description = "The pure core of the Citadel RobustConnectionManager: link typestates, the heal state machine, the settings decision and the undelivered-payload outbox"
 edition = "2021"
+rust-version.workspace = true
 homepage = "https://avarok.net/"
 repository = "https://github.com/Avarok-Cybersecurity/Citadel-Protocol"
 readme = "../README.md"

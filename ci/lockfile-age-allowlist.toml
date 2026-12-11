@@ -26,3 +26,9 @@ name = "serde_json"
 version = "1.0.157"
 added = 2026-12-08
 reason = "RUSTSEC-2026-0649 and RUSTSEC-2026-0650 fix; serde_json 1.0.154 lets a RawValue from a Map skip validation and overflows the stack on \"$serde_json::private::RawValue\", which cargo deny refuses (job 147063887840)"
+
+[[exception]]
+name = "pin-project-lite"
+version = "0.2.19"
+added = 2026-12-10
+reason = "every earlier 0.2 release was yanked for the soundness bug 0.2.19 fixes (PinnedDrop with project_replace); same author, same publishing workflow, source compared with 0.2.17"

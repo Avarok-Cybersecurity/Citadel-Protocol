@@ -51,3 +51,10 @@ bench = false
 # Keep debug symbols in the optimized fuzz build so crashes are easy to triage (afl builds release).
 [profile.release]
 debug = true
+
+# The same patches as the SDK's workspace (../Cargo.toml says why each): a patch applies only where
+# it is declared, and without them this would fuzz crates the SDK does not run.
+[patch.crates-io]
+quinn-proto = { git = "https://github.com/Avarok-Cybersecurity/quinn", rev = "5413bbaa53a1df59b25b75da5f572369a0c811f7" }
+citadel-wtransport = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "579959ff8809f2e7cf3c7c1a6652f414a78b13bf" }
+citadel-wtransport-proto = { git = "https://github.com/Avarok-Cybersecurity/wtransport", rev = "579959ff8809f2e7cf3c7c1a6652f414a78b13bf" }

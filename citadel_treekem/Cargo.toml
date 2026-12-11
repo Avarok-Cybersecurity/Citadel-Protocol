@@ -1,8 +1,9 @@
 [package]
 name = "citadel_treekem"
-version = "0.14.0"
+version = "0.15.0"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 edition = "2021"
+rust-version.workspace = true
 description = "Post-quantum TreeKEM continuous group key agreement (CGKA) for zero-trust group messaging"
 homepage = "https://avarok.net/"
 repository = "https://github.com/Avarok-Cybersecurity/Citadel-Protocol"
