@@ -54,6 +54,9 @@
   WebKit.
 - A failed IndexedDB transaction now reports its cause. It reported `undefined`, and threw the same
   uncaught error when more than one of its requests failed.
+- `adopt_account_record` waits its turn behind a write of the same account, and a write that waited
+  saves the account as it is then. A save already under way could put the replaced account back,
+  in memory and on disk.
 
 ## 0.15.0
 

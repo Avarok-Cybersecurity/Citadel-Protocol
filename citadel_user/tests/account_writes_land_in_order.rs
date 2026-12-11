@@ -109,3 +109,74 @@ async fn a_slow_write_of_an_older_snapshot_does_not_undo_a_newer_one() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Another agent's record of the account replaces this one's while a write of it is under way.
+/// Whichever goes first, the record is what is left: a save that read the account before it was
+/// replaced must not put it back.
+async fn a_record_adopted_during_a_write(name: &str, write_goes_first: bool) {
+    let dir = fresh_dir(name);
+    let home = format!("{}/", dir.display());
+    let cid = {
+        let mgr = manager(file_backend(&dir), cheap_argon()).await;
+        register(&mgr, name, "password123").await.0
+    };
+    let record = {
+        let other = connected(&home, Arc::new(StdFileIO)).await;
+        let value = b"theirs".to_vec();
+        other
+            .store_byte_map_value(cid, 0, "map", "whose", value)
+            .await
+            .unwrap();
+        let record = other.stored_account_record(cid).await.unwrap().unwrap();
+        // This one has no word of it yet.
+        other
+            .remove_byte_map_value(cid, 0, "map", "whose")
+            .await
+            .unwrap();
+        record
+    };
+
+    let slow = Arc::new(SlowNextWrite {
+        disk: StdFileIO,
+        hold_next: AtomicBool::new(true),
+    });
+    let backend = connected(&home, slow).await;
+    let write = async {
+        if !write_goes_first {
+            tokio::task::yield_now().await;
+        }
+        backend
+            .store_byte_map_value(cid, 0, "map", "mine", b"mine".to_vec())
+            .await
+    };
+    let adopt = async {
+        if write_goes_first {
+            tokio::task::yield_now().await;
+        }
+        backend.adopt_account_record(record).await
+    };
+    let (written, adopted) = tokio::join!(write, adopt);
+    written.unwrap();
+    assert_eq!(adopted.unwrap(), cid);
+
+    let reloaded = connected(&home, Arc::new(StdFileIO)).await;
+    for (which, backend) in [("memory", &backend), ("disk", &reloaded)] {
+        let whose = backend.get_byte_map_value(cid, 0, "map", "whose").await;
+        assert_eq!(
+            whose.unwrap().as_deref(),
+            Some(b"theirs".as_slice()),
+            "the adopted record is gone from {which}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_write_under_way_does_not_undo_an_adopted_record() {
+    a_record_adopted_during_a_write("adopted_second", true).await;
+}
+
+#[tokio::test]
+async fn a_write_that_waits_for_an_adoption_writes_the_adopted_record() {
+    a_record_adopted_during_a_write("adopted_first", false).await;
+}

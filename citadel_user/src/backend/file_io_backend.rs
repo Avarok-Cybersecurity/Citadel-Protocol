@@ -92,10 +92,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         let cid = cnac.get_cid();
         // The snapshot is taken in the account's turn, so the write that lands last took it last.
         let _turn = self.write_order.turn(cid).await;
-        let bytes = cnac.generate_proper_bytes()?;
-        let path = self.generate_cnac_local_save_path(cid, cnac.is_personal());
-        let path_str = path.to_string_lossy();
-        self.file_io.write_file(&path_str, &bytes).await?;
+        self.write_in_turn(cnac).await?;
         self.memory_backend.save_cnac(cnac).await
     }
 
@@ -505,7 +502,19 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
 }
 
 impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
+    /// `cnac`'s file, as the account is now. The caller holds the account's turn.
+    async fn write_in_turn(&self, cnac: &ClientNetworkAccount<R, Fcm>) -> Result<(), AccountError> {
+        let bytes = cnac.generate_proper_bytes()?;
+        let path = self.generate_cnac_local_save_path(cnac.get_cid(), cnac.is_personal());
+        self.file_io
+            .write_file(&path.to_string_lossy(), &bytes)
+            .await
+    }
+
     async fn save_cnac_by_cid(&self, cid: u64) -> Result<(), AccountError> {
+        // Looked up in the account's turn: while this waited, another agent's record may have
+        // replaced the account (`adopt_record`), and the one from before must not come back.
+        let _turn = self.write_order.turn(cid).await;
         let cnac = self
             .memory_backend
             .clients
@@ -513,7 +522,7 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
             .get(&cid)
             .cloned()
             .ok_or(AccountError::account_client_non_exists(cid))?;
-        let outcome = self.save_cnac(&cnac).await;
+        let outcome = self.write_in_turn(&cnac).await;
         // Record whether the file now matches memory — see `stale_on_disk`.
         match &outcome {
             Ok(()) => {
