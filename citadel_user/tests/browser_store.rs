@@ -7,10 +7,10 @@
 
 #![cfg(all(target_family = "wasm", feature = "browser-storage"))]
 
-#[path = "../../citadel_sdk/tests/common_wasm/uncaught.rs"]
-mod uncaught;
 #[path = "common/file_store_conformance.rs"]
 mod file_store_conformance;
+#[path = "../../citadel_sdk/tests/common_wasm/uncaught.rs"]
+mod uncaught;
 
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_user::account_manager::AccountManager;

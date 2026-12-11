@@ -20,6 +20,14 @@
 
 ### Fixed
 
+- **A request to register with someone who is away stands until they answer it.** It could be
+  answered only while the asker stayed signed in, for an hour at most, and a ninth repeat came back
+  as a refusal. The server keeps one request a pair, hands it over at sign-in, and connects the two
+  when it is accepted, whether or not the asker is there. Only the server needs the update.
+- **An invitation made with a group reaches someone who is offline**, as one made later did. It is
+  mailed to the owner's peers. Only the server needs the update.
+- **A group that ends takes back its invitations.** Those still in the mail are removed, and an
+  invitee who has not answered gets `GroupBroadcast::Disconnected`. Only the server needs the update.
 - **A transfer that ends early leaves no file.** A sender that vanished, or a disk that filled,
   left the part that had arrived under the file's own name, and replaced a file already there. A
   received file now appears only once all of it is stored. A full store is reported as
