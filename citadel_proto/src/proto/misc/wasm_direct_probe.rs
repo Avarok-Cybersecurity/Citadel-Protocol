@@ -38,6 +38,7 @@ pub(super) async fn promote_when_proven<
     session: &CitadelSession<R, T>,
     remote: DirectP2PRemote,
     mut route: ProbedRoute,
+    path: P2pRoute,
     policy: crate::proto::peer::direct_probe::DirectPathPolicy,
 ) -> Result<(), StageFailure> {
     let started = Instant::now();
@@ -87,7 +88,7 @@ pub(super) async fn promote_when_proven<
             .get(&route.peer_cid)
             .and_then(|vconn| vconn.endpoint_container.as_ref())
         {
-            endpoint.p2p_path.set(P2pRoute::Direct);
+            endpoint.p2p_path.set(path);
         }
     }
     log::info!(target: "citadel", "[WebRTC P2P] a probe to {} came back over the data channel; it now carries the connection", route.peer_cid);

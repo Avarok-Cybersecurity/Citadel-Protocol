@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A browser peer that asked for relays only was connected directly.** The WebRTC path ignored the
+  attempt's plan, so `TurnPolicy::RelayOnly` (and a path policy without the direct path) still let the
+  peers learn each other's addresses. Only relayed candidates are gathered now, and with no usable
+  relay the pair stays on the server relay.
+- **A browser peer now uses the relays given for the connection** (`SetPeerTurnConfig`), not only the
+  node's `with_turn_servers`.
+- **A browser's relayed path is reported as `P2pPath::Turn`**, from its selected candidate pair. It
+  was always reported as direct.
+- **A browser's offer no longer waits for a relay that never answers.** After 4 s it is sent with the
+  candidates found so far.
+
+### Added
+
+- `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for
+  0.15.0 still compiles. Such a host cannot keep a connection to relays only, so a relay-only pair
+  stays on the server relay until it implements the first.
+
 ## 0.15.0
 
 ### If you use 0.14.0 or 0.13.0

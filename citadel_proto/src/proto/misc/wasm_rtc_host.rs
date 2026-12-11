@@ -80,6 +80,15 @@ pub struct RtcChannel {
     pub events: UnboundedReceiver<RtcChannelEvent>,
 }
 
+/// Where a connected peer connection's traffic goes, from its selected candidate pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtcRoute {
+    /// Between the peers' own addresses.
+    Direct,
+    /// Through a TURN relay; `both` when each peer sends through one of its own.
+    Relayed { both: bool },
+}
+
 /// One peer connection, held by a host. Dropping it (and every channel it opened) releases it.
 pub trait RtcPeer {
     /// Initiator: the offer, with the candidates gathered for it.
@@ -93,6 +102,13 @@ pub trait RtcPeer {
     fn apply_answer(&self, answer: SessionDescription) -> LocalBoxFuture<'_, io::Result<()>>;
     /// The channel of `kind`, once it is open. Fails if it never opens or was not asked for.
     fn open_channel(&self, kind: RtcChannelKind) -> LocalBoxFuture<'_, io::Result<RtcChannel>>;
+    /// The route in use. Asked once a channel is open. A host that cannot tell fails, and the path
+    /// is then reported as what the attempt allowed.
+    fn route(&self) -> LocalBoxFuture<'_, io::Result<RtcRoute>> {
+        Box::pin(std::future::ready(Err(unsupported(
+            "this WebRTC host does not report its route",
+        ))))
+    }
 }
 
 /// Opens peer connections for a node (see the module documentation).
@@ -101,6 +117,19 @@ pub trait RtcPeer {
 /// one thread a browser node runs on.
 pub trait RtcHost: Send + Sync + 'static {
     fn create_peer(&self, spec: RtcPeerSpec) -> io::Result<Box<dyn RtcPeer>>;
+
+    /// A peer connection that gathers relayed candidates only (`iceTransportPolicy: "relay"`), so
+    /// the peer never learns this device's addresses. A host that does not offer it fails, and the
+    /// peers stay on the server relay rather than connecting directly.
+    fn create_relay_only_peer(&self, _spec: RtcPeerSpec) -> io::Result<Box<dyn RtcPeer>> {
+        Err(unsupported(
+            "this WebRTC host cannot keep a connection to relays only",
+        ))
+    }
+}
+
+fn unsupported(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, why)
 }
 
 /// A node with no WebRTC: every direct attempt fails at once, and peers stay on the relay.
@@ -108,8 +137,7 @@ pub struct NoRtcHost;
 
 impl RtcHost for NoRtcHost {
     fn create_peer(&self, _spec: RtcPeerSpec) -> io::Result<Box<dyn RtcPeer>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        Err(unsupported(
             "this node has no WebRTC host; direct P2P is off and peers use the server relay",
         ))
     }

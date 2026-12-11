@@ -9,8 +9,10 @@
 
 use super::wasm_io::IceServerConfig;
 use super::wasm_rtc_host::{
-    RtcChannel, RtcChannelKind, RtcHost, RtcPeer, RtcPeerSpec, RtcRole, SessionDescription,
+    RtcChannel, RtcChannelKind, RtcHost, RtcPeer, RtcPeerSpec, RtcRole, RtcRoute,
+    SessionDescription,
 };
+use crate::proto::peer::p2p_path::P2pRoute;
 use crate::proto::peer::peer_crypt::WebRtcSignalingPayload;
 use citadel_types::proto::UdpMode;
 
@@ -20,6 +22,14 @@ const UDP_DATACHANNEL_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::f
 pub(super) struct EstablishedChannels {
     pub reliable: RtcChannel,
     pub unreliable: Option<RtcChannel>,
+    pub route: P2pRoute,
+}
+
+/// What both legs open a peer connection with.
+pub(super) struct IceExchange {
+    pub servers: Vec<IceServerConfig>,
+    pub relay_only: bool,
+    pub udp_mode: UdpMode,
 }
 
 type Signaling<'a> = &'a dyn Fn(WebRtcSignalingPayload) -> Result<(), crate::error::NetworkError>;
@@ -27,14 +37,48 @@ type SignalRx = citadel_io::tokio::sync::mpsc::UnboundedReceiver<WebRtcSignaling
 
 fn open_peer(
     host: &dyn RtcHost,
-    ice_servers: &[IceServerConfig],
+    ice: &IceExchange,
     role: RtcRole,
-    udp_mode: UdpMode,
 ) -> std::io::Result<Box<dyn RtcPeer>> {
-    host.create_peer(RtcPeerSpec {
-        ice_servers: ice_servers.to_vec(),
+    let spec = RtcPeerSpec {
+        ice_servers: ice.servers.clone(),
         role,
-        unreliable: matches!(udp_mode, UdpMode::Enabled),
+        unreliable: matches!(ice.udp_mode, UdpMode::Enabled),
+    };
+    match ice.relay_only {
+        true => host.create_relay_only_peer(spec),
+        false => host.create_peer(spec),
+    }
+}
+
+/// The channels of a connected `peer`, and the route under them. A relay-only exchange that came
+/// out direct is refused: its host did not honour the rule, and the peer must not be used.
+async fn establish(peer: &dyn RtcPeer, ice: &IceExchange) -> std::io::Result<EstablishedChannels> {
+    let reliable = peer.open_channel(RtcChannelKind::Reliable).await?;
+    let unreliable = await_udp_channel_open(peer, ice.udp_mode).await;
+    let route = match peer.route().await {
+        Ok(RtcRoute::Relayed { both }) => P2pRoute::Turn { relayed_both: both },
+        Ok(RtcRoute::Direct) if ice.relay_only => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the browser connected directly although only a relay was allowed",
+            ))
+        }
+        Ok(RtcRoute::Direct) => P2pRoute::Direct,
+        Err(err) => {
+            log::warn!(target: "citadel", "the WebRTC route is unknown ({err}); reported as what the attempt allowed");
+            match ice.relay_only {
+                true => P2pRoute::Turn {
+                    relayed_both: false,
+                },
+                false => P2pRoute::Direct,
+            }
+        }
+    };
+    Ok(EstablishedChannels {
+        reliable,
+        unreliable,
+        route,
     })
 }
 
@@ -76,12 +120,11 @@ fn signal(send_signaling: Signaling<'_>, payload: WebRtcSignalingPayload) -> std
 /// Initiator: create offer, send it, wait for answer, open DataChannel(s).
 pub(super) async fn hole_punch_initiator(
     host: &dyn RtcHost,
-    ice_servers: &[IceServerConfig],
+    ice: &IceExchange,
     send_signaling: Signaling<'_>,
     sig_rx: &mut SignalRx,
-    udp_mode: UdpMode,
 ) -> std::io::Result<EstablishedChannels> {
-    let peer = open_peer(host, ice_servers, RtcRole::Initiator, udp_mode)?;
+    let peer = open_peer(host, ice, RtcRole::Initiator)?;
     let offer = peer.create_offer().await?;
     signal(
         send_signaling,
@@ -110,21 +153,15 @@ pub(super) async fn hole_punch_initiator(
         }
     }
 
-    let reliable = peer.open_channel(RtcChannelKind::Reliable).await?;
-    let unreliable = await_udp_channel_open(peer.as_ref(), udp_mode).await;
-    Ok(EstablishedChannels {
-        reliable,
-        unreliable,
-    })
+    establish(peer.as_ref(), ice).await
 }
 
 /// Responder: wait for offer, create answer, send it, accept DataChannel(s).
 pub(super) async fn hole_punch_responder(
     host: &dyn RtcHost,
-    ice_servers: &[IceServerConfig],
+    ice: &IceExchange,
     send_signaling: Signaling<'_>,
     sig_rx: &mut SignalRx,
-    udp_mode: UdpMode,
 ) -> std::io::Result<EstablishedChannels> {
     let offer = match next_signal(sig_rx).await? {
         WebRtcSignalingPayload::Offer {
@@ -142,7 +179,7 @@ pub(super) async fn hole_punch_responder(
         }
     };
 
-    let peer = open_peer(host, ice_servers, RtcRole::Responder, udp_mode)?;
+    let peer = open_peer(host, ice, RtcRole::Responder)?;
     let answer = peer.accept_offer(offer).await?;
     signal(
         send_signaling,
@@ -152,10 +189,5 @@ pub(super) async fn hole_punch_responder(
         },
     )?;
 
-    let reliable = peer.open_channel(RtcChannelKind::Reliable).await?;
-    let unreliable = await_udp_channel_open(peer.as_ref(), udp_mode).await;
-    Ok(EstablishedChannels {
-        reliable,
-        unreliable,
-    })
+    establish(peer.as_ref(), ice).await
 }

@@ -7,9 +7,19 @@
 
 use super::wasm_io::WasmIO;
 use super::wasm_p2p_established::on_datachannel_established;
-use super::wasm_p2p_signaling::{hole_punch_initiator, hole_punch_responder};
+use super::wasm_p2p_signaling::{hole_punch_initiator, hole_punch_responder, IceExchange};
 use super::wasm_stream::SendFuture;
 use crate::proto::peer::peer_crypt::WebRtcSignalingPayload;
+
+/// The browser's clock as the standard library's type, which credentials' expiries are in (the
+/// standard library has no clock of its own here).
+fn wall_clock() -> std::time::SystemTime {
+    use citadel_io::time::{SystemTime, UNIX_EPOCH};
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the browser's clock reads after 1970");
+    std::time::UNIX_EPOCH + since
+}
 
 // ── PlatformOps impl ────────────────────────────────────────────────
 
@@ -39,29 +49,48 @@ impl super::platform_ops::PlatformOps for WasmIO {
         plan: crate::proto::peer::p2p_plan::P2pPlan,
     ) -> impl std::future::Future<Output = crate::proto::peer::p2p_outcome::AttemptReport>
            + crate::macros::ContextRequirements {
+        use crate::proto::peer::p2p_ice_plan::ice_plan;
         use crate::proto::peer::p2p_outcome::{tried, AttemptReport, PathStage, StageFailure};
         use crate::proto::peer::p2p_path::P2pRoute;
         use crate::proto::peer::peer_layer::PeerSignal;
 
         SendFuture(async move {
             let started = citadel_io::time::Instant::now();
-            // The DataChannel is the direct stage here, whether the browser's ICE agent punched
-            // a hole or relayed through one of its TURN servers.
-            let direct = |result: Result<(), StageFailure>| {
-                let route = result.is_ok().then_some(P2pRoute::Direct);
-                let stage = tried(PathStage::Direct, result, started.elapsed());
+            // The ICE exchange rides its own signaling, so the registered endpoint is not needed.
+            let _ = (peer_nat_info, app, endpoint_ratchet, sync_instant);
+            let Some(ice) = ice_plan(&plan, wall_clock()) else {
+                log::warn!(target: "citadel", "only a relay may connect to peer {peer_cid} and none is usable; staying on the server relay");
+                let why = Err(StageFailure::AllocationFailed);
+                return AttemptReport {
+                    stages: vec![tried(PathStage::Turn, why, started.elapsed())],
+                    route: None,
+                };
+            };
+            // A browser punches and relays in one exchange, so an attempt is one stage: the one
+            // whose route it made, or on failure the one it was allowed to make.
+            let relay_only = ice.relay_only;
+            let report = |result: Result<P2pRoute, StageFailure>| {
+                let relayed = match result {
+                    Ok(route) => matches!(route, P2pRoute::Turn { .. }),
+                    Err(_) => relay_only,
+                };
+                let stage = if relayed {
+                    PathStage::Turn
+                } else {
+                    PathStage::Direct
+                };
                 AttemptReport {
-                    stages: vec![stage],
-                    route,
+                    stages: vec![tried(stage, result.map(|_| ()), started.elapsed())],
+                    route: result.ok(),
                 }
             };
-            // The browser's ICE agent owns relaying (its TURN servers come from the node's
-            // `with_turn_servers`); the native TURN plan does not apply here. The ICE exchange
-            // rides its own signaling, so the registered endpoint is not needed either.
-            let _ = (peer_nat_info, app, endpoint_ratchet, sync_instant, plan);
 
             let is_initiator = node_type == netbeam::sync::RelativeNodeType::Initiator;
-            let ice_servers = session.p2p_ice_servers();
+            let ice = IceExchange {
+                servers: session.p2p_ice_servers(&ice),
+                relay_only,
+                udp_mode,
+            };
             // Who holds the RTCPeerConnection: this realm, a page reached from a Worker, or
             // nobody (the relay stays). The node's configuration says which.
             let rtc_host = session.client_config.rtc_host.clone();
@@ -102,23 +131,9 @@ impl super::platform_ops::PlatformOps for WasmIO {
                 };
 
             let result = if is_initiator {
-                hole_punch_initiator(
-                    rtc_host.as_ref(),
-                    &ice_servers,
-                    &send_signaling,
-                    &mut sig_rx,
-                    udp_mode,
-                )
-                .await
+                hole_punch_initiator(rtc_host.as_ref(), &ice, &send_signaling, &mut sig_rx).await
             } else {
-                hole_punch_responder(
-                    rtc_host.as_ref(),
-                    &ice_servers,
-                    &send_signaling,
-                    &mut sig_rx,
-                    udp_mode,
-                )
-                .await
+                hole_punch_responder(rtc_host.as_ref(), &ice, &send_signaling, &mut sig_rx).await
             };
 
             // Clean up signaling channel
@@ -129,8 +144,9 @@ impl super::platform_ops::PlatformOps for WasmIO {
 
             match result {
                 // The channel is attached only once a sealed probe has gone over it and back.
-                Ok(channels) => direct(
-                    on_datachannel_established::<R, Self>(
+                Ok(channels) => {
+                    let route = channels.route;
+                    let attached = on_datachannel_established::<R, Self>(
                         session,
                         channels,
                         peer_cid,
@@ -139,11 +155,12 @@ impl super::platform_ops::PlatformOps for WasmIO {
                         session_security_settings,
                         direct_path,
                     )
-                    .await,
-                ),
+                    .await;
+                    report(attached.map(|()| route))
+                }
                 Err(err) => {
                     log::warn!(target: "citadel", "WebRTC hole punch failed: {err}; staying on the relay");
-                    direct(Err(StageFailure::PunchFailed))
+                    report(Err(StageFailure::PunchFailed))
                 }
             }
         })

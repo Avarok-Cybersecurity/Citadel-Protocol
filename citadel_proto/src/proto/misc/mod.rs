@@ -160,6 +160,8 @@ pub mod wasm_rtc_host;
 #[cfg(target_family = "wasm")]
 pub mod wasm_rtc_page;
 #[cfg(target_family = "wasm")]
+mod wasm_rtc_route;
+#[cfg(target_family = "wasm")]
 pub mod wasm_stream;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_stream_dc;

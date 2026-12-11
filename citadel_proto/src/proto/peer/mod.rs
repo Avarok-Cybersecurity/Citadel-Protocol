@@ -129,6 +129,10 @@ pub(crate) mod direct_route;
 pub(crate) mod disconnect_request;
 pub(crate) mod pair_role;
 
+/// Only a browser node runs its attempts through an ICE agent.
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) mod p2p_ice_plan;
+
 pub(crate) mod p2p_campaign;
 
 pub(crate) mod coordination;

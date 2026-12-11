@@ -28,6 +28,7 @@ pub(super) async fn on_datachannel_established<
     let EstablishedChannels {
         reliable,
         unreliable: udp_channel,
+        route: path,
     } = channels;
     let stream = super::wasm_stream::WasmStream::DataChannel(WasmDataChannelStream::new(reliable));
     let (sink, source) = super::safe_split_stream(stream);
@@ -80,7 +81,6 @@ pub(super) async fn on_datachannel_established<
         peer_cid,
         p2p_connection_id,
     );
-    // The DataChannel is this connection's direct path (whatever the browser's ICE agent chose).
     let connection_bytes = inner_state!(session.state_container)
         .active_virtual_connections
         .get(&peer_cid)
@@ -90,7 +90,7 @@ pub(super) async fn on_datachannel_established<
         crate::proto::traffic::meter::RouteMeter::new(
             connection_bytes.unwrap_or_default(),
             session.session_manager.traffic(),
-            crate::proto::peer::p2p_path::P2pRoute::Direct,
+            path,
         ),
     );
     let writer = crate::proto::session::CitadelSession::<R, T>::outbound_stream(
@@ -149,7 +149,7 @@ pub(super) async fn on_datachannel_established<
         answers,
         ended,
     };
-    promote_when_proven(&session, direct_p2p_remote, route, policy).await?;
+    promote_when_proven(&session, direct_p2p_remote, route, path, policy).await?;
 
     if let Some(udp_channel) = udp_channel {
         use super::udp_internal_interface::{UdpSplittableTypes, WebRtcDataChannelConnector};

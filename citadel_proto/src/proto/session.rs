@@ -2821,10 +2821,25 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionInner<R, T> {
         self.send_to_kernel(NodeResult::ConnectFail(fail))
     }
 
-    /// Returns ICE server configurations derived from the session's STUN and TURN servers.
+    /// The servers an ICE agent is given for one attempt: the node's STUN and TURN servers and
+    /// the attempt's own relays; those relays alone when nothing else may be used.
     #[cfg(target_family = "wasm")]
-    pub fn p2p_ice_servers(&self) -> Vec<crate::proto::misc::wasm_io::IceServerConfig> {
-        let mut servers = Vec::new();
+    pub(crate) fn p2p_ice_servers(
+        &self,
+        plan: &crate::proto::peer::p2p_ice_plan::IcePlan,
+    ) -> Vec<crate::proto::misc::wasm_io::IceServerConfig> {
+        let relays = plan
+            .relays
+            .iter()
+            .map(|relay| crate::proto::misc::wasm_io::IceServerConfig {
+                urls: vec![relay.url.to_string()],
+                username: Some(relay.username.clone()),
+                credential: Some(relay.credential.clone()),
+            });
+        let mut servers: Vec<_> = relays.collect();
+        if plan.relay_only {
+            return servers;
+        }
         // The configured entries are validated `host:port` endpoints; ICE wants STUN URLs.
         for endpoint in self.stun_servers.iter() {
             servers.push(crate::proto::misc::wasm_io::IceServerConfig {

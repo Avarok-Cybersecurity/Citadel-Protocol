@@ -139,6 +139,7 @@ web-sys = { workspace = true, features = [
     "RtcDataChannelState",
     "RtcConfiguration",
     "RtcIceServer",
+    "RtcIceTransportPolicy",
     "RtcSessionDescriptionInit",
     "RtcSdpType",
     "RtcSessionDescription",
