@@ -2,15 +2,18 @@
 //!
 //! A connect request is never held: it lives only as long as its posting's short timeout, so the
 //! sender is told at once that the peer is offline instead.
-//! An invitation is held until the peer next connects, and any account may invite any other, but
-//! one sender holds at most [`MAX_MAILED_SIGNALS_PER_SENDER`] in one peer's mailbox.
+//! A request to register is held until the peer next connects, and any account may ask any other.
+//! A sender has one in a mailbox however often it asks, the latest, since asking again (as the app
+//! does while nobody answers) is the same request. Of anything else one sender holds at most
+//! [`MAX_MAILED_SIGNALS_PER_SENDER`] in one peer's mailbox.
 //!
 //! Mail leaves the mailbox only once its recipient confirms the login that carried it: [`take`]
 //! reads it for the login, and [`acknowledge`] removes exactly what was taken when the client's
 //! `SUCCESS_ACK` arrives. A server that stops in between, or a session that ends first, hands the
-//! same mail over at the next login, and the client drops the repeat (`mail_delivered`).
+//! same mail over at the next login, and the client drops the repeat (`mail_delivered`). A request
+//! from someone who is the peer's peer by then, or whose account is gone, is not handed over.
 //!
-//! Each held signal's key names its sender (`<sender cid>/<uuid>`), so the count needs no second
+//! Each held signal's key names its sender (`<sender cid>/<name>`), so the count needs no second
 //! index. The count and the store are not one transaction: every caller routes under the peer
 //! layer's write lock, which serializes them.
 
@@ -24,9 +27,8 @@ use citadel_user::backend::PersistenceHandler;
 use citadel_user::serialization::SyncIO;
 use uuid::Uuid;
 
-/// The most signals one sender holds in one offline peer's mailbox. An invitation is answered
-/// once; a sender re-inviting a peer that has not yet come online has no use for more than a
-/// few pending, and each one is replayed to the peer at its next login.
+/// The most signals one sender holds in one offline peer's mailbox: each is replayed to the peer
+/// at its next login, and no sender has a use for more than a few.
 pub(crate) const MAX_MAILED_SIGNALS_PER_SENDER: usize = 8;
 
 /// What becomes of a signal routed to an offline peer.
@@ -47,8 +49,13 @@ pub(crate) fn mailing(signal: &PeerSignal, held_from_sender: usize) -> Mailing {
     }
 }
 
-fn sub_key(sender_cid: u64) -> String {
-    format!("{sender_cid}/{}", Uuid::new_v4())
+/// Where `signal` from `sender_cid` is held. A request to register has one place, so a later one
+/// takes the place of the one before.
+fn sub_key(sender_cid: u64, signal: &PeerSignal) -> String {
+    match signal {
+        PeerSignal::PostRegister { .. } => format!("{sender_cid}/register"),
+        _ => format!("{sender_cid}/{}", Uuid::new_v4()),
+    }
 }
 
 fn is_from(sub_key: &str, sender_cid: u64) -> bool {
@@ -64,11 +71,12 @@ pub(crate) async fn mail_from<R: Ratchet>(
     sender_cid: u64,
     signal: PeerSignal,
 ) -> Result<(), NetworkError> {
+    let sub_key = sub_key(sender_cid, &signal);
     let held_from_sender = pers
         .get_byte_map_values_by_key(target_cid, 0, PEER_MAILBOX_MAP)
         .await?
         .keys()
-        .filter(|key| is_from(key, sender_cid))
+        .filter(|key| is_from(key, sender_cid) && **key != sub_key)
         .count();
     match mailing(&signal, held_from_sender) {
         Mailing::NeverMailed => Err(error!(ErrorCode::PeerConnectTargetOffline, target_cid)),
@@ -81,13 +89,7 @@ pub(crate) async fn mail_from<R: Ratchet>(
                 .serialize_to_vector()
                 .map_err(|err| NetworkError::generic(err.into_string()))?;
             let _ = pers
-                .store_byte_map_value(
-                    target_cid,
-                    0,
-                    PEER_MAILBOX_MAP,
-                    &sub_key(sender_cid),
-                    serialized,
-                )
+                .store_byte_map_value(target_cid, 0, PEER_MAILBOX_MAP, &sub_key, serialized)
                 .await?;
             Ok(())
         }
@@ -101,8 +103,21 @@ pub struct TakenMail {
     pub(crate) keys: Vec<String>,
 }
 
-/// Reads, without removing, everything held for `cid`. A held value that no longer decodes is
-/// left out of the transfer but keeps its key, so the acknowledgement removes it too.
+/// Whether `signal`, held for `cid`, is a request there is nothing left to answer.
+async fn is_settled<R: Ratchet>(
+    pers: &PersistenceHandler<R, R>,
+    cid: u64,
+    signal: &PeerSignal,
+) -> Result<bool, NetworkError> {
+    let PeerSignal::PostRegister { peer_conn_type, .. } = signal else {
+        return Ok(false);
+    };
+    let asker = peer_conn_type.get_original_session_cid();
+    Ok(!pers.cid_is_registered(asker).await? || pers.hyperlan_peer_exists(cid, asker).await?)
+}
+
+/// Reads, without removing, everything held for `cid`. A held value that no longer decodes, or is
+/// settled, is left out of the transfer but keeps its key, so the acknowledgement removes it too.
 pub(crate) async fn take<R: Ratchet>(
     pers: &PersistenceHandler<R, R>,
     cid: u64,
@@ -117,6 +132,7 @@ pub(crate) async fn take<R: Ratchet>(
     let mut signals = Vec::with_capacity(held.len());
     for (key, value) in held {
         match PeerSignal::deserialize_from_owned_vector(value) {
+            Ok(signal) if is_settled(pers, cid, &signal).await? => {}
             Ok(signal) => signals.push(signal),
             Err(err) => {
                 log::error!(target: "citadel", "Dropping undecodable mail {key} for {cid}: {err}")

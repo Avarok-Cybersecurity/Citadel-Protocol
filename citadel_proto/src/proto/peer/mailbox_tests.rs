@@ -62,6 +62,16 @@ fn connect_request(sender: u64, target: u64) -> PeerSignal {
     }
 }
 
+/// A signal that is neither a request to register nor one to connect.
+fn other_signal(sender: u64, target: u64) -> PeerSignal {
+    PeerSignal::Deregister {
+        peer_conn_type: PeerConnectionType::LocalGroupPeer {
+            session_cid: sender,
+            peer_cid: target,
+        },
+    }
+}
+
 pub(crate) fn invitation(sender: u64, target: u64) -> PeerSignal {
     PeerSignal::PostRegister {
         peer_conn_type: PeerConnectionType::LocalGroupPeer {
@@ -108,7 +118,7 @@ async fn a_mailbox_refuses_a_sender_beyond_the_cap() {
     // One at a time, as the peer layer's write lock serializes them in the server.
     let mut held = 0;
     for _ in 0..1_000 {
-        if mail_from(pers, target, sender, invitation(sender, target))
+        if mail_from(pers, target, sender, other_signal(sender, target))
             .await
             .is_ok()
         {
@@ -117,10 +127,15 @@ async fn a_mailbox_refuses_a_sender_beyond_the_cap() {
     }
     assert_eq!(held, MAX_MAILED_SIGNALS_PER_SENDER);
 
-    // The cap is per sender: another sender's invitation is still held.
-    mail_from(pers, target, other_sender, invitation(other_sender, target))
-        .await
-        .expect("another sender's invitation held");
+    // The cap is per sender: another sender's signal is still held.
+    mail_from(
+        pers,
+        target,
+        other_sender,
+        other_signal(other_sender, target),
+    )
+    .await
+    .expect("another sender's signal held");
 
     assert_eq!(
         delivered_at_login(&manager, target).await.len(),
@@ -128,23 +143,100 @@ async fn a_mailbox_refuses_a_sender_beyond_the_cap() {
     );
 }
 
+/// Control: give each request a key of its own in `sub_key` → Bob is asked three times.
+#[tokio::test]
+async fn asking_again_takes_the_place_of_the_request_before() {
+    let (manager, target, sender, other_sender) = backend().await;
+    let pers = manager.get_persistence_handler();
+    for ticket in [1, 2, 3] {
+        let PeerSignal::PostRegister {
+            peer_conn_type,
+            inviter_username,
+            ..
+        } = invitation(sender, target)
+        else {
+            unreachable!()
+        };
+        let again = PeerSignal::PostRegister {
+            peer_conn_type,
+            inviter_username,
+            invitee_username: None,
+            ticket_opt: Some(crate::prelude::Ticket(ticket)),
+            invitee_response: None,
+        };
+        mail_from(pers, target, sender, again).await.expect("held");
+    }
+    mail_from(pers, target, other_sender, invitation(other_sender, target))
+        .await
+        .expect("held");
+
+    let mut from = Vec::new();
+    for signal in delivered_at_login(&manager, target).await {
+        let PeerSignal::PostRegister {
+            peer_conn_type,
+            ticket_opt,
+            ..
+        } = signal
+        else {
+            panic!("not a request: {signal:?}")
+        };
+        from.push((peer_conn_type.get_original_session_cid(), ticket_opt));
+    }
+    from.sort_by_key(|(_, ticket)| ticket.map(|t| t.0));
+    assert_eq!(
+        from,
+        [
+            (other_sender, None),
+            (sender, Some(crate::prelude::Ticket(3)))
+        ]
+    );
+}
+
+/// Controls: hand everything over in `take` → both are delivered; ask `is_settled` only whether
+/// the account is there → the peer's is.
+#[tokio::test]
+async fn a_request_there_is_nothing_left_to_answer_is_not_handed_over() {
+    let (manager, target, peer, gone) = backend().await;
+    let asking = register(&manager, "still-asking").await;
+    let pers = manager.get_persistence_handler();
+    for sender in [peer, gone, asking] {
+        mail_from(pers, target, sender, invitation(sender, target))
+            .await
+            .expect("held");
+    }
+    pers.register_p2p_as_server(target, peer).await.unwrap();
+    manager.delete_client_by_cid(gone).await.unwrap();
+
+    let delivered = delivered_at_login(&manager, target).await;
+    let from: Vec<u64> = delivered
+        .iter()
+        .map(|signal| match signal {
+            PeerSignal::PostRegister { peer_conn_type, .. } => {
+                peer_conn_type.get_original_session_cid()
+            }
+            other => panic!("not a request: {other:?}"),
+        })
+        .collect();
+    assert_eq!(from, [asking]);
+}
+
 #[test]
 fn mailing_never_holds_a_connect_request_and_caps_the_rest() {
     assert_eq!(mailing(&connect_request(1, 2), 0), Mailing::NeverMailed);
-    assert_eq!(mailing(&invitation(1, 2), 0), Mailing::Mail);
+    assert_eq!(mailing(&other_signal(1, 2), 0), Mailing::Mail);
     assert_eq!(
-        mailing(&invitation(1, 2), MAX_MAILED_SIGNALS_PER_SENDER - 1),
+        mailing(&other_signal(1, 2), MAX_MAILED_SIGNALS_PER_SENDER - 1),
         Mailing::Mail
     );
     assert_eq!(
-        mailing(&invitation(1, 2), MAX_MAILED_SIGNALS_PER_SENDER),
+        mailing(&other_signal(1, 2), MAX_MAILED_SIGNALS_PER_SENDER),
         Mailing::SenderAtCap
     );
 }
 
 #[test]
 fn a_key_names_only_its_own_sender() {
-    let key = sub_key(42);
+    let key = sub_key(42, &other_signal(42, 1));
     assert!(is_from(&key, 42));
     assert!(!is_from(&key, 4));
     assert!(!is_from(&Uuid::new_v4().to_string(), 42));

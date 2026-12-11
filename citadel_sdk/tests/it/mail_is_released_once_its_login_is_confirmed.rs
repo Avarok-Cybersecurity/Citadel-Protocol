@@ -14,16 +14,13 @@ mod tests {
 
     const WITHIN: Duration = Duration::from_secs(10);
 
-    fn invitation(sender: u64, target: u64) -> PeerSignal {
-        PeerSignal::PostRegister {
+    /// Any mail but a request to register, which needs an asker the server knows.
+    fn mail(sender: u64, target: u64) -> PeerSignal {
+        PeerSignal::Deregister {
             peer_conn_type: PeerConnectionType::LocalGroupPeer {
                 session_cid: sender,
                 peer_cid: target,
             },
-            inviter_username: "sender".to_string(),
-            invitee_username: None,
-            ticket_opt: None,
-            invitee_response: None,
         }
     }
 
@@ -69,7 +66,7 @@ mod tests {
                         .await?
                         .cid;
                     let key = format!("1/{}", Uuid::new_v4());
-                    let held = invitation(1, cid).serialize_to_vector().unwrap();
+                    let held = mail(1, cid).serialize_to_vector().unwrap();
                     let _ = pers
                         .store_byte_map_value(cid, 0, PEER_MAILBOX_MAP, &key, held)
                         .await?;

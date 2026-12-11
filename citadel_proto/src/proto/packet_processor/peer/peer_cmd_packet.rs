@@ -76,6 +76,7 @@ use crate::proto::peer::peer_layer::{
     Answer, CitadelNodePeerLayerInner, ClientConnectionType, Crossing, PeerConnectionType,
     PeerResponse, PeerSignal,
 };
+use crate::proto::peer::standing_requests;
 use crate::proto::pq_sign_in;
 use crate::proto::remote::Ticket;
 use crate::proto::session_manager::CitadelSessionManager;
@@ -1822,6 +1823,7 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                             .hyperlan_cid_is_registered(target_cid)
                             .await
                             .map_err(|err| err.into_string());
+                        let pers = session.account_manager.get_persistence_handler().clone();
                         let mut peer_layer = session.hypernode_peer_layer.inner.write().await;
                         if let Some(ticket_new) =
                             peer_layer.check_simultaneous_register(session_cid, target_cid)
@@ -1844,35 +1846,36 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                                     security_level,
                                 )
                                 .await?;
-                            // rebound accept packet
-                            let username = session
-                                .account_manager
-                                .get_username_by_cid(target_cid)
-                                .await?;
-                            let accept = PeerResponse::Accept(username.clone());
-                            // TODO: get rid of multiple username fields
-                            // we have to flip the ordering for here alone since the endpoint handler for this signal expects do
-                            let peer_conn_type = PeerConnectionType::LocalGroupPeer {
-                                session_cid: target_cid,
-                                peer_cid: session_cid,
-                            };
-                            let cmd = PeerSignal::PostRegister {
-                                peer_conn_type,
-                                inviter_username: username.clone().unwrap_or_default(),
-                                invitee_username: username,
-                                ticket_opt: Some(ticket),
-                                invitee_response: Some(accept),
-                            };
-
-                            let rebound_accept = packet_crafter::peer_cmd::craft_peer_signal(
+                            super::server::post_register::tell_sender_they_are_registered(
+                                session,
                                 &sess_ratchet,
-                                cmd,
+                                (session_cid, target_cid),
                                 ticket,
                                 timestamp,
                                 security_level,
-                            )?;
-                            Ok(PrimaryProcessorResult::ReplyToSender(rebound_accept))
+                            )
+                            .await
+                        // Read and kept under the lock: two sides asking at once must meet in their
+                        // postings, whose tickets each side waits on.
+                        } else if target_registration == Ok(true)
+                            && standing_requests::stands(&pers, session_cid, target_cid).await?
+                        {
+                            drop(peer_layer);
+                            super::server::post_register::accept_standing_request(
+                                session,
+                                &sess_ratchet,
+                                username,
+                                (session_cid, target_cid),
+                                ticket,
+                                timestamp,
+                                security_level,
+                            )
+                            .await
                         } else {
+                            // Before it is routed: its answer, which settles it, can come at once.
+                            if target_registration == Ok(true) {
+                                standing_requests::keep(&pers, target_cid, session_cid).await?;
+                            }
                             let to_primary_stream =
                                 return_if_none!(session.to_primary_stream.clone());
                             let sess_mgr = session.session_manager.clone();
@@ -1920,6 +1923,8 @@ async fn process_signal_command_as_server<R: Ratchet, T: PlatformOps>(
                     session_cid,
                     peer_cid: target_cid,
                 } => {
+                    let pers = session.account_manager.get_persistence_handler().clone();
+                    standing_requests::settle(&pers, session_cid, target_cid).await?;
                     let mut peer_layer_lock = session.hypernode_peer_layer.inner.write().await;
                     let account_manager = session.account_manager.clone();
                     let session_manager = session.session_manager.clone();
