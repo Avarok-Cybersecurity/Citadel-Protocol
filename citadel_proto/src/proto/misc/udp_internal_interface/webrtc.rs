@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio::sync::mpsc;
-use citadel_io::tokio::sync::mpsc::error::TrySendError;
+use citadel_io::tokio_util::sync::PollSender;
 use citadel_wire::udp_traversal::webrtc::RtcChannel;
 use futures::{Sink, Stream};
 
@@ -30,7 +30,10 @@ impl UdpSplittable for RtcDatagrams {
 
     fn split_sink_stream(self) -> (Self::Sink, Self::Stream) {
         let RtcChannel { sender, messages } = self.0;
-        (RtcDatagramSink(sender), RtcDatagramStream(messages))
+        (
+            RtcDatagramSink(PollSender::new(sender)),
+            RtcDatagramStream(messages),
+        )
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -38,23 +41,22 @@ impl UdpSplittable for RtcDatagrams {
     }
 }
 
-pub(crate) struct RtcDatagramSink(mpsc::Sender<Vec<u8>>);
+pub(crate) struct RtcDatagramSink(PollSender<Vec<u8>>);
+
+fn closed<E>(_: E) -> NetworkError {
+    NetworkError::msg("the WebRTC datagram channel closed")
+}
 
 impl Sink<Bytes> for RtcDatagramSink {
     type Error = NetworkError;
 
-    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+    /// Ready once the link takes another datagram.
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.get_mut().0.poll_reserve(cx).map_err(closed)
     }
 
-    /// Sheds the datagram when the channel is behind, as a full UDP socket buffer does.
     fn start_send(self: Pin<&mut Self>, item: Bytes) -> Result<(), Self::Error> {
-        match self.0.try_send(item.into()) {
-            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
-            Err(TrySendError::Closed(_)) => {
-                Err(NetworkError::msg("the WebRTC datagram channel closed"))
-            }
-        }
+        self.get_mut().0.send_item(item.into()).map_err(closed)
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {

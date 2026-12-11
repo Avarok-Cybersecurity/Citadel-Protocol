@@ -24,6 +24,12 @@
 - `adopt_account_record` waits its turn behind a write of the same account, and a write that waited
   saves the account as it is then. A save already under way could put the replaced account back,
   in memory and on disk.
+- **Unreliable datagrams no longer wait behind seconds of older ones.** Each transport held a large
+  queue (a WebRTC channel's grew without limit, QUIC's held 1 MiB), so on a slow or lossy link a
+  call's audio arrived seconds late. The queues are now a few kilobytes: a WebRTC channel's grows only
+  while its data leaves promptly, and the sender learns when there is room, so it can choose what to
+  send next instead of queueing everything. Reliable streams, and so messages and files, keep their
+  buffers.
 
 ### Added
 
@@ -44,6 +50,10 @@
 - `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for
   0.15.0 still compiles. Such a host cannot keep a connection to relays only, so a relay-only pair
   stays on the server relay until it implements the first.
+- `OutboundUdpSender::room` waits until the path can take another datagram without queueing it
+  behind others, so an application can drop or replace what is stale rather than send it late.
+- `RtcChannelSender::poll_ready`, with a default that is always ready, so a host written for 0.15.0
+  still compiles. A host that implements it keeps its channel's queue small.
 - `citadel_wire::udp_traversal::webrtc`: a WebRTC peer connection for a native node, to meet a browser
   on (data channels only; the crypto is the OpenSSL already linked).
 

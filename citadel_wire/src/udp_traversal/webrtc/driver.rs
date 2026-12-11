@@ -76,14 +76,14 @@ impl Driver {
                     false => held = Some(message),
                 }
             }
+            let room = self.connection.takes_datagrams(Instant::now());
             tokio::select! {
                 // Arrivals first: what they acknowledge makes room for what waits.
                 biased;
                 arrived = self.paths.recv() => self.take(arrived?),
                 _ = tokio::time::sleep_until(deadline.into()) => self.connection.tick(Instant::now())?,
-                datagram = next(&mut self.unreliable) => match datagram {
-                    // Refused when it could only be late; shed, as a congested socket would.
-                    Some(datagram) => { let _ = self.connection.send(RtcChannelKind::Unreliable, &datagram); }
+                datagram = next(&mut self.unreliable), if room => match datagram {
+                    Some(datagram) => { let _ = self.connection.send_datagram(Instant::now(), &datagram); }
                     None => self.unreliable = None,
                 },
                 message = self.reliable.outbound.recv(), if held.is_none() => match message {

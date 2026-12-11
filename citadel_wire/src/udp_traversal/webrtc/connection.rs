@@ -10,9 +10,10 @@ use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
 
 use super::super::webrtc_types::{RtcChannelKind, RELIABLE_DATACHANNEL_LABEL};
 use super::early::EarlyDtls;
-use super::limits::{most_buffered, udp_channel, MAX_BUFFERED};
+use super::limits::{udp_channel, MAX_BUFFERED};
 use super::paths::Arrived;
 use super::route::Route;
+use super::send_window::SendWindow;
 
 /// How long the peer may be out of reach, on every path, before the connection is over: a phone
 /// changing networks is back within it, and one that vanished would otherwise be waited for.
@@ -30,7 +31,7 @@ pub(super) enum Step {
 }
 
 pub(super) struct Connection {
-    rtc: Rtc,
+    pub(super) rtc: Rtc,
     reliable: Option<ChannelId>,
     unreliable: Option<ChannelId>,
     pub(super) route: Route,
@@ -38,6 +39,7 @@ pub(super) struct Connection {
     /// Since when no path to the peer has answered.
     lost: Option<Instant>,
     early: EarlyDtls,
+    pub(super) window: SendWindow,
 }
 
 pub(super) fn failed(what: &str, err: impl std::fmt::Display) -> io::Error {
@@ -63,6 +65,7 @@ impl Connection {
             now,
             lost: None,
             early: EarlyDtls::default(),
+            window: SendWindow::default(),
         }
     }
 
@@ -159,7 +162,7 @@ impl Connection {
             .map_err(|e| failed("the WebRTC connection", e))
     }
 
-    fn id(&self, kind: RtcChannelKind) -> Option<ChannelId> {
+    pub(super) fn id(&self, kind: RtcChannelKind) -> Option<ChannelId> {
         match kind {
             RtcChannelKind::Reliable => self.reliable,
             RtcChannelKind::Unreliable => self.unreliable,
@@ -170,20 +173,6 @@ impl Connection {
         [RtcChannelKind::Reliable, RtcChannelKind::Unreliable]
             .into_iter()
             .find(|kind| self.id(*kind) == Some(id))
-    }
-
-    /// Queues one message; `false` when the channel holds as much as it should already.
-    pub(super) fn send(&mut self, kind: RtcChannelKind, message: &[u8]) -> io::Result<bool> {
-        let mut channel = self
-            .id(kind)
-            .and_then(|id| self.rtc.channel(id))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "the channel is closed"))?;
-        if channel.buffered_amount() + message.len() > most_buffered(kind) {
-            return Ok(false);
-        }
-        channel
-            .write(true, message)
-            .map_err(|e| failed("the WebRTC channel", e))
     }
 
     /// Whether the peer has acknowledged all the reliable channel was given.

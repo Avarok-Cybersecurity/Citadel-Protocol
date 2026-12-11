@@ -11,6 +11,7 @@
 
 mod channel;
 mod connection;
+mod connection_send;
 mod driver;
 mod early;
 mod gather;
@@ -18,6 +19,7 @@ mod limits;
 mod paths;
 mod peer;
 mod route;
+mod send_window;
 
 pub use channel::RtcChannel;
 pub use gather::{local_ips, RelaySource, RtcReach};

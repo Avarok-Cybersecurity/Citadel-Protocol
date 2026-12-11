@@ -8,8 +8,9 @@ use super::super::webrtc_types::{RtcChannelKind, UDP_DATACHANNEL_ID, UDP_DATACHA
 pub(super) const MAX_BUFFERED: usize = 1024 * 1024;
 /// The reliable channel's share, so a file or a burst of messages leaves room for a call.
 const MAX_BUFFERED_RELIABLE: usize = 512 * 1024;
-/// Past this, a datagram would only arrive late: it is refused, and its sender sheds it.
-const MAX_BUFFERED_UNRELIABLE: usize = 64 * 1024;
+/// The most datagrams may hold; [`SendWindow`](super::send_window::SendWindow) says how much of it
+/// the link can use.
+pub(super) const MAX_BUFFERED_UNRELIABLE: usize = 256 * 1024;
 
 pub(super) fn udp_channel() -> ChannelConfig {
     ChannelConfig {

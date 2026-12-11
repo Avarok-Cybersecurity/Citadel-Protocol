@@ -39,6 +39,7 @@ use primary_frame::{PrimaryFrameDecoder, MAX_PRIMARY_FRAME_LEN};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+pub(crate) mod datagram_backlog;
 pub mod direct_frame_writer;
 pub mod dual_cell;
 pub mod dual_late_init;

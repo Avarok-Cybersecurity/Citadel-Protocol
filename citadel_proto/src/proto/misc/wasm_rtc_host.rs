@@ -13,6 +13,7 @@
 
 use std::io;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 
 use citadel_io::tokio::sync::mpsc::UnboundedReceiver;
 use futures::future::LocalBoxFuture;
@@ -46,6 +47,11 @@ pub enum RtcChannelEvent {
 pub trait RtcChannelSender {
     /// Sends one message. Fails once the channel is closed.
     fn send(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Ready once the browser holds little of what was sent; `cx` is woken when it does. A host
+    /// that cannot tell is always ready, and what the link cannot carry then queues in the browser.
+    fn poll_ready(&self, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
+    }
     /// Closes the channel; the remote end sees it close.
     fn close(&self);
 }

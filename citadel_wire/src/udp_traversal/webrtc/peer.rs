@@ -107,10 +107,10 @@ impl RtcPeer {
         self.connection.add_remote(&remote);
         log::info!(target: "citadel", "[WebRTC] the peer listed {} address(es)", remote.len());
 
-        let (reliable_port, reliable) = channel_pair();
+        let (reliable_port, reliable) = channel_pair(RtcChannelKind::Reliable);
         let (unreliable_port, unreliable) = match self.unreliable {
             true => {
-                let (port, opening) = channel_pair();
+                let (port, opening) = channel_pair(RtcChannelKind::Unreliable);
                 (Some(port), Some(opening))
             }
             false => (None, None),

@@ -4,14 +4,17 @@ use std::io;
 
 use citadel_io::tokio::sync::{mpsc, oneshot};
 
-/// Messages that may wait between a channel's user and its driver. A full reliable queue makes
-/// the writer wait; a full unreliable one sheds.
+use super::super::webrtc_types::RtcChannelKind;
+
+/// Messages that may wait between a channel's user and its driver.
 const QUEUE: usize = 256;
+/// Datagrams that may wait for the driver. Few, so whoever sends them learns that the link is full
+/// while there is still a choice of what to leave out.
+const DATAGRAMS: usize = 2;
 
 /// An open channel. Dropping it closes it, and the peer sees it close.
 pub struct RtcChannel {
-    /// One message each. On the unreliable channel, send with `try_send`: waiting only makes a
-    /// datagram late.
+    /// One message each. It is full while the link is.
     pub sender: mpsc::Sender<Vec<u8>>,
     /// Ends when the channel or the connection does.
     pub messages: mpsc::Receiver<Vec<u8>>,
@@ -30,8 +33,11 @@ pub(super) struct OpeningChannel {
     opened: oneshot::Receiver<()>,
 }
 
-pub(super) fn channel_pair() -> (ChannelPort, OpeningChannel) {
-    let (sender, outbound) = mpsc::channel(QUEUE);
+pub(super) fn channel_pair(kind: RtcChannelKind) -> (ChannelPort, OpeningChannel) {
+    let (sender, outbound) = mpsc::channel(match kind {
+        RtcChannelKind::Reliable => QUEUE,
+        RtcChannelKind::Unreliable => DATAGRAMS,
+    });
     let (inbound, messages) = mpsc::channel(QUEUE);
     let (opened_tx, opened) = oneshot::channel();
     (
