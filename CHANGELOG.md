@@ -11,6 +11,9 @@
   `FileIO` gains `stat`, `read_range` and `available_bytes`, `AsyncStreamWriter` gains `abort`,
   and `ObjectSource` gains `try_get_async_stream`, each with a default, so existing
   implementations still compile. `file_names::sanitize_file_name` makes a received name safe.
+- **Several values of an account are changed in one write**
+  (`BackendConnection::change_byte_map_values`), so a crash leaves none of them or all. Backends
+  other than files and memory have a default that makes them one by one.
 - **The objects a node holds for others can be listed, read and removed**
   (`FileStore::held_objects`, `held_object`, `held_object_file`, `remove_held_object`), so an
   application can move them to another store. `backend_kv_store::DATA_MAP_KEY` is public.

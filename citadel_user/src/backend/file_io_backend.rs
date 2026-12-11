@@ -399,6 +399,22 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         self.save_cnac_by_cid(session_cid).await.map(|_| res)
     }
 
+    async fn change_byte_map_values(
+        &self,
+        session_cid: u64,
+        peer_cid: u64,
+        key: &str,
+        changes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> Result<(), AccountError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.memory_backend
+            .change_byte_map_values(session_cid, peer_cid, key, changes)
+            .await?;
+        self.save_cnac_by_cid(session_cid).await
+    }
+
     async fn get_byte_map_values_by_key(
         &self,
         session_cid: u64,

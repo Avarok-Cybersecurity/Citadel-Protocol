@@ -480,6 +480,31 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
         peer_cid: u64,
         key: &str,
     ) -> Result<HashMap<String, Vec<u8>>, AccountError>;
+    /// Makes every one of `changes` under `key`, in order: a value is stored, `None` removes.
+    /// A node whose accounts are files (a filesystem, OPFS, IndexedDB) or only in memory makes
+    /// them together, in one write: none or all are there after a crash. The others make them one
+    /// by one, so a caller orders them as it would its own writes.
+    async fn change_byte_map_values(
+        &self,
+        session_cid: u64,
+        peer_cid: u64,
+        key: &str,
+        changes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> Result<(), AccountError> {
+        for (sub_key, value) in changes {
+            let _previous = match value {
+                Some(value) => {
+                    self.store_byte_map_value(session_cid, peer_cid, key, &sub_key, value)
+                        .await?
+                }
+                None => {
+                    self.remove_byte_map_value(session_cid, peer_cid, key, &sub_key)
+                        .await?
+                }
+            };
+        }
+        Ok(())
+    }
     /// Streams an object to the backend
     async fn stream_object_to_backend(
         &self,
