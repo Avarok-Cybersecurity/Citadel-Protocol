@@ -51,6 +51,7 @@ async def echo(reader, writer):
             if opcode & 0xF == CLOSE:
                 break
     except (asyncio.IncompleteReadError, ConnectionError):
+        # The browser went away, as a dropped stream does; the test judges its own end.
         pass
     finally:
         writer.close()
