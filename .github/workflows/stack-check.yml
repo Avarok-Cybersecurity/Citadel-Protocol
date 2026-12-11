@@ -1,0 +1,93 @@
+name: Stack check
+
+# The parent's cheap gates (citadel-workspace's stack-check.yml) over this pull request's head, on
+# its first push rather than when a parent PR moves the SDK pin: the agent and the parent build on
+# this repository, and many of the parent's gates scan what they build. The rest of the stack is
+# what the parent pins now (its agent submodule, and the ILM that agent pins), so the verdict is
+# this SDK's effect on what ships, not drift between the agent's master and the parent's pin.
+#
+# The types-sync App can send repository_dispatch but cannot post statuses, so the parent sends
+# its verdict back as repository_dispatch `stack-check-result`, and the `status` job below posts
+# it with this repository's token as the commit status "stack-check", linked to the parent's run.
+
+on:
+  pull_request:
+  repository_dispatch:
+    types: [stack-check-result]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch the parent's stack check
+    # A fork's pull request gets no secrets, so it cannot dispatch.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: The types-sync App is configured
+        env:
+          APP_ID: ${{ vars.TYPES_SYNC_APP_ID }}
+          APP_KEY: ${{ secrets.TYPES_SYNC_APP_PRIVATE_KEY }}
+        run: |
+          [ -n "$APP_ID" ] && [ -n "$APP_KEY" ] || { echo "::error::the types-sync App (TYPES_SYNC_APP_ID, TYPES_SYNC_APP_PRIVATE_KEY) is not configured"; exit 1; }
+      - name: The rest of the stack, as the parent pins it
+        id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pin() { gh api "repos/Avarok-Cybersecurity/$1/contents/$2?ref=$3" --jq 'select(.type == "submodule") | .sha'; }
+          agent=$(pin citadel-workspace citadel-internal-service master)
+          ilm=$(pin citadel-agent intersession-layer-messaging "$agent")
+          [[ "$agent" =~ ^[0-9a-f]{40}$ && "$ilm" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot read the parent's agent pin ('$agent') or that agent's ILM pin ('$ilm')"; exit 1; }
+          printf 'ilm=%s\nagent=%s\n' "$ilm" "$agent" | tee -a "$GITHUB_OUTPUT"
+      - name: Pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=stack-check \
+            -f description="the parent's gates are running over this commit" \
+            -f target_url=https://github.com/Avarok-Cybersecurity/citadel-workspace/actions/workflows/stack-check.yml
+      - uses: actions/create-github-app-token@v1
+        id: app
+        with:
+          app-id: ${{ vars.TYPES_SYNC_APP_ID }}
+          private-key: ${{ secrets.TYPES_SYNC_APP_PRIVATE_KEY }}
+          owner: Avarok-Cybersecurity
+          repositories: citadel-workspace
+      - name: Dispatch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          ILM: ${{ steps.refs.outputs.ilm }}
+          AGENT: ${{ steps.refs.outputs.agent }}
+        run: |
+          gh api repos/Avarok-Cybersecurity/citadel-workspace/dispatches -f event_type=stack-check \
+            -f "client_payload[sdk_ref]=$SHA" -f "client_payload[ilm_ref]=$ILM" -f "client_payload[agent_ref]=$AGENT" \
+            -f "client_payload[report_repo]=${GITHUB_REPOSITORY#*/}" -f "client_payload[report_sha]=$SHA"
+          echo "asked citadel-workspace to check SDK $SHA, ILM $ILM, agent $AGENT"
+
+  status:
+    name: Post the parent's verdict
+    if: github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.client_payload.sha }}
+          STATE: ${{ github.event.client_payload.state }}
+          DESCRIPTION: ${{ github.event.client_payload.description }}
+          URL: ${{ github.event.client_payload.target_url }}
+        run: |
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::sha '$SHA' is not 40 hex"; exit 1; }
+          case "$STATE" in success|failure|error) ;; *) echo "::error::state '$STATE'"; exit 1 ;; esac
+          case "$URL" in https://github.com/Avarok-Cybersecurity/citadel-workspace/actions/runs/*) ;; *) echo "::error::target_url '$URL'"; exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$STATE" -f context=stack-check \
+            -f description="${DESCRIPTION:0:140}" -f target_url="$URL"
+          echo "stack-check: $STATE for $SHA ($URL)"
