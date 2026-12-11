@@ -391,6 +391,11 @@ and `citadel_phrase` are published for the first time.
 
 ### Fixed
 
+- **Two peers that connect to each other at the same moment no longer time out now and then.** On a
+  server built with `multi-threaded`, the accept could reach a peer before the server had recorded
+  the pair's route. The peer's first key-exchange message was then dropped, and both sides failed
+  after 60 s with "P2P connection timed out". The server now records the route first. Only the
+  server needs the update.
 - **A RE-VFS object of more than one group opens again from a node that kept it on disk.** The
   file backend sent a stored object back in groups of 3 MiB, the length of a plaintext group; a
   sealed group is longer, so none matched what its owner had sealed and the read failed with "a
