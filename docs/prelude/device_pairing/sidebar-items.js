@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["OFFER_LIFETIME_S","PAIRING_CODE_VERSION","PAIRING_DOMAIN","PAIRING_KEM"],"enum":["PairingError"],"struct":["ApproverPairing","ConfirmedApproval","ConfirmedJoin","GrantContents","HeardPairing","JoinedDevice","JoiningDevice","PairingCode","PairingHello","PairingOffer","SealedGrant","UsedOffers"]};
