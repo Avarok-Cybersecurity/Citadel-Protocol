@@ -39,6 +39,7 @@ use primary_frame::{PrimaryFrameDecoder, MAX_PRIMARY_FRAME_LEN};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+pub(crate) mod datagram_backlog;
 pub mod direct_frame_writer;
 pub mod dual_cell;
 pub mod dual_late_init;
@@ -70,6 +71,8 @@ pub(crate) fn io_error_from_anyhow(
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod accept_loop;
 pub(crate) mod early_accept;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod hole_punch_crypt;
 pub mod local_rebind;
 #[cfg(not(target_family = "wasm"))]
 pub mod native_bind;
@@ -83,6 +86,10 @@ pub mod native_connect;
 pub mod native_io;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod native_io_platform;
+#[cfg(not(target_family = "wasm"))]
+mod native_rtc;
+#[cfg(not(target_family = "wasm"))]
+mod native_rtc_stream;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod native_twin_ports;
 #[cfg(not(target_family = "wasm"))]
@@ -138,17 +145,11 @@ pub mod signaling_firebase;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_config;
 #[cfg(target_family = "wasm")]
-pub(crate) mod wasm_direct_probe;
-#[cfg(target_family = "wasm")]
 pub mod wasm_io;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_listener;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_p2p;
-#[cfg(target_family = "wasm")]
-pub(crate) mod wasm_p2p_established;
-#[cfg(target_family = "wasm")]
-pub(crate) mod wasm_p2p_signaling;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_promise;
 #[cfg(target_family = "wasm")]
@@ -156,9 +157,13 @@ pub(crate) mod wasm_rtc;
 #[cfg(target_family = "wasm")]
 pub(crate) mod wasm_rtc_channel;
 #[cfg(target_family = "wasm")]
+mod wasm_rtc_end;
+#[cfg(target_family = "wasm")]
 pub mod wasm_rtc_host;
 #[cfg(target_family = "wasm")]
 pub mod wasm_rtc_page;
+#[cfg(target_family = "wasm")]
+mod wasm_rtc_route;
 #[cfg(target_family = "wasm")]
 pub mod wasm_stream;
 #[cfg(target_family = "wasm")]

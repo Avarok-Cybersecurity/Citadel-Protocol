@@ -46,6 +46,14 @@
   not. At a client, the objects held for, and the copies fetched from, the peers that no other
   account of the node has.
 - **A file with nothing in it is sent**, as one empty group.
+
+## 0.15.1
+
+Protocol 0.12.12. A 0.15.0 node is admitted; what it cannot do with this version is said
+under each change.
+
+### Fixed
+
 - **A browser node no longer crashes when its network drops.** A browser sends `close` after the
   `error` of a failed WebSocket, and by then the callback for it had been freed. That threw "closure
   invoked recursively or after being dropped", which ended the worker the node runs in. A connect that
@@ -57,9 +65,83 @@
   WebKit.
 - A failed IndexedDB transaction now reports its cause. It reported `undefined`, and threw the same
   uncaught error when more than one of its requests failed.
+- **A browser peer that asked for relays only was connected directly.** The WebRTC path ignored the
+  attempt's plan, so `TurnPolicy::RelayOnly` (and a path policy without the direct path) still let the
+  peers learn each other's addresses. Only relayed candidates are gathered now, and with no usable
+  relay the pair stays on the server relay.
+- **A browser peer now uses the relays given for the connection** (`SetPeerTurnConfig`), not only the
+  node's `with_turn_servers`.
+- **A browser's relayed path is reported as `P2pPath::Turn`**, from its selected candidate pair. It
+  was always reported as direct.
+- **A browser's offer no longer waits for a relay that never answers.** After 4 s it is sent with the
+  candidates found so far.
+- **A TURN server that does not answer no longer uses up the relay stage.** Each dead UDP server cost
+  15.5 s, one after another. Servers are now raced 500 ms apart, one of each transport before a second
+  of any, and a refused port is given up at once, on Windows too, where the refusal arrives as
+  `WSAECONNRESET` rather than `ECONNREFUSED`. Each server's IPv4 and IPv6 addresses are raced the
+  same way, so an IPv6-only network reaches it.
+
+- **A browser's offer that reached its peer first was lost**, and that peer then waited for it without
+  limit. Both ends now start once both are listening, and meeting a peer takes at most 30 s.
 - `adopt_account_record` waits its turn behind a write of the same account, and a write that waited
   saves the account as it is then. A save already under way could put the replaced account back,
   in memory and on disk.
+- **The link-mode exchange shared its coordination topic id with the shared loss of a direct
+  route** (`0x5032_0005`), so a message for one could be taken for the other's. The exchange has an
+  id of its own with a 0.15.1 peer, and keeps the old one with a 0.15.0 peer, which can only be met
+  there. A test now fails if any two coordination topics share an id.
+- **A TURN route nobody used kept its allocation for as long as the connection lived**, refreshed,
+  so sessions that were never signed out filled the relay. A TURN route with no message or file for
+  5 minutes (`TURN_IDLE_RELEASE`), and nothing holding it, is now released: the connection moves
+  to the server relay and stays there until either peer asks for an upgrade, on both peers and
+  under both link modes. A managed peer of 0.15.0 is not told of the release and keeps retrying,
+  but takes no new allocation, since each retry waits for this side to meet it first; this side
+  releases alone after 10 s (`PEER_RELEASE_WAIT`), whatever the old peer does. Direct routes
+  cost no relay and are kept. A process that stops can wait for its releases to reach the relay
+  (`all_turn_allocations_released`), instead of leaving its allocations to expire.
+- **Unreliable datagrams no longer wait behind seconds of older ones.** Each transport held a large
+  queue (a WebRTC channel's grew without limit, QUIC's held 1 MiB), so on a slow or lossy link a
+  call's audio arrived seconds late. The queues are now a few kilobytes: a WebRTC channel's grows only
+  while its data leaves promptly, and the sender learns when there is room, so it can choose what to
+  send next instead of queueing everything. Reliable streams, and so messages and files, keep their
+  buffers.
+
+### Added
+
+- **A native node and a browser connect to each other directly**, over WebRTC. They could only reach
+  each other through the server before. Both need this version; with an older one on either side the
+  pair stays on the server relay. Two native nodes still use QUIC. The session inside is the same
+  post-quantum one as on every other path, and files between a native node and a browser keep to the
+  server relay.
+- **Each end of a WebRTC path proves it saw the same two certificates**, inside the peers' own
+  encryption, before anything moves onto the path. A server that swapped one while relaying the
+  offers is caught, and the pair stays on the server relay. Two browsers of which one is older than
+  this version connect as before, without that proof.
+- `PathAttemptOutcome::peer_outdated` and `StageFailure::PeerUnmet`: a connection stays on the server
+  relay because the peer took no part, and its version is from before the two kinds of node could
+  meet. An application can then ask its user to have that person update.
+- `NodeBuilder::with_direct_transports` names the transports a node opens direct paths on. By default
+  it is all the platform has.
+- `RtcHost::create_relay_only_peer` and `RtcPeer::route`, both with a default, so a host written for
+  0.15.0 still compiles. Such a host cannot keep a connection to relays only, so a relay-only pair
+  stays on the server relay until it implements the first.
+- `PathControl::release` gives up a connection's TURN route now; `PathControl::hold` keeps it from
+  being released as idle, for traffic the idle rule does not count (UDP datagrams, such as a
+  call's); `PathControl::restore_udp_on_retry` asks for the UDP channel back with the next retry
+  without asking for a retry, so it never undoes a release.
+- `all_turn_allocations_released` and `TURN_RELEASE_TIMEOUT`.
+- `citadel_link::LossCause::Released`, for a route given up on purpose. `LossCause` is not
+  `#[non_exhaustive]`, so a `match` on it that names every cause needs the new one.
+- `OutboundUdpSender::room` waits until the path can take another datagram without queueing it
+  behind others, so an application can drop or replace what is stale rather than send it late.
+- `RtcChannelSender::poll_ready`, with a default that is always ready, so a host written for 0.15.0
+  still compiles. A host that implements it keeps its channel's queue small.
+- `citadel_wire::udp_traversal::webrtc`: a WebRTC peer connection for a native node, to meet a browser
+  on (data channels only; the crypto is the OpenSSL already linked).
+
+### Changed
+
+- **Rust 1.89 or later is required**, which the WebRTC crate states.
 
 ## 0.15.0
 

@@ -15,14 +15,14 @@ use crate::proto::remote::Ticket;
 use crate::proto::session::CitadelSession;
 use crate::proto::state_container::RouteEnd;
 
-pub(super) struct CarriedStream<R: Ratchet, T: PlatformOps, W, Rd> {
-    pub(super) session: CitadelSession<R, T>,
-    pub(super) peer_cid: u64,
-    pub(super) route_id: u64,
-    pub(super) connection_id: Ticket,
-    pub(super) writer: W,
-    pub(super) reader: Rd,
-    pub(super) stopper: Receiver<()>,
+pub(crate) struct CarriedStream<R: Ratchet, T: PlatformOps, W, Rd> {
+    pub(crate) session: CitadelSession<R, T>,
+    pub(crate) peer_cid: u64,
+    pub(crate) route_id: u64,
+    pub(crate) connection_id: Ticket,
+    pub(crate) writer: W,
+    pub(crate) reader: Rd,
+    pub(crate) stopper: Receiver<()>,
 }
 
 async fn stopped(receiver: Receiver<()>) -> Result<(), NetworkError> {
@@ -32,7 +32,7 @@ async fn stopped(receiver: Receiver<()>) -> Result<(), NetworkError> {
     Err(citadel_io::error!(ErrorCode::P2pStopperTriggered))
 }
 
-pub(super) fn carry_stream<R, T, W, Rd>(carried: CarriedStream<R, T, W, Rd>)
+pub(crate) fn carry_stream<R, T, W, Rd>(carried: CarriedStream<R, T, W, Rd>)
 where
     R: Ratchet,
     T: PlatformOps,

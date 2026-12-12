@@ -109,15 +109,15 @@ pub(crate) mod validation;
 /// Which adjacent nodes this node takes part with
 pub mod version_gate;
 
-/// Returns the preferred primary stream for returning a response
-pub(crate) fn get_preferred_primary_stream<R: Ratchet, T: PlatformOps>(
+/// The primary stream a response about a file goes back on
+pub(crate) fn get_file_primary_stream<R: Ratchet, T: PlatformOps>(
     header: &HdpHeader,
     session: &CitadelSession<R, T>,
     state_container: &StateContainerInner<R>,
 ) -> Option<OutboundPrimaryStreamSender> {
     if header.target_cid.get() != 0 {
         state_container
-            .get_preferred_stream(header.session_cid.get())
+            .get_file_stream(header.session_cid.get())
             .cloned()
     } else {
         session.to_primary_stream.clone()

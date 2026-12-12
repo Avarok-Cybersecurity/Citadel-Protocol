@@ -14,13 +14,14 @@ use citadel_types::proto::{SessionSecuritySettings, UdpMode, VirtualObjectMetada
 use citadel_wire::exports::Connection;
 use citadel_wire::nat_identification::NatType;
 use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
-use citadel_wire::udp_traversal::linear::encrypted_config_container::HolePunchConfigContainer;
 use citadel_wire::udp_traversal::udp_hole_puncher::{
     EndpointHolePunchExt, PunchBudget, STANDALONE_ATTEMPT_TIMEOUT,
 };
+use citadel_wire::udp_traversal::webrtc_types::RtcRole;
 use netbeam::sync::network_endpoint::NetworkEndpoint;
 use netbeam::sync::RelativeNodeType;
 
+use super::hole_punch_crypt::generate_hole_punch_crypt_container;
 use super::native_io::NativeIO;
 use super::platform_ops::PlatformOps;
 use super::udp_internal_interface::{
@@ -36,6 +37,8 @@ use crate::proto::peer::p2p_outcome::AttemptReport;
 use crate::proto::peer::p2p_plan::P2pPlan;
 use crate::proto::peer::peer_crypt::PeerNatInfo;
 use crate::proto::peer::peer_layer::PeerConnectionType;
+use crate::proto::peer::webrtc_path::attempt::WebRtcAttempt;
+use crate::proto::peer::webrtc_path::transports::PathTransport;
 use crate::proto::remote::Ticket;
 use crate::proto::session::CitadelSession;
 use crate::proto::state_container::VirtualTargetType;
@@ -130,14 +133,39 @@ impl PlatformOps for NativeIO {
         endpoint_ratchet: R,
         peer_cid: u64,
         sync_instant: citadel_io::time::Instant,
-        _node_type: RelativeNodeType,
+        node_type: RelativeNodeType,
         udp_mode: UdpMode,
         session_security_settings: SessionSecuritySettings,
         plan: P2pPlan,
+        transport: PathTransport,
     ) -> impl std::future::Future<Output = AttemptReport> + ContextRequirements {
         async move {
             if plan.is_server_only() {
                 return AttemptReport::nothing_attached(vec![]);
+            }
+            match transport {
+                PathTransport::Quic => {}
+                PathTransport::Nothing => return AttemptReport::nothing_attached(vec![]),
+                PathTransport::WebRtc {
+                    proof: peer_proof, ..
+                } => {
+                    let tls = session.client_config.config.clone();
+                    let attempt = WebRtcAttempt {
+                        session,
+                        peer_connection_type,
+                        ticket,
+                        app,
+                        peer_cid,
+                        role: match node_type {
+                            RelativeNodeType::Initiator => RtcRole::Initiator,
+                            RelativeNodeType::Receiver => RtcRole::Responder,
+                        },
+                        udp_mode,
+                        security: session_security_settings,
+                        peer_proof,
+                    };
+                    return super::native_rtc::run(attempt, &plan, tls).await;
+                }
             }
             let encrypted_config_container = generate_hole_punch_crypt_container(
                 endpoint_ratchet,
@@ -212,28 +240,4 @@ impl PlatformOps for NativeIO {
             tcp_conn_awaiter,
         );
     }
-}
-
-/// Generate a `HolePunchConfigContainer` with encryption/decryption closures.
-pub(crate) fn generate_hole_punch_crypt_container<R: Ratchet>(
-    ratchet: R,
-    security_level: SecurityLevel,
-    target_cid: u64,
-) -> HolePunchConfigContainer {
-    use crate::proto::packet_crafter;
-
-    let ratchet_cloned = ratchet.clone();
-    HolePunchConfigContainer::new(
-        move |plaintext| {
-            packet_crafter::hole_punch::generate_packet(
-                &ratchet,
-                plaintext,
-                security_level,
-                target_cid,
-            )
-        },
-        move |packet| {
-            packet_crafter::hole_punch::decrypt_packet(&ratchet_cloned, packet, security_level)
-        },
-    )
 }

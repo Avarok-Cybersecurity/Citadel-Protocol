@@ -2,14 +2,16 @@
 //! carries).
 //!
 //! A probe and its answer are `primary::HOLE_PUNCH` packets (aux `path_probe::PROBE` /
-//! `PROBE_ACK`) carrying an 8-byte nonce, sealed under the peer session's ratchet: only the peer
-//! can make one this node accepts, and the anti-replay window refuses a copy. A probe goes out
+//! `PROBE_ACK`) carrying a nonce and the certificates their sender sees ([`RouteProof`]), sealed
+//! under the peer session's ratchet: only the peer can make one this node accepts, and the
+//! anti-replay window refuses a copy. A probe goes out
 //! over the direct route under test, never the relay, and is answered over the answering node's
 //! direct route to the same peer (a WebRTC pair has one), so an answer proves the route both
 //! ways.
 
 use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 use crate::proto::packet::packet_flags::cmd::aux::path_probe;
+use crate::proto::peer::webrtc_path::proof::RouteProof;
 use crate::proto::state_container::StateContainerInner;
 use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
@@ -19,20 +21,18 @@ use citadel_types::crypto::SecurityLevel;
 /// A direct route under probe (a candidate, or promoted): where its probes and answers go out,
 /// and where answers to its own probes are delivered.
 pub(crate) struct DirectProbeLink {
-    // Only the WebRTC route (wasm) is probed so far; a native route never sends a probe of its
-    // own, though it answers one.
-    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) route_id: u64,
     pub(crate) stream: OutboundPrimaryStreamSender,
     pub(crate) answers: UnboundedSender<u64>,
     pub(crate) security_level: SecurityLevel,
+    pub(crate) proof: RouteProof,
 }
 
-/// A probe (`answer == false`) or an answer carrying `nonce`, sealed for `peer_cid`.
+/// A probe (`answer == false`) or an answer with this `payload`, sealed for `peer_cid`.
 pub(crate) fn seal<R: Ratchet>(
     ratchet: &R,
     answer: bool,
-    nonce: u64,
+    payload: &[u8],
     security_level: SecurityLevel,
     peer_cid: u64,
 ) -> Option<BytesMut> {
@@ -44,17 +44,12 @@ pub(crate) fn seal<R: Ratchet>(
     crate::proto::packet_crafter::hole_punch::seal_with_aux(
         ratchet,
         aux,
-        &nonce.to_be_bytes(),
+        payload,
         security_level,
         peer_cid,
     )
     .inspect_err(|err| log::error!(target: "citadel", "Could not seal a direct-route probe: {err}"))
     .ok()
-}
-
-/// The nonce of a validated probe payload.
-pub(crate) fn nonce_of(payload: &[u8]) -> Option<u64> {
-    Some(u64::from_be_bytes(payload.try_into().ok()?))
 }
 
 /// Whether `cmd_aux` is a probe or an answer.
@@ -73,7 +68,6 @@ fn link_and_ratchet<R: Ratchet>(
 
 /// Sends the probe `nonce` over the direct route `route_id` to `peer_cid`. False when that route
 /// is no longer the one under probe, or the packet could not go out.
-#[cfg(target_family = "wasm")]
 pub(crate) fn send_probe<R: Ratchet>(
     state: &StateContainerInner<R>,
     peer_cid: u64,
@@ -86,8 +80,14 @@ pub(crate) fn send_probe<R: Ratchet>(
     if link.route_id != route_id {
         return false;
     }
-    seal(&ratchet, false, nonce, link.security_level, peer_cid)
-        .is_some_and(|packet| link.stream.unbounded_send(packet).is_ok())
+    seal(
+        &ratchet,
+        false,
+        &link.proof.payload(nonce),
+        link.security_level,
+        peer_cid,
+    )
+    .is_some_and(|packet| link.stream.unbounded_send(packet).is_ok())
 }
 
 /// A validated probe or answer from `peer_cid`: a probe is answered over this node's direct
@@ -99,20 +99,46 @@ pub(crate) fn on_packet<R: Ratchet>(
     cmd_aux: u8,
     payload: &[u8],
 ) {
-    let Some(nonce) = nonce_of(payload) else {
-        log::warn!(target: "citadel", "Dropping a direct-route probe from {peer_cid}: {} bytes, not a nonce", payload.len());
-        return;
-    };
     let Some((link, ratchet)) = link_and_ratchet(state, peer_cid) else {
         log::trace!(target: "citadel", "Dropping a direct-route probe from {peer_cid}: no direct route under probe");
         return;
     };
-    if cmd_aux == path_probe::PROBE_ACK {
+    let is_answer = cmd_aux == path_probe::PROBE_ACK;
+    let read = match is_answer {
+        true => link.proof.answer(payload),
+        false => link.proof.probe(payload),
+    };
+    let nonce = match read {
+        Ok(nonce) => nonce,
+        Err(refused) => {
+            log::warn!(target: "citadel", "Refusing a direct-route probe from {peer_cid} ({refused:?}); the route will not carry traffic");
+            return;
+        }
+    };
+    if is_answer {
         let _ = link.answers.send(nonce);
         return;
     }
-    if let Some(answer) = seal(&ratchet, true, nonce, link.security_level, peer_cid) {
+    let payload = link.proof.payload(nonce);
+    if let Some(answer) = seal(&ratchet, true, &payload, link.security_level, peer_cid) {
         let _ = link.stream.unbounded_send(answer);
+    }
+}
+
+/// The route `route_id` to `peer_cid` is no longer under probe.
+pub(crate) fn forget<R: Ratchet>(state: &mut StateContainerInner<R>, peer_cid: u64, route_id: u64) {
+    let endpoint = state
+        .active_virtual_connections
+        .get_mut(&peer_cid)
+        .and_then(|vconn| vconn.endpoint_container.as_mut());
+    if let Some(endpoint) = endpoint {
+        if endpoint
+            .direct_probe
+            .as_ref()
+            .is_some_and(|link| link.route_id == route_id)
+        {
+            endpoint.direct_probe = None;
+        }
     }
 }
 

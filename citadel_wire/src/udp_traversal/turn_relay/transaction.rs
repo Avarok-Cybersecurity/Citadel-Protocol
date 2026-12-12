@@ -11,7 +11,7 @@ use stun::message::Message;
 use super::codec::{self, Attr, LongTermAuth, Method};
 use super::driver::{self, Shared};
 
-/// RFC 8489 §6.2.1 retransmission for the UDP leg: RTO 500 ms, doubling, 5 sends (~7.5 s).
+/// RFC 8489 §6.2.1 retransmission for the UDP leg: RTO 500 ms, doubling, 5 sends (15.5 s).
 const UDP_RTO: Duration = Duration::from_millis(500);
 const UDP_SENDS: u32 = 5;
 /// A stream transport never loses a request; this only bounds a dead server.

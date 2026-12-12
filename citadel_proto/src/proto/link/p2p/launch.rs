@@ -24,6 +24,8 @@ use crate::proto::peer::p2p_plan::execution_plan;
 use crate::proto::peer::p2p_plan::P2pPlan;
 use crate::proto::peer::peer_crypt::PeerNatInfo;
 use crate::proto::peer::peer_layer::PeerConnectionType;
+#[cfg(not(target_family = "wasm"))]
+use crate::proto::peer::webrtc_path::transports::DirectTransports;
 use crate::proto::remote::Ticket;
 use crate::proto::session::CitadelSession;
 use crate::proto::state_container::OutgoingPeerConnectionAttempt;
@@ -107,6 +109,8 @@ pub(crate) fn launch_link<R: Ratchet, T: PlatformOps>(pair: LaunchedPair<R, T>) 
         session_security_settings,
         sync_instant,
     );
+    let transports = session.session_manager.direct_transports();
+    let peer_protocol_version = channel.peer_protocol_version();
     let guard = CampaignEndGuard::start(channel.p2p_path_cell());
     let channel_signal = NodeResult::PeerChannelCreated(PeerChannelCreated {
         ticket: init_ticket,
@@ -142,6 +146,8 @@ pub(crate) fn launch_link<R: Ratchet, T: PlatformOps>(pair: LaunchedPair<R, T>) 
         plan,
         direct_impossible: needs_turn,
         guard,
+        transports,
+        peer_protocol_version,
         #[cfg(not(target_family = "wasm"))]
         managed,
     });
@@ -164,6 +170,14 @@ fn managed_pair<R: Ratchet, T: PlatformOps>(
 ) -> Option<PendingPair<R, T>> {
     let link_mode = session.session_manager.link_mode();
     let links = link_mode.managed()?;
+    // The manager keeps QUIC paths; a pair on WebRTC runs the campaign.
+    if !session
+        .session_manager
+        .direct_transports()
+        .has(DirectTransports::QUIC)
+    {
+        return None;
+    }
     let connection = citadel_link::ConnectionId(channel.connection_id()?.0);
     Some(PendingPair(ManagedPair {
         policy: *links.policy(),

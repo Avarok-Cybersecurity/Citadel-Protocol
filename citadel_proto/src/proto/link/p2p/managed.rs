@@ -150,13 +150,16 @@ async fn watch<E: citadel_link::LinkEstablisher>(
             break;
         }
         let p2p = status.path != P2pPath::ServerRelay;
-        if was_p2p
-            && !p2p
-            && inbox
-                .send(ShellInput::LiveLost(LossCause::RouteLost))
-                .is_err()
-        {
-            return;
+        if was_p2p && !p2p {
+            // A route given up on purpose (`link::p2p::release`) is not healed.
+            let cause = if cell.release_slot().take() {
+                LossCause::Released
+            } else {
+                LossCause::RouteLost
+            };
+            if inbox.send(ShellInput::LiveLost(cause)).is_err() {
+                return;
+            }
         }
         was_p2p = p2p;
         if rx.changed().await.is_err() {
@@ -179,7 +182,7 @@ async fn carry_upgrades<E: citadel_link::LinkEstablisher>(
 ) {
     while p2p_rearm::park(&app, cell.rearm()).await {
         // The UDP mode a recovery restores is the connection's own (`LinkSettings::udp_mode`).
-        let _ = cell.rearm().take();
+        let _ = cell.rearm().take_udp();
         if inbox
             .send(ShellInput::Core(LinkInput::UpgradeRequested))
             .is_err()
@@ -202,6 +205,7 @@ pub(crate) async fn run_managed<R: Ratchet, T: PlatformOps>(
     let (tx, rx) = mpsc::unbounded_channel();
     let peer_cid = establisher.ctx.peer_cid;
     let app = ports.app.clone();
+    let cut = super::release::cut_route(establisher.ctx.clone());
     let handle = Arc::new(StableHandle::new(channel));
     let manager = RobustConnectionManager::new(
         core,
@@ -215,7 +219,8 @@ pub(crate) async fn run_managed<R: Ratchet, T: PlatformOps>(
     spawn!(watch(cell.clone(), tx.clone()));
     citadel_io::tokio::select! {
         _ = manager.run() => {}
-        _ = carry_upgrades(app, cell, tx) => {}
+        _ = carry_upgrades(app.clone(), cell.clone(), tx) => {}
+        never = super::release::carry_releases(app, cell, cut) => match never {},
     }
     log::trace!(target: "citadel", "P2P link manager for peer {peer_cid} ended");
 }

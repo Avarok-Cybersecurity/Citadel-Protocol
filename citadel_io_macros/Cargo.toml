@@ -1,6 +1,6 @@
 [package]
 name = "citadel_io_macros"
-version = "0.15.0"
+version = "0.15.1"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 edition = "2021"
 rust-version.workspace = true

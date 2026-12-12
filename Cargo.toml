@@ -68,30 +68,30 @@ opt-level = 3
 # The oldest Rust that can build the published crates: wtransport's, the highest of our dependencies'.
 # ci/consumer_gate.py builds an empty consumer with it. This workspace itself uses rust-toolchain.toml.
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 
 [workspace.lints.clippy]
 await_holding_lock = "warn"
 
 [workspace.dependencies]
 # workspace deps
-citadel_wire = { path = "./citadel_wire", default-features = false, version = "0.15.0" }
-citadel_user = { path = "./citadel_user", default-features = false, version = "0.15.0" }
-citadel_crypt = { path = "./citadel_crypt", default-features = false, version = "0.15.0" }
-citadel_pqcrypto = { path = "./citadel_pqcrypto", default-features = false, version = "0.15.0" }
-citadel_proto = { path = "./citadel_proto", default-features = false, version = "0.15.0" }
-citadel_logging = { path = "./citadel_logging", default-features = false, version = "0.15.0" }
-citadel_io = { path = "./citadel_io", default-features = false, version = "0.15.0" }
-citadel_io_macros = { path = "./citadel_io_macros", version = "0.15.0" }
-citadel_treekem = { path = "./citadel_treekem", default-features = false, version = "0.15.0" }
-citadel_types = { path = "./citadel_types", default-features = false, version = "0.15.0" }
-citadel_negotiation = { path = "./citadel_negotiation", version = "0.15.0" }
-citadel_phrase = { path = "./citadel_phrase", version = "0.15.0" }
-citadel_link = { path = "./citadel_link", version = "0.15.0" }
-citadel_media = { path = "./citadel_media", default-features = false, version = "0.15.0" }
-netbeam = { path = "./netbeam", default-features = false, version = "0.15.0" }
-firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.15.0" }
-async_ip = { path = "./async_ip", default-features = false, version = "0.15.0" }
+citadel_wire = { path = "./citadel_wire", default-features = false, version = "0.15.1" }
+citadel_user = { path = "./citadel_user", default-features = false, version = "0.15.1" }
+citadel_crypt = { path = "./citadel_crypt", default-features = false, version = "0.15.1" }
+citadel_pqcrypto = { path = "./citadel_pqcrypto", default-features = false, version = "0.15.1" }
+citadel_proto = { path = "./citadel_proto", default-features = false, version = "0.15.1" }
+citadel_logging = { path = "./citadel_logging", default-features = false, version = "0.15.1" }
+citadel_io = { path = "./citadel_io", default-features = false, version = "0.15.1" }
+citadel_io_macros = { path = "./citadel_io_macros", version = "0.15.1" }
+citadel_treekem = { path = "./citadel_treekem", default-features = false, version = "0.15.1" }
+citadel_types = { path = "./citadel_types", default-features = false, version = "0.15.1" }
+citadel_negotiation = { path = "./citadel_negotiation", version = "0.15.1" }
+citadel_phrase = { path = "./citadel_phrase", version = "0.15.1" }
+citadel_link = { path = "./citadel_link", version = "0.15.1" }
+citadel_media = { path = "./citadel_media", default-features = false, version = "0.15.1" }
+netbeam = { path = "./netbeam", default-features = false, version = "0.15.1" }
+firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.15.1" }
+async_ip = { path = "./async_ip", default-features = false, version = "0.15.1" }
 
 
 # ordinary deps
@@ -162,6 +162,9 @@ rustls-native-certs = { version = "0.8.0", default-features = false }
 igd-next = { version = "0.17.1", default-features = false }
 quinn = { version = "0.11.5", default-features = false }
 stun = { default-features = false, version = "0.5.0" }
+# WebRTC for a native node whose peer is a browser. `openssl-dimpl`: the crypto is the openssl this
+# crate already links, and the DTLS is dimpl, which resends a lost handshake (plain `openssl` did not).
+str0m = { version = "0.26.0", default-features = false }
 rcgen = { default-features = false, version = "0.14.3" }
 rustls = { version = "0.23.13", default-features = false }
 tokio-rustls = { default-features = false, version = "0.26.0" }

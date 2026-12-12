@@ -56,6 +56,7 @@ pub(crate) fn spawn<R: Ratchet, T: PlatformOps>(
                 max_datagram_len,
                 dropped.clone(),
             );
+            let backlog = udp_sender.backlog();
             let (stopper_tx, stopper_rx) = citadel_io::tokio::sync::oneshot::channel::<()>();
 
             let is_server = sess.is_server;
@@ -146,7 +147,7 @@ pub(crate) fn spawn<R: Ratchet, T: PlatformOps>(
             );
             log::trace!(target: "citadel", "Server established UDP Port {local_bind_addr}");
             let udp_sender_future =
-                udp_outbound_sender(outbound_sender_rx, addr, writer, accessor, dropped);
+                udp_outbound_sender(outbound_sender_rx, addr, writer, accessor, dropped, backlog);
             (listener, udp_sender_future, stopper_rx)
         };
 

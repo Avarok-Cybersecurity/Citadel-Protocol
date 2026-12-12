@@ -117,6 +117,18 @@ impl Future for UdpHolePuncher<'_> {
 
 pub const MAX_RETRIES: usize = 3;
 
+/// The peer took no part in the punch at all, as opposed to one that failed.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerNeverPunched;
+
+impl std::fmt::Display for PeerNeverPunched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Peer never opened the hole-punch control stream")
+    }
+}
+
+impl std::error::Error for PeerNeverPunched {}
+
 #[cfg_attr(
     feature = "localhost-testing",
     tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Display))
@@ -136,7 +148,7 @@ async fn driver(
     let identify = AbortOnDrop::spawn(local_nat_type(stun_servers.clone()));
     let control = citadel_io::time::timeout(remaining(deadline), control.initiate_subscription())
         .await
-        .map_err(|_| anyhow::Error::msg("Peer never opened the hole-punch control stream"))??;
+        .map_err(|_| PeerNeverPunched)??;
     let local_nat_type = &citadel_io::time::timeout(remaining(deadline), identify)
         .await
         .map_err(|_| anyhow::Error::msg("NAT identification exceeded the hole-punch budget"))?

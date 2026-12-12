@@ -34,6 +34,8 @@ pub(crate) fn peer_outcome(
         stages: outcome.stages.iter().filter_map(stage).collect(),
         local_nat: outcome.local_nat,
         peer_nat: outcome.peer_nat.unwrap_or(peer_nat),
+        // A managed pair is two native nodes that speak the managed protocol.
+        peer_outdated: false,
     })
 }
 

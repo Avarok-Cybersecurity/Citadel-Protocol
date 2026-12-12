@@ -16,6 +16,10 @@ pub enum LossCause {
     Transient,
     /// The direct route went away while the server relay stayed up (P2P).
     RouteLost,
+    /// The P2P route was given up on purpose (a TURN allocation released: asked for, or idle)
+    /// while the server relay stayed up. The link stays on the relay, without re-arming, until
+    /// an upgrade is asked for.
+    Released,
     /// The local NAT changed and the route could not migrate.
     NatChanged,
     /// A local interface changed and the route could not migrate.

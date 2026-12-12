@@ -8,15 +8,15 @@ const BOUND: Duration = Duration::from_secs(10);
 #[test]
 fn requests_merge_until_taken() {
     let slot = RearmSlot::default();
-    assert_eq!(slot.take(), None, "nothing pending");
+    assert_eq!(slot.take_udp(), (false, false), "nothing pending");
     slot.request(true);
     slot.request(false);
     assert_eq!(
-        slot.take(),
-        Some(true),
+        slot.take_udp(),
+        (true, true),
         "a UDP request is not lost to a later one"
     );
-    assert_eq!(slot.take(), None, "taken once");
+    assert_eq!(slot.take_udp(), (false, false), "taken once");
 }
 
 fn terms(requested: bool, restore_udp: bool, budget: u32) -> Terms {
@@ -147,4 +147,25 @@ fn an_upgrade_is_refused_when_nothing_can_carry_it() {
         code(refuse_upgrade(true, true)),
         ErrorCode::P2pUpgradeUnavailable
     );
+}
+
+#[test]
+fn a_udp_request_alone_asks_for_no_retry() {
+    let slot = RearmSlot::default();
+    slot.request_udp();
+    assert_eq!(slot.take_udp(), (false, true));
+    slot.request_udp();
+    slot.request(false);
+    assert_eq!(slot.take_udp(), (true, true), "merged with a retry");
+    assert_eq!(slot.take_udp(), (false, false), "taken once");
+}
+
+#[tokio::test]
+async fn a_udp_request_alone_does_not_wake_a_parked_campaign() {
+    let slot = RearmSlot::default();
+    slot.request_udp();
+    let woke = tokio::time::timeout(std::time::Duration::from_millis(50), slot.requested()).await;
+    assert!(woke.is_err());
+    slot.request(false);
+    slot.requested().await;
 }

@@ -160,8 +160,9 @@ impl<R: Ratchet, T: PlatformOps> ManagedPair<R, T> {
 pub(crate) async fn hand_over<R: Ratchet, T: PlatformOps>(
     managed: Option<ManagedPair<R, T>>,
     app: &NetworkEndpoint,
+    peer_protocol_version: Option<u32>,
 ) -> bool {
-    let agreed = super::agree::agree_mode(app, managed.is_some()).await;
+    let agreed = super::agree::agree_mode(app, managed.is_some(), peer_protocol_version).await;
     match (agreed, managed) {
         (true, Some(pair)) => {
             pair.run(app.clone()).await;

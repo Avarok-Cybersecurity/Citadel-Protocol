@@ -1,7 +1,8 @@
-//! Native `UdpSplittableTypes`: QUIC datagrams or a raw hole-punched socket.
+//! Native `UdpSplittableTypes`: QUIC datagrams, a raw hole-punched socket, or a WebRTC channel.
 
 use super::quic::QuicUdpSocketConnector;
 use super::raw::RawUdpSocketConnector;
+use super::webrtc::RtcDatagrams;
 use super::{UdpSink, UdpSplittable, UdpStream};
 use crate::functional::PairMap;
 use citadel_io::{error, ErrorCode, NetworkError};
@@ -14,6 +15,7 @@ use std::net::SocketAddr;
 pub enum UdpSplittableTypes {
     Quic(QuicUdpSocketConnector),
     Raw(RawUdpSocketConnector),
+    WebRtc(RtcDatagrams),
 }
 
 impl UdpSplittableTypes {
@@ -27,6 +29,10 @@ impl UdpSplittableTypes {
                 .split_sink_stream()
                 .map_left(|r| Box::new(r) as _)
                 .map_right(|r| Box::new(r) as _),
+            Self::WebRtc(rtc) => rtc
+                .split_sink_stream()
+                .map_left(|r| Box::new(r) as _)
+                .map_right(|r| Box::new(r) as _),
         }
     }
 
@@ -34,6 +40,7 @@ impl UdpSplittableTypes {
         match self {
             Self::Quic(quic) => quic.local_addr(),
             Self::Raw(raw) => raw.local_addr(),
+            Self::WebRtc(rtc) => rtc.local_addr(),
         }
     }
 
@@ -41,10 +48,11 @@ impl UdpSplittableTypes {
         match self {
             Self::Quic(quic) => TargettedSocketAddr::new_invariant(quic.remote_address()),
             Self::Raw(raw) => TargettedSocketAddr::new_invariant(raw.peer_addr()),
+            Self::WebRtc(_) => TargettedSocketAddr::new_invariant(super::webrtc::NO_ADDR),
         }
     }
 
-    /// QUIC automatically handles keep alives, RAW UDP does not
+    /// QUIC and ICE keep their path alive, RAW UDP does not
     pub(crate) fn needs_manual_ka(&self) -> bool {
         matches!(self, UdpSplittableTypes::Raw(..))
     }
@@ -60,6 +68,7 @@ impl UdpSplittableTypes {
                 )
             }),
             Self::Raw(_) => Ok(crate::constants::RAW_UDP_SAFE_DATAGRAM_LEN),
+            Self::WebRtc(_) => Ok(crate::proto::peer::webrtc_path::end::DATAGRAM_LEN),
         }
     }
 }

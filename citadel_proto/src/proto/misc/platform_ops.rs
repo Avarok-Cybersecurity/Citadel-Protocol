@@ -129,6 +129,7 @@ pub trait PlatformOps: ProtocolIO {
     /// (it works over the relay from the start); this runs in the background, inside the
     /// connection's campaign (`p2p_campaign`), which cancels it by dropping the future.
     /// `app` is the endpoint both peers registered over the relay, used to coordinate the punch.
+    /// `transport` is what the pair agreed to open the path on.
     #[allow(clippy::too_many_arguments)]
     fn p2p_hole_punch<R: Ratchet>(
         session: CitadelSession<R, Self>,
@@ -143,6 +144,7 @@ pub trait PlatformOps: ProtocolIO {
         udp_mode: UdpMode,
         session_security_settings: SessionSecuritySettings,
         plan: crate::proto::peer::p2p_plan::P2pPlan,
+        transport: crate::proto::peer::webrtc_path::transports::PathTransport,
     ) -> impl Future<Output = crate::proto::peer::p2p_outcome::AttemptReport> + ContextRequirements;
 
     // ── File I/O ──

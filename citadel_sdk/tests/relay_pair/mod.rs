@@ -7,7 +7,7 @@ mod kill;
 #[cfg(all(test, feature = "localhost-testing"))]
 pub mod pair {
     #[cfg(unix)]
-    pub use super::kill::kill_udp_socket;
+    pub use super::kill::{kill_udp_socket, kill_udp_sockets_at};
     use citadel_io::tokio;
     use citadel_sdk::prefabs::client::peer_connection::PeerConnectionKernel;
     use citadel_sdk::prefabs::client::DefaultServerConnectionSettingsBuilder;
@@ -50,12 +50,28 @@ pub mod pair {
 
     /// [`run_pair_on`] with each peer built on the link mode `mode` returns.
     pub async fn run_pair_with<K: NetKernel<StackedRatchet>>(
-        (server, server_addr): (NodeFuture<'static, K>, std::net::SocketAddr),
+        server: (NodeFuture<'static, K>, std::net::SocketAddr),
         turn: Option<TurnRelayConfig>,
         udp_mode: UdpMode,
         peer: Peer,
         observe: PathObserver,
         mode: impl Fn() -> LinkManagerMode,
+    ) {
+        let configure = |_, builder: &mut DefaultNodeBuilder| {
+            let _ = builder.with_link_manager(mode());
+        };
+        run_pair_built(server, turn, udp_mode, peer, observe, configure).await
+    }
+
+    /// [`run_pair_on`] with each peer's node finished by `configure`, given the peer's index.
+    /// It names the link mode, which has no default.
+    pub async fn run_pair_built<K: NetKernel<StackedRatchet>>(
+        (server, server_addr): (NodeFuture<'static, K>, std::net::SocketAddr),
+        turn: Option<TurnRelayConfig>,
+        udp_mode: UdpMode,
+        peer: Peer,
+        observe: PathObserver,
+        configure: impl Fn(usize, &mut DefaultNodeBuilder),
     ) {
         citadel_logging::setup_log();
         TestBarrier::setup(2);
@@ -95,13 +111,13 @@ pub mod pair {
                 me,
                 observe: observe.clone(),
             };
-            let client = citadel_sdk::test_common::node_builder()
-                .with_link_manager(mode())
+            let mut builder = citadel_sdk::test_common::node_builder();
+            builder
                 .with_stun_servers(citadel_sdk::test_common::LOCALHOST_STUN_SERVERS)
                 .with_direct_path(citadel_sdk::prelude::DirectPathPolicy::CONSERVATIVE)
-                .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level())
-                .build(kernel)
-                .unwrap();
+                .with_max_security_level(citadel_sdk::test_common::localhost_max_security_level());
+            configure(me, &mut builder);
+            let client = builder.build(kernel).unwrap();
             kernels.push(async move { client.await.map(|_| ()) });
         }
         let clients = Box::pin(async move { kernels.try_collect::<()>().await.map(|_| ()) });

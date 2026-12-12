@@ -1,6 +1,6 @@
 [package]
 name = "citadel_proto"
-version = "0.15.0"
+version = "0.15.1"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 description = "Networking library for the Citadel Protocol"
 edition = "2021"
@@ -138,6 +138,7 @@ web-sys = { workspace = true, features = [
     "RtcDataChannelState",
     "RtcConfiguration",
     "RtcIceServer",
+    "RtcIceTransportPolicy",
     "RtcSessionDescriptionInit",
     "RtcSdpType",
     "RtcSessionDescription",

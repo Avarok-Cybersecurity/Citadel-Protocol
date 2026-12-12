@@ -44,6 +44,13 @@ impl RouteMeter {
         self.connection.on(self.path).received(bytes);
         self.node.class(self.class).received(bytes);
     }
+
+    /// Counts `header`'s packet as use of the route when it carries a message or a file.
+    fn used_by(&self, header: &[u8]) {
+        if carries_payload(header) {
+            self.connection.used();
+        }
+    }
 }
 
 /// Counts a client-server stream's packets by class. On a client, the P2P packets the server
@@ -96,7 +103,10 @@ impl StreamMeter {
             OutboundPacket::Flush(_) => return,
         };
         match self {
-            Self::Route(route) => route.sent(bytes),
+            Self::Route(route) => {
+                route.sent(bytes);
+                route.used_by(header);
+            }
             Self::ClientServer(c2s) => c2s.count(header, bytes, true),
         }
     }
@@ -104,10 +114,20 @@ impl StreamMeter {
     /// `packet` with its header already de-obfuscated.
     pub(crate) fn received(&self, packet: &[u8]) {
         match self {
-            Self::Route(route) => route.received(packet.len()),
+            Self::Route(route) => {
+                route.received(packet.len());
+                route.used_by(packet);
+            }
             Self::ClientServer(c2s) => c2s.count(packet, packet.len(), false),
         }
     }
+}
+
+/// Whether a packet carries a message or a file, not a keep-alive, probe or signal.
+fn carries_payload(packet: &[u8]) -> bool {
+    use packet_flags::cmd::primary::{FILE, GROUP_PACKET};
+    Ref::<_, HdpHeader>::new_from_prefix(packet)
+        .is_some_and(|(header, _)| matches!(header.cmd_primary, GROUP_PACKET | FILE))
 }
 
 /// A client-server packet's class, and for a relayed P2P packet the peer at the other end (its

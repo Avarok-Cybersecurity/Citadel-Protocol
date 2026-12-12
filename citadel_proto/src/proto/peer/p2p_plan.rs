@@ -25,16 +25,7 @@ pub(crate) enum PlanStep {
     /// Hole punch, then QUIC over the punched socket.
     Direct,
     /// QUIC through a TURN relay.
-    Turn(
-        #[cfg_attr(
-            target_family = "wasm",
-            expect(
-                dead_code,
-                reason = "the browser's ICE agent owns relaying, so only native builds read the TURN plan"
-            )
-        )]
-        TurnRelayConfig,
-    ),
+    Turn(TurnRelayConfig),
 }
 
 impl PlanStep {
@@ -54,7 +45,7 @@ pub(crate) struct TimedStep {
         target_family = "wasm",
         expect(
             dead_code,
-            reason = "the browser's ICE agent owns relaying, so only native builds read the TURN plan"
+            reason = "the browser's ICE agent owns relaying, so only native builds time each stage"
         )
     )]
     pub(crate) timeout: Duration,

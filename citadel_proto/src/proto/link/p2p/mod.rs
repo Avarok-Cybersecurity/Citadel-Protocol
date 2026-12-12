@@ -31,9 +31,10 @@ pub(crate) mod managed;
 #[cfg(not(target_family = "wasm"))]
 mod outcome;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) mod start;
+mod release;
 #[cfg(not(target_family = "wasm"))]
-mod stream_end;
+pub(crate) mod start;
+pub(crate) mod stream_end;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod turn;
 #[cfg(not(target_family = "wasm"))]

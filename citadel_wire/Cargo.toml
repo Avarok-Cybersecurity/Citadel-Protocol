@@ -1,6 +1,6 @@
 [package]
 name = "citadel_wire"
-version = "0.15.0"
+version = "0.15.1"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 description = "NAT traversal and wire support for the Citadel Protocol"
 edition = "2021"
@@ -56,6 +56,7 @@ openssl = { workspace = true }
 rustls-native-certs = { workspace = true }
 igd-next = { workspace = true, features = ["aio_tokio"] }
 stun = { workspace = true }
+str0m = { workspace = true, features = ["openssl-dimpl"] }
 rcgen = { workspace = true, features = ["pem", "crypto", "ring"] }
 tokio-rustls = { workspace = true }
 

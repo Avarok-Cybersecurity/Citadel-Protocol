@@ -1,6 +1,7 @@
 //! Assembling a [`PathAttemptOutcome`] from what a connection's plan does not try and what an
 //! attempt ran. Pure: no I/O, no clock.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use citadel_wire::nat_class::NatClass;
@@ -11,8 +12,7 @@ use super::p2p_outcome::{
 use super::p2p_path::{P2pPath, P2pRoute};
 use super::p2p_plan::P2pPlan;
 
-/// Everything about a connection's attempts that does not change between them.
-#[derive(Clone)]
+/// What a connection's attempts have in common.
 pub(crate) struct OutcomeContext {
     pub(crate) peer_cid: u64,
     pub(crate) plan: PathPlanKind,
@@ -20,6 +20,10 @@ pub(crate) struct OutcomeContext {
     pub(crate) not_tried: Vec<StageOutcome>,
     pub(crate) local_nat: NatClass,
     pub(crate) peer_nat: NatClass,
+    /// The peer's version meets only its own kind of node directly.
+    pub(crate) peer_predates_transports: bool,
+    /// An attempt found the peer outdated: one it does not join at all says no more than that.
+    outdated: AtomicBool,
 }
 
 impl OutcomeContext {
@@ -29,6 +33,7 @@ impl OutcomeContext {
         direct_impossible: bool,
         local_nat: NatClass,
         peer_nat: NatClass,
+        peer_predates_transports: bool,
     ) -> Self {
         let (kind, not_tried) = plan_stages(plan, direct_impossible);
         Self {
@@ -37,6 +42,8 @@ impl OutcomeContext {
             not_tried,
             local_nat,
             peer_nat,
+            peer_predates_transports,
+            outdated: AtomicBool::new(false),
         }
     }
 
@@ -57,7 +64,21 @@ impl OutcomeContext {
             Some(P2pRoute::Turn { relayed_both }) => (P2pPath::Turn, relayed_both),
             None => (P2pPath::ServerRelay, false),
         };
+        let peer_outdated = self.peer_predates_transports && took_no_part(&stages);
+        self.outdated.store(peer_outdated, Ordering::Relaxed);
+        self.reported(attempt, stages, path, relayed_both, peer_outdated)
+    }
+
+    fn reported(
+        &self,
+        attempt: u32,
+        stages: Vec<StageOutcome>,
+        path: P2pPath,
+        relayed_both: bool,
+        peer_outdated: bool,
+    ) -> PathAttemptOutcome {
         PathAttemptOutcome {
+            peer_outdated,
             peer_cid: self.peer_cid,
             attempt,
             plan: self.plan,
@@ -76,13 +97,24 @@ impl OutcomeContext {
         failure: StageFailure,
         elapsed: Duration,
     ) -> PathAttemptOutcome {
-        let mut outcome = self.outcome(attempt, elapsed, AttemptReport::nothing_attached(vec![]));
-        outcome
-            .stages
-            .retain(|s| s.stage == PathStage::Coordination);
-        outcome.stages[0].result = Err(failure);
-        outcome
+        let stages = vec![tried(PathStage::Coordination, Err(failure), elapsed)];
+        let outdated = self.outdated.load(Ordering::Relaxed);
+        self.reported(attempt, stages, P2pPath::ServerRelay, false, outdated)
     }
+}
+
+/// Whether nothing was heard of the peer in the stages tried. Once a first stage went unanswered
+/// the next one only runs out of time.
+fn took_no_part(stages: &[StageOutcome]) -> bool {
+    let unanswered = [StageFailure::PeerUnmet, StageFailure::Timeout];
+    let mut tried = stages
+        .iter()
+        .filter(|s| s.stage != PathStage::Coordination && !s.elapsed.is_zero())
+        .peekable();
+    tried
+        .peek()
+        .is_some_and(|first| first.result == Err(StageFailure::PeerUnmet))
+        && tried.all(|s| s.result.is_err_and(|why| unanswered.contains(&why)))
 }
 
 pub(crate) fn tried(

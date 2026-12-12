@@ -4,8 +4,9 @@ use super::UdpSplittable;
 use crate::proto::traffic::meter::RouteMeter;
 use bytes::{Bytes, BytesMut};
 use citadel_io::{error, ErrorCode, NetworkError};
-use citadel_wire::exports::Connection;
-use futures::{Sink, Stream};
+use citadel_wire::exports::{Connection, SendDatagramError};
+use futures::{ready, Sink, Stream};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -57,6 +58,7 @@ impl QuicUdpSocketConnector {
         Self {
             sink: QuicUdpSendHalf {
                 sink: conn,
+                waiting: None,
                 meter: None,
             },
             stream: QuicUdpRecvHalf {
@@ -77,6 +79,8 @@ impl QuicUdpSocketConnector {
 
 pub(crate) struct QuicUdpSendHalf {
     sink: Connection,
+    /// A datagram the connection had no room for yet.
+    waiting: Option<WaitingDatagram>,
     meter: DatagramMeter,
 }
 
@@ -85,35 +89,61 @@ pub(crate) struct QuicUdpRecvHalf {
     meter: DatagramMeter,
 }
 
+type WaitingDatagram =
+    Pin<Box<dyn Future<Output = Result<(), SendDatagramError>> + Send + Sync + 'static>>;
 type ReceiverStream =
     Pin<Box<dyn Stream<Item = Result<(BytesMut, SocketAddr), std::io::Error>> + Send + 'static>>;
 
-impl Sink<Bytes> for QuicUdpSendHalf {
-    type Error = NetworkError;
-
-    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+impl QuicUdpSendHalf {
+    fn poll_waiting(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), NetworkError>> {
+        let Some(waiting) = self.waiting.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        let sent = ready!(waiting.as_mut().poll(cx));
+        self.waiting = None;
+        Poll::Ready(sent.map_err(|err| self.failed(err, 0)))
     }
 
-    fn start_send(self: Pin<&mut Self>, item: Bytes) -> Result<(), Self::Error> {
-        use citadel_wire::exports::SendDatagramError;
-        let len = item.len();
-        self.sink.send_datagram(item).map_err(|err| match err {
+    fn failed(&self, err: SendDatagramError, len: usize) -> NetworkError {
+        match err {
             SendDatagramError::TooLarge => error!(
                 ErrorCode::UdpDatagramTooLarge,
                 len,
                 self.sink.max_datagram_size().unwrap_or(0)
             ),
             other => NetworkError::generic(format!("{other:?}")),
-        })?;
+        }
+    }
+}
+
+impl Sink<Bytes> for QuicUdpSendHalf {
+    type Error = NetworkError;
+
+    /// Ready once the connection has put what it was given on the wire, but for a few kilobytes.
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_waiting(cx)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, item: Bytes) -> Result<(), Self::Error> {
+        let len = item.len();
+        if self.sink.datagram_send_buffer_space() >= len {
+            self.sink
+                .send_datagram(item)
+                .map_err(|err| self.failed(err, len))?;
+        } else if self.sink.max_datagram_size().is_some_and(|max| len > max) {
+            return Err(self.failed(SendDatagramError::TooLarge, len));
+        } else {
+            let conn = self.sink.clone();
+            self.waiting = Some(Box::pin(async move { conn.send_datagram_wait(item).await }));
+        }
         if let Some(meter) = &self.meter {
             meter.sent(len);
         }
         Ok(())
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_waiting(cx)
     }
 
     fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
