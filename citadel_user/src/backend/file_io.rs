@@ -13,7 +13,9 @@ pub const PARTIAL_WRITE_EXTENSION: &str = "cnactmp";
 
 /// A directory entry returned by [`FileIO::read_dir`].
 pub struct DirEntry {
-    /// Full path string of the entry
+    /// Full path string of the entry: the directory as it was asked for, joined to the entry's
+    /// name with the store's own separator, so `\` on Windows. Read it as a path (its file name,
+    /// its components), never by splitting on `/`.
     pub path: String,
     /// Whether this entry is a file (as opposed to a directory)
     pub is_file: bool,

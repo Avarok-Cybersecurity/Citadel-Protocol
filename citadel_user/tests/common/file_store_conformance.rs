@@ -4,6 +4,7 @@
 //! Each case gets a directory of its own, which no other test or run uses.
 
 use citadel_user::backend::file_io::{discard_interrupted_writes, FileIO};
+use std::path::{Path, PathBuf};
 
 /// Around the length of IndexedDB's chunks (1 MiB), where a range crosses from one to the next.
 const CHUNK: usize = 1024 * 1024;
@@ -21,13 +22,18 @@ async fn stream(io: &dyn FileIO, path: &str, pieces: &[&[u8]]) {
     writer.finish().await.unwrap();
 }
 
+/// The last component of a listed path. A path is read as a path, so a store that joins with its
+/// platform's separator (`\` on Windows) is read as one that joins with `/`.
+fn name_of(path: &str) -> String {
+    let name = Path::new(path).file_name().and_then(|name| name.to_str());
+    name.unwrap_or_else(|| panic!("{path} names no entry"))
+        .into()
+}
+
 /// The names of the files in `dir`.
 async fn names(io: &dyn FileIO, dir: &str) -> Vec<String> {
     let entries = io.read_dir(dir).await.unwrap();
-    let mut names: Vec<String> = entries
-        .iter()
-        .map(|entry| entry.path.rsplit('/').next().unwrap().to_string())
-        .collect();
+    let mut names: Vec<String> = entries.iter().map(|entry| name_of(&entry.path)).collect();
     names.sort();
     names
 }
@@ -46,19 +52,27 @@ pub async fn files_and_directories(io: &dyn FileIO, root: &str) {
     let two = format!("{root}/a/2.hca");
     assert_eq!(io.read_file(&two).await.unwrap(), b"two!");
 
-    let mut listed: Vec<(String, bool, Option<String>)> = io
+    // Compared as paths, component by component: the same entries, whichever separator joined them.
+    let mut listed: Vec<(PathBuf, bool, Option<String>)> = io
         .read_dir(&format!("{root}/a"))
         .await
         .unwrap()
         .into_iter()
-        .map(|e| (e.path, e.is_file, e.extension))
+        .map(|e| (PathBuf::from(e.path), e.is_file, e.extension))
         .collect();
     listed.sort();
+    let a = Path::new(root).join("a");
     let expected = [
-        (two.clone(), true, Some("hca".into())),
-        (format!("{root}/a/b"), false, None),
+        (a.join("2.hca"), true, Some("hca".into())),
+        (a.join("b"), false, None),
     ];
     assert_eq!(listed, expected);
+    // What a listing names opens: the sweep, the account loader and removal all hand it back.
+    for (path, is_file, _) in &listed {
+        let path = path.to_str().unwrap();
+        assert!(io.exists(path).await.unwrap(), "{path} is not there");
+        assert!(!is_file || io.read_file(path).await.unwrap() == b"two!");
+    }
 
     let there = |path: &str| {
         let path = format!("{root}/{path}");
