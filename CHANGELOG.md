@@ -21,6 +21,13 @@
   its owner's choosing opens again. Objects stored before still open, and an older node still
   reads the new records.
 
+### Changed
+
+- `VirtualObjectMetadata::plaintext_length` is an `ObjectLength`: a `usize` as before, and a `u64`
+  on wasm32, where a node can now keep objects larger than 4 GB. The wire form is unchanged, and so
+  are the TypeScript bindings; `@avarok/citadel-protocol-types` is 0.15.5 because the Rust types it
+  is generated from changed.
+
 ### Fixed
 
 - **A request to register with someone who is away stands until they answer it.** It could be
