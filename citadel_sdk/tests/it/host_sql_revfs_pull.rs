@@ -58,6 +58,19 @@ mod tests {
         );
     }
 
+    /// A fetched copy is not one of the files people sent, and is kept apart from them.
+    #[citadel_io::tokio::test(flavor = "multi_thread")]
+    async fn a_pulled_object_is_kept_apart_from_received_files() {
+        let path = against_server(SqliteHost::handle(), |conn| async move {
+            push(&conn, 0).await.expect("the upload failed");
+            let pulled = citadel_sdk::fs::read(&conn.remote, VIRTUAL_PATH).await;
+            pulled.expect("the pull failed")
+        })
+        .await;
+        let kind = path.ancestors().nth(2).and_then(|dir| dir.file_name());
+        assert_eq!(kind, Some("pulled".as_ref()), "{path:?}");
+    }
+
     #[citadel_io::tokio::test(flavor = "multi_thread")]
     async fn a_take_returns_the_object_and_removes_it_from_the_backend() {
         let host = SqliteHost::handle();

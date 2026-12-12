@@ -169,32 +169,10 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
             }
 
             #[cfg(all(feature = "filesystem", not(target_family = "wasm")))]
-            BackendType::Filesystem(dir) => {
-                use crate::backend::file_io_backend::FileIOBackend;
-                use crate::backend::std_file_io::StdFileIO;
-                let file_io = std::sync::Arc::new(StdFileIO);
-                let backend = FileIOBackend::new(dir.clone(), file_io);
-                PersistenceHandler::create(backend).await?
-            }
+            BackendType::Filesystem(_) => over_files(&backend_type).await?,
 
             #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
-            BackendType::Opfs(dir) => {
-                use crate::backend::browser::OpfsFileIO;
-                use crate::backend::file_io_backend::FileIOBackend;
-                let file_io = std::sync::Arc::new(OpfsFileIO::new());
-                let backend = FileIOBackend::new(dir.clone(), file_io);
-                PersistenceHandler::create(backend).await?
-            }
-
-            #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
-            BackendType::IndexedDb(name) => {
-                use crate::backend::browser::IdbFileIO;
-                use crate::backend::file_io_backend::FileIOBackend;
-                // The database is the store; the backend's directories are key prefixes in it.
-                let file_io = std::sync::Arc::new(IdbFileIO::new(name.clone()));
-                let backend = FileIOBackend::new("citadel".to_string(), file_io);
-                PersistenceHandler::create(backend).await?
-            }
+            BackendType::Opfs(_) | BackendType::IndexedDb(_) => over_files(&backend_type).await?,
 
             #[cfg(all(feature = "sql", not(coverage)))]
             BackendType::SQLDatabase(..) => {
@@ -581,4 +559,19 @@ impl<R: Ratchet, Fcm: Ratchet> AccountManager<R, Fcm> {
     pub fn get_backend_type(&self) -> &BackendType {
         &self.backend_ty
     }
+}
+
+/// The persistence of a backend that keeps its accounts in files.
+#[cfg(any(
+    all(feature = "filesystem", not(target_family = "wasm")),
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+async fn over_files<R: Ratchet, Fcm: Ratchet>(
+    backend_type: &BackendType,
+) -> Result<PersistenceHandler<R, Fcm>, AccountError> {
+    let store = backend_type
+        .file_store()
+        .ok_or_else(|| citadel_io::error!(citadel_io::ErrorCode::BackendUrlInvalid))?;
+    let backend = crate::backend::file_io_backend::FileIOBackend::new(store.home, store.io);
+    PersistenceHandler::create(backend).await
 }

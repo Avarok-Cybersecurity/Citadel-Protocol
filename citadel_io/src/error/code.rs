@@ -1468,4 +1468,13 @@ pub enum ErrorCode {
     /// the receiver, a group whose packets stopped. The handle that fails tells the two ends apart.
     #[form = "The other side stopped answering group {} of this file transfer; the transfer was ended"]
     FileTransferStalled = 666,
+
+    // --- citadel_user: file stores ---
+    /// The store has no room left for a write to a file (path).
+    #[form = "No storage space is left to write {}"]
+    BackendStorageFull = 697,
+    /// The stream of an object being received closed before every group arrived (received,
+    /// expected).
+    #[form = "The transfer ended after {} of {} groups; nothing was stored"]
+    FileTransferIncomplete = 698,
 }

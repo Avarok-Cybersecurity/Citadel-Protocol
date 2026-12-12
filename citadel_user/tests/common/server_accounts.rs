@@ -50,6 +50,11 @@ fn crypto(cid: u64) -> PeerSessionCrypto<StackedRatchet> {
     PeerSessionCrypto::new(Toolset::new(cid, bob.finish().unwrap()), false)
 }
 
+/// The address recorded with an account registered here; nothing binds or dials it.
+fn an_address() -> ConnectionInfo {
+    ConnectionInfo::new("127.0.0.1:12345").unwrap()
+}
+
 /// Registers `username` the way the server does, and returns its CID and the registration's
 /// client half (the settings a client keeps to log in later).
 pub async fn register(mgr: &Manager, username: &str, password: &str) -> (u64, ProposedCredentials) {
@@ -58,13 +63,26 @@ pub async fn register(mgr: &Manager, username: &str, password: &str) -> (u64, Pr
         .await
         .unwrap();
     mgr.register_impersonal_hyperlan_client_network_account(
-        ConnectionInfo::new("127.0.0.1:12345").unwrap(),
+        an_address(),
         creds.clone(),
         crypto(cid),
     )
     .await
     .unwrap();
     (cid, creds)
+}
+
+/// Registers `username` the way a client does, as an account of this device.
+pub async fn register_own(mgr: &Manager, username: &str) -> u64 {
+    let cid = mgr.get_persistence_handler().get_cid_by_username(username);
+    let creds =
+        ProposedCredentials::new_register("Full Name", username, SecBuffer::from("password123"))
+            .await
+            .unwrap();
+    mgr.register_personal_hyperlan_server(crypto(cid), creds, an_address())
+        .await
+        .unwrap();
+    cid
 }
 
 /// A directory under the OS temp dir that no other test uses.

@@ -72,6 +72,7 @@ use crate::proto::packet_processor::includes::{Duration, Instant};
 use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
 use crate::proto::packet_processor::PrimaryProcessorResult;
 use crate::proto::peer::group_commit_gate::Settled;
+use crate::proto::peer::group_invitees::Invited;
 use crate::proto::peer::group_relay::GroupBroadcastTargets;
 use crate::proto::peer::peer_layer::{
     Answer, CitadelNodePeerLayer, CitadelNodePeerLayerInner, Crossing, PeerConnectionType,
@@ -147,7 +148,7 @@ pub struct HdpSessionManagerInner<R: Ratchet, T: PlatformOps> {
     /// Admitted sessions by account and device: a server holds one per signed-in device, a
     /// client one per account (see `session_map`).
     pub(crate) sessions: SessionMap<(Sender<()>, CitadelSession<R, T>)>,
-    account_manager: AccountManager<R, R>,
+    pub(crate) account_manager: AccountManager<R, R>,
     pub(crate) hypernode_peer_layer: CitadelNodePeerLayer<R>,
     server_remote: Option<NodeRemote<R>>,
     incoming_cxn_count: usize,
@@ -1739,28 +1740,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let key = peer_layer
             .create_new_message_group(session_cid, &peers_to_notify, options)
             .await?;
-        // notify all the peers
-        for peer_cid in peers_to_notify {
-            let this = inner!(self);
-            if let Err(err) =
-                this.send_signal_to_peer_direct(DeviceTarget::AllOf(peer_cid), |peer_ratchet| {
-                    let signal = GroupBroadcast::Invitation {
-                        sender: session_cid,
-                        key,
-                    };
-                    super::packet_crafter::peer_cmd::craft_group_message_packet(
-                        peer_ratchet,
-                        &signal,
-                        ticket,
-                        C2S_IDENTITY_CID,
-                        timestamp,
-                        security_level,
-                    )
-                })
-            {
-                log::warn!(target: "citadel", "Unable to send signal to peer {peer_cid}: {err}");
-            }
-        }
+        let invited = Invited {
+            owner: session_cid,
+            key,
+            invitees: peers_to_notify,
+        };
+        self.send_invitations(invited, timestamp, ticket, security_level)
+            .await;
 
         // answer every session that asked to be told when this group exists
         for (watcher, watch_ticket) in peer_layer.take_group_watchers(key).await {
@@ -1796,30 +1782,42 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         let peer_layer = { inner!(self).hypernode_peer_layer.clone() };
 
         if let Some(group) = peer_layer.remove_message_group(key).await {
-            let this = inner!(self);
-            for peer_cid in group.concurrent_peers.keys() {
-                if *peer_cid != cid_host {
-                    if let Err(err) = this.send_signal_to_peer_direct(
-                        DeviceTarget::AllOf(*peer_cid),
-                        |peer_ratchet| {
-                            let signal = GroupBroadcast::Disconnected {
-                                key,
-                                reason: citadel_types::proto::GroupEndReason::ClosedByOwner,
-                            };
-                            super::packet_crafter::peer_cmd::craft_group_message_packet(
-                                peer_ratchet,
-                                &signal,
-                                ticket,
-                                C2S_IDENTITY_CID,
-                                timestamp,
-                                security_level,
-                            )
-                        },
-                    ) {
-                        log::warn!(target: "citadel", "Unable to send d/c signal to peer {peer_cid}: {err}");
+            {
+                let this = inner!(self);
+                for peer_cid in group.concurrent_peers.keys() {
+                    if *peer_cid != cid_host {
+                        if let Err(err) = this.send_signal_to_peer_direct(
+                            DeviceTarget::AllOf(*peer_cid),
+                            |peer_ratchet| {
+                                let signal = GroupBroadcast::Disconnected {
+                                    key,
+                                    reason: citadel_types::proto::GroupEndReason::ClosedByOwner,
+                                };
+                                super::packet_crafter::peer_cmd::craft_group_message_packet(
+                                    peer_ratchet,
+                                    &signal,
+                                    ticket,
+                                    C2S_IDENTITY_CID,
+                                    timestamp,
+                                    security_level,
+                                )
+                            },
+                        ) {
+                            log::warn!(target: "citadel", "Unable to send d/c signal to peer {peer_cid}: {err}");
+                        }
                     }
                 }
             }
+
+            // Those invited and not yet answering hear it too: their invitation is gone with it.
+            let invitees = group.pending_peers.into_keys().collect();
+            let invited = Invited {
+                owner: cid_host,
+                key,
+                invitees,
+            };
+            self.withdraw_invitations(invited, timestamp, ticket, security_level)
+                .await;
 
             true
         } else {

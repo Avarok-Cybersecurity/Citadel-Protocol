@@ -404,6 +404,34 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for MemoryBackend<R, Fc
         }
     }
 
+    async fn change_byte_map_values(
+        &self,
+        session_cid: u64,
+        peer_cid: u64,
+        key: &str,
+        changes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> Result<(), AccountError> {
+        let read = self.clients.read();
+        let cnac = read
+            .get(&session_cid)
+            .ok_or(AccountError::account_client_non_exists(session_cid))?;
+        // One lock for them all: a snapshot of the account has none of them or every one.
+        let mut lock = cnac.write();
+        let values = lock
+            .byte_map
+            .entry(peer_cid)
+            .or_default()
+            .entry(key.to_string())
+            .or_default();
+        for (sub_key, value) in changes {
+            let _previous = match value {
+                Some(value) => values.insert(sub_key, value),
+                None => values.remove(&sub_key),
+            };
+        }
+        Ok(())
+    }
+
     async fn get_byte_map_values_by_key(
         &self,
         session_cid: u64,

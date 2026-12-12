@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A browser node sends, receives and keeps files.** A node whose accounts are in OPFS or
+  IndexedDB takes file transfers and holds RE-VFS objects as one on a filesystem does; it had
+  refused both. `BackendType::file_store()` gives an application the store and the directory its
+  node keeps files in, and `StoredObject` sends a file from one without holding it in memory.
+  `FileIO` gains `stat`, `read_range` and `available_bytes`, `AsyncStreamWriter` gains `abort`,
+  and `ObjectSource` gains `try_get_async_stream`, each with a default, so existing
+  implementations still compile. `file_names::sanitize_file_name` makes a received name safe.
+- **Several values of an account are changed in one write**
+  (`BackendConnection::change_byte_map_values`), so a crash leaves none of them or all. Backends
+  other than files and memory have a default that makes them one by one.
+- **The objects a node holds for others can be listed, read and removed**
+  (`FileStore::held_objects`, `held_object`, `held_object_file`, `remove_held_object`), so an
+  application can move them to another store. `backend_kv_store::DATA_MAP_KEY` is public.
+- **A stored RE-VFS object names the length of its groups**, so one sealed in groups of a size of
+  its owner's choosing opens again. Objects stored before still open, and an older node still
+  reads the new records.
+
+### Changed
+
+- `VirtualObjectMetadata::plaintext_length` is an `ObjectLength`: a `usize` as before, and a `u64`
+  on wasm32, where a node can now keep objects larger than 4 GB. The wire form is unchanged, and so
+  are the TypeScript bindings; `@avarok/citadel-protocol-types` is 0.15.5 because the Rust types it
+  is generated from changed.
+
+### Fixed
+
+- **A request to register with someone who is away stands until they answer it.** It could be
+  answered only while the asker stayed signed in, for an hour at most, and a ninth repeat came back
+  as a refusal. The server keeps one request a pair, hands it over at sign-in, and connects the two
+  when it is accepted, whether or not the asker is there. Only the server needs the update.
+- **An invitation made with a group reaches someone who is offline**, as one made later did. It is
+  mailed to the owner's peers. Only the server needs the update.
+- **A group that ends takes back its invitations.** Those still in the mail are removed, and an
+  invitee who has not answered gets `GroupBroadcast::Disconnected`. Only the server needs the update.
+- **A transfer that ends early leaves no file.** A sender that vanished, or a disk that filled,
+  left the part that had arrived under the file's own name, and replaced a file already there. A
+  received file now appears only once all of it is stored. A full store is reported as
+  `BackendStorageFull`, and a transfer cut short as `FileTransferIncomplete`.
+- **A received file never replaces another.** The second file of a name took the place of the
+  first, whoever sent it. It is now kept as "photo (1).png": the number goes before the extension,
+  the name stays within 255 bytes, names differing in case alone count as one, and two files
+  arriving together never share a name. A transfer that broke off leaves its name free. An object
+  pulled from its holder is kept apart, in `transfers/pulled/`, where it replaces the last copy
+  (`BackendConnection::stream_pulled_object_to_backend`, with a default). `FileIO` gains `exists`,
+  with a default.
+- **Deleting an account deletes its files.** At a server, what the account sent it, finished or
+  not. At a client, the objects held for, and the copies fetched from, the peers that no other
+  account of the node has.
+- **A file with nothing in it is sent**, as one empty group.
+
 ## 0.15.1
 
 Protocol 0.12.12. A 0.15.0 node is admitted; what it cannot do with this version is said

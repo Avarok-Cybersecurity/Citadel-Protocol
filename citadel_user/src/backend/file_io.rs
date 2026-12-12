@@ -13,7 +13,9 @@ pub const PARTIAL_WRITE_EXTENSION: &str = "cnactmp";
 
 /// A directory entry returned by [`FileIO::read_dir`].
 pub struct DirEntry {
-    /// Full path string of the entry
+    /// Full path string of the entry: the directory as it was asked for, joined to the entry's
+    /// name with the store's own separator, so `\` on Windows. Read it as a path (its file name,
+    /// its components), never by splitting on `/`.
     pub path: String,
     /// Whether this entry is a file (as opposed to a directory)
     pub is_file: bool,
@@ -21,13 +23,30 @@ pub struct DirEntry {
     pub extension: Option<String>,
 }
 
-/// Async trait for streaming writes to a file.
+/// What a store says of a file without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStat {
+    /// The file's length in bytes.
+    pub len: u64,
+    /// When the file was last written, in milliseconds since the Unix epoch, where the store
+    /// keeps that.
+    pub modified_ms: Option<u64>,
+}
+
+/// Async trait for streaming writes to a file. The stores of this crate show nothing at the
+/// file's path until `finish`, and the whole of it after: a stream dropped or cut short leaves at
+/// most a file with [`PARTIAL_WRITE_EXTENSION`], which [`discard_interrupted_writes`] removes.
 #[async_trait]
 pub trait AsyncStreamWriter: Send + Sync {
     /// Write a chunk of data to the file.
     async fn write_chunk(&mut self, data: &[u8]) -> Result<(), AccountError>;
     /// Flush and finalize the file.
     async fn finish(self: Box<Self>) -> Result<(), AccountError>;
+    /// Gives the write up, and removes what it has written. What the path held before stays.
+    async fn abort(self: Box<Self>) -> Result<(), AccountError> {
+        drop(self);
+        Ok(())
+    }
 }
 
 /// Async file I/O abstraction. Implementations provide either standard filesystem
@@ -51,6 +70,54 @@ pub trait FileIO: Send + Sync + 'static {
         &self,
         path: &str,
     ) -> Result<Box<dyn AsyncStreamWriter>, AccountError>;
+    /// The file at `path`, without its contents.
+    async fn stat(&self, path: &str) -> Result<FileStat, AccountError> {
+        Ok(FileStat {
+            len: self.read_file(path).await?.len() as u64,
+            modified_ms: None,
+        })
+    }
+    /// Whether there is a file or a directory at `path`. Failing to find out is an error, so a
+    /// store that cannot be read is never taken for one with room for a name.
+    async fn exists(&self, path: &str) -> Result<bool, AccountError> {
+        const SEPARATORS: [char; 2] = ['/', '\\'];
+        let (parent, name) = path.rsplit_once(SEPARATORS).unwrap_or(("", path));
+        let entries = self.read_dir(parent).await?;
+        Ok(entries
+            .iter()
+            .any(|entry| entry.path.rsplit(SEPARATORS).next() == Some(name)))
+    }
+    /// The `len` bytes of the file at `path` that start at `offset`, or those there are before
+    /// its end. The stores of this crate read no more of the file than that.
+    async fn read_range(
+        &self,
+        path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, AccountError> {
+        let file = self.read_file(path).await?;
+        let start = usize::try_from(offset).map_or(file.len(), |offset| offset.min(file.len()));
+        let end = start.saturating_add(len).min(file.len());
+        Ok(file[start..end].to_vec())
+    }
+    /// How many bytes the store can still take, where it can say.
+    async fn available_bytes(&self) -> Result<Option<u64>, AccountError> {
+        Ok(None)
+    }
+}
+
+/// A name for a file a write is still filling. It is as long for any destination, so a
+/// destination whose name is as long as names may be can still be written.
+#[cfg(any(
+    test,
+    all(feature = "filesystem", not(target_family = "wasm")),
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+pub(crate) fn partial_write_name() -> String {
+    format!(
+        "{}.{PARTIAL_WRITE_EXTENSION}",
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 /// Remove, anywhere under the directory `path`, what writes cut short by a crash or a reload left
@@ -93,3 +160,7 @@ async fn gone(file_io: &dyn FileIO, parent: &str, path: &str) -> Result<bool, Ac
     let entries = file_io.read_dir(parent).await?;
     Ok(!entries.iter().any(|entry| entry.path == path))
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "file_io_tests.rs"]
+mod tests;

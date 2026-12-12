@@ -4,18 +4,18 @@
 //! place once closed ([`commit`]): a page killed mid-write leaves the previous file or none, never
 //! an empty or half-written one. Streaming writes hold their stream open until `finish`.
 
-use super::commit::{self, Pending};
+use super::commit::{self, Folder};
 use super::js::{self, fail, local};
 use super::opfs_dir::Dir;
+use super::opfs_stream::{OpenWrite, OpfsStream};
 use super::paths;
-use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
+use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO, FileStat};
 use crate::misc::AccountError;
 use async_trait::async_trait;
-use citadel_io::wasm::single_threaded::SingleThreaded;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetDirectoryOptions,
-    FileSystemGetFileOptions, FileSystemRemoveOptions, FileSystemWritableFileStream,
+    FileSystemGetFileOptions, FileSystemRemoveOptions,
 };
 
 /// The Origin Private File System, from its root.
@@ -69,7 +69,7 @@ async fn file(path: &str, create: bool) -> Result<FileSystemFileHandle, JsValue>
 }
 
 /// The directory `path` is in, and a write to it begun there.
-async fn begin(path: &str) -> Result<(Dir, Pending<FileSystemWritableFileStream>), JsValue> {
+async fn begin(path: &str) -> Result<OpenWrite, JsValue> {
     let (dir, name) = parent(path, true).await?;
     let dir = Dir(dir);
     let pending = commit::begin(&dir, &name).await?;
@@ -81,12 +81,48 @@ async fn write(path: &str, data: &[u8]) -> Result<(), JsValue> {
     commit::write(&Dir(dir), &name, data).await
 }
 
-async fn read(path: &str) -> Result<Vec<u8>, JsValue> {
-    let file: web_sys::File = js::promise(file(path, false).await?.get_file())
+/// The file at `path` as it is now: a snapshot that a later write does not change.
+async fn snapshot(path: &str) -> Result<web_sys::File, JsValue> {
+    js::promise(file(path, false).await?.get_file())
         .await?
-        .dyn_into()?;
-    let buffer = js::promise(file.array_buffer()).await?;
+        .dyn_into()
+}
+
+async fn bytes_of(blob: &web_sys::Blob) -> Result<Vec<u8>, JsValue> {
+    let buffer = js::promise(blob.array_buffer()).await?;
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+async fn read(path: &str) -> Result<Vec<u8>, JsValue> {
+    let file = snapshot(path).await?;
+    bytes_of(&file).await
+}
+
+async fn read_range(path: &str, offset: u64, len: usize) -> Result<Vec<u8>, JsValue> {
+    let end = offset.saturating_add(len as u64);
+    let file = snapshot(path).await?;
+    // `slice` stops at the end of the file. A length is exact in an f64 up to 2^53.
+    bytes_of(&file.slice_with_f64_and_f64(offset as f64, end as f64)?).await
+}
+
+async fn stat(path: &str) -> Result<FileStat, JsValue> {
+    let file = snapshot(path).await?;
+    Ok(FileStat {
+        len: file.size() as u64,
+        modified_ms: Some(file.last_modified() as u64),
+    })
+}
+
+async fn exists(path: &str) -> Result<bool, JsValue> {
+    let (folder, name) = match parent(path, false).await {
+        Err(err) if js::is_named(&err, "NotFoundError") => return Ok(false),
+        found => found?,
+    };
+    match Dir(folder).holds(&name).await {
+        // A directory has the name.
+        Err(err) if js::is_named(&err, "TypeMismatchError") => Ok(true),
+        held => held,
+    }
 }
 
 async fn remove(path: &str, recursive: bool) -> Result<(), JsValue> {
@@ -159,32 +195,33 @@ impl FileIO for OpfsFileIO {
         let write = local(begin(path))
             .await
             .map_err(|e| fail("open for writing", path, e))?;
-        Ok(Box::new(OpfsStream {
-            write: SingleThreaded::new(write),
-            path: path.to_string(),
-        }))
-    }
-}
-
-struct OpfsStream {
-    write: SingleThreaded<(Dir, Pending<FileSystemWritableFileStream>)>,
-    path: String,
-}
-
-#[async_trait]
-impl AsyncStreamWriter for OpfsStream {
-    async fn write_chunk(&mut self, data: &[u8]) -> Result<(), AccountError> {
-        let (dir, pending) = self.write.get();
-        local(commit::put(dir, pending, data))
-            .await
-            .map_err(|e| fail("write", &self.path, e))
+        Ok(Box::new(OpfsStream::new(write, path)))
     }
 
-    async fn finish(self: Box<Self>) -> Result<(), AccountError> {
-        let OpfsStream { write, path } = *self;
-        let (dir, pending) = write.into_inner();
-        local(async move { commit::commit(&dir, pending).await })
+    async fn stat(&self, path: &str) -> Result<FileStat, AccountError> {
+        local(stat(path)).await.map_err(|e| fail("stat", path, e))
+    }
+
+    async fn exists(&self, path: &str) -> Result<bool, AccountError> {
+        local(exists(path))
             .await
-            .map_err(|e| fail("close", &path, e))
+            .map_err(|e| fail("look for", path, e))
+    }
+
+    async fn read_range(
+        &self,
+        path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, AccountError> {
+        local(read_range(path, offset, len))
+            .await
+            .map_err(|e| fail("read", path, e))
+    }
+
+    async fn available_bytes(&self) -> Result<Option<u64>, AccountError> {
+        local(js::available_bytes())
+            .await
+            .map_err(|e| fail("estimate", "", e))
     }
 }

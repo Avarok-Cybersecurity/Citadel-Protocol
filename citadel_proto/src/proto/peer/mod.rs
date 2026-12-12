@@ -71,6 +71,8 @@ pub(crate) mod group_persistence_shape;
 pub mod group_backup;
 /// Each group position reaching a member's application at most once per process run.
 pub mod group_delivered;
+/// What the server tells those invited to a group who have not answered.
+pub(crate) mod group_invitees;
 /// Server-side caps on a group's message size and rate
 pub(crate) mod group_limits;
 /// Where a group's order is stored.
@@ -92,6 +94,7 @@ pub mod group_sequencer;
 pub mod group_state_store;
 /// Mail a server hands over again reaching a client's application at most once per process run.
 pub(crate) mod mail_delivered;
+pub(crate) mod standing_requests;
 
 /// Loading the group registry at server start, and keeping its durable copy in step
 pub mod group_restart;

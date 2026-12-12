@@ -77,11 +77,31 @@ pub mod file_io;
     all(feature = "browser-storage", target_family = "wasm")
 ))]
 pub mod file_io_backend;
+/// Where a backend keeps its files
+pub mod file_store;
+/// The objects a backend holds for other nodes
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+pub mod held_objects;
 /// A backend over SQL storage the host provides (e.g. a Durable Object's SQLite)
 pub mod host_sql;
 /// Implementation for an in-memory backend. No synchronization occurs.
 /// This is useful for no-fs environments
 pub mod memory;
+/// The names received files are kept under (for `file_io_backend`, so under its cfg)
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+mod received_names;
+/// An object being received, written whole or not at all (for `file_io_backend`, so under its cfg)
+#[cfg(any(
+    feature = "filesystem",
+    all(feature = "browser-storage", target_family = "wasm")
+))]
+mod received_object;
 #[cfg(all(feature = "redis", not(coverage)))]
 /// Implementation for the redis backend
 pub mod redis_backend;
@@ -97,6 +117,8 @@ pub mod std_file_io;
     all(feature = "browser-storage", target_family = "wasm")
 ))]
 mod stored_groups;
+/// A stored file as the source of a transfer
+pub mod stored_object;
 /// Utils for the backend trait
 #[allow(missing_docs)]
 pub mod utils;
@@ -182,7 +204,7 @@ impl BackendType {
     /// Whether this backend stores the objects streamed to it (file transfers, RE-VFS). Nodes
     /// exchange it when they connect, and a node refuses to send a file to one that cannot.
     pub fn stores_streamed_objects(&self) -> bool {
-        self.is_filesystem_backend() || matches!(self, BackendType::HostSql(_))
+        self.file_store().is_some() || matches!(self, BackendType::HostSql(_))
     }
 
     /// Creates a new [`BackendType`] given the provided `url`. Returns an error
@@ -458,6 +480,31 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
         peer_cid: u64,
         key: &str,
     ) -> Result<HashMap<String, Vec<u8>>, AccountError>;
+    /// Makes every one of `changes` under `key`, in order: a value is stored, `None` removes.
+    /// A node whose accounts are files (a filesystem, OPFS, IndexedDB) or only in memory makes
+    /// them together, in one write: none or all are there after a crash. The others make them one
+    /// by one, so a caller orders them as it would its own writes.
+    async fn change_byte_map_values(
+        &self,
+        session_cid: u64,
+        peer_cid: u64,
+        key: &str,
+        changes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> Result<(), AccountError> {
+        for (sub_key, value) in changes {
+            let _previous = match value {
+                Some(value) => {
+                    self.store_byte_map_value(session_cid, peer_cid, key, &sub_key, value)
+                        .await?
+                }
+                None => {
+                    self.remove_byte_map_value(session_cid, peer_cid, key, &sub_key)
+                        .await?
+                }
+            };
+        }
+        Ok(())
+    }
     /// Streams an object to the backend
     async fn stream_object_to_backend(
         &self,
@@ -465,6 +512,17 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError>;
+    /// Streams to the backend an object this node asked its holder for. It is a copy of what the
+    /// holder keeps, so it takes the place of the last copy, and not of a file sent to this node.
+    async fn stream_pulled_object_to_backend(
+        &self,
+        source: UnboundedReceiver<Vec<u8>>,
+        sink_metadata: &VirtualObjectMetadata,
+        status_tx: UnboundedSender<ObjectTransferStatus>,
+    ) -> Result<(), AccountError> {
+        self.stream_object_to_backend(source, sink_metadata, status_tx)
+            .await
+    }
     /// Returns the encrypted file from the virtual filesystem into the provided buffer.
     /// The security level used to encrypt the data is also returned
     #[allow(unused_variables)]

@@ -152,6 +152,8 @@ pub mod device_roster;
 pub mod directory_store;
 /// For services
 pub mod external_services;
+/// Names of files that came from somewhere else
+pub mod file_names;
 /// For errors
 pub mod misc;
 /// Contains basic subroutines for serialization

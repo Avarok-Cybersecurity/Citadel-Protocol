@@ -208,11 +208,11 @@ impl PlatformOps for NativeIO {
             .map_err(|err: std::io::Error| NetworkError::generic(err.to_string()))?;
 
         if let Some(virtual_object_metadata) = expected_metadata {
-            let expected_min_length = virtual_object_metadata.plaintext_length;
+            let expected_min_length = virtual_object_metadata.length();
             let file_length = file
                 .length()
                 .map_err(|err| NetworkError::generic(err.to_string()))?;
-            if file_length < expected_min_length as u64 {
+            if file_length < expected_min_length {
                 log::warn!(target: "citadel", "The REVFS file cannot be pulled since it has not yet synchronized with the filesystem: Current file length: {file_length}, expected min length: {expected_min_length}");
                 return Err(error!(ErrorCode::RevfsFileNotSynchronized));
             }

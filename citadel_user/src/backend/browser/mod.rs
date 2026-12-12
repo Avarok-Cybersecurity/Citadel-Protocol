@@ -7,11 +7,17 @@ pub(crate) mod commit;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod idb;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+mod idb_db;
+#[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+mod idb_manifest;
+#[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod js;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod opfs;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod opfs_dir;
+#[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+mod opfs_stream;
 pub(crate) mod paths;
 
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]

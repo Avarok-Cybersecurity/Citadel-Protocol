@@ -1,6 +1,6 @@
 //! A directory of the Origin Private File System, as [`commit`] writes into it.
 
-use super::commit::Folder;
+use super::commit::{Folder, Pending};
 use super::js;
 use async_trait::async_trait;
 use js_sys::Reflect;
@@ -20,12 +20,15 @@ async fn put(stream: &FileSystemWritableFileStream, data: &[u8]) -> Result<(), J
         .map(|_| ())
 }
 
-/// Whether `err` is the browser saying that there is no such entry.
-fn not_found(err: &JsValue) -> bool {
-    Reflect::get(err, &JsValue::from_str("name"))
-        .ok()
-        .and_then(|name| name.as_string())
-        .is_some_and(|name| name == "NotFoundError")
+impl Pending<FileSystemWritableFileStream> {
+    /// Lets the file go without waiting for the browser to say it did.
+    pub(super) fn release(self) {
+        let released = wasm_bindgen_futures::JsFuture::from(self.into_stream().abort());
+        wasm_bindgen_futures::spawn_local(async move {
+            // It may have failed already, which lets the file go too.
+            let _released = released.await;
+        });
+    }
 }
 
 /// A directory handle.
@@ -39,7 +42,7 @@ impl Folder for Dir {
     async fn holds(&self, name: &str) -> Result<bool, JsValue> {
         match js::promise(self.0.get_file_handle(name)).await {
             Ok(_) => Ok(true),
-            Err(err) if not_found(&err) => Ok(false),
+            Err(err) if js::is_named(&err, "NotFoundError") => Ok(false),
             Err(err) => Err(err),
         }
     }
@@ -60,6 +63,14 @@ impl Folder for Dir {
 
     async fn close(&self, stream: FileSystemWritableFileStream) -> Result<(), JsValue> {
         js::promise(stream.close()).await.map(|_| ())
+    }
+
+    async fn discard(&self, stream: FileSystemWritableFileStream) -> Result<(), JsValue> {
+        js::promise(stream.abort()).await.map(|_| ())
+    }
+
+    async fn remove(&self, name: &str) -> Result<(), JsValue> {
+        js::promise(self.0.remove_entry(name)).await.map(|_| ())
     }
 
     /// `move(directory, name)`: WebKit refuses the one-argument `move(name)` Chromium also takes.

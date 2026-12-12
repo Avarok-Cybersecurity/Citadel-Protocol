@@ -6,11 +6,11 @@
 //! `createWritable()` needs creates the file, listed and empty, before a byte is written, and a
 //! worker killed before `close()` leaves it so. A first write therefore goes to a partial file
 //! beside its destination and is moved onto it after `close()`; until the move the destination
-//! does not exist, and the partial file's extension ([`PARTIAL_WRITE_EXTENSION`]) is one no
+//! does not exist, and the partial file's extension ([`PARTIAL_WRITE_EXTENSION`](crate::backend::file_io::PARTIAL_WRITE_EXTENSION)) is one no
 //! loader reads. The move is `FileSystemHandle.move(directory, name)`, the form both Chromium and
 //! WebKit take, and a rename within one directory.
 
-use crate::backend::file_io::PARTIAL_WRITE_EXTENSION;
+use crate::backend::file_io::partial_write_name;
 use async_trait::async_trait;
 
 /// A directory of an OPFS-like store: what [`begin`], [`put`] and [`commit`] ask of it.
@@ -27,6 +27,10 @@ pub(crate) trait Folder {
     async fn put(&self, stream: &Self::Stream, data: &[u8]) -> Result<(), Self::Error>;
     /// Closes `stream`: only now does what was put reach its file.
     async fn close(&self, stream: Self::Stream) -> Result<(), Self::Error>;
+    /// Gives `stream` up: nothing put on it reaches its file.
+    async fn discard(&self, stream: Self::Stream) -> Result<(), Self::Error>;
+    /// Removes the file `name`.
+    async fn remove(&self, name: &str) -> Result<(), Self::Error>;
     /// Moves the file `from` onto `to`, in this directory.
     async fn rename(&self, from: &str, to: &str) -> Result<(), Self::Error>;
 }
@@ -39,12 +43,11 @@ pub(crate) struct Pending<S> {
     partial: Option<String>,
 }
 
-/// A name for a partial file of `name`: unique, since two writes may start on one new file.
-pub(crate) fn partial_name(name: &str) -> String {
-    format!(
-        "{name}.{}.{PARTIAL_WRITE_EXTENSION}",
-        uuid::Uuid::new_v4().simple()
-    )
+#[cfg(all(feature = "browser-storage", target_family = "wasm"))]
+impl<S> Pending<S> {
+    pub(crate) fn into_stream(self) -> S {
+        self.stream
+    }
 }
 
 /// Opens a write to `name` in `folder`.
@@ -54,7 +57,8 @@ pub(crate) async fn begin<F: Folder>(
 ) -> Result<Pending<F::Stream>, F::Error> {
     let partial = match folder.holds(name).await? {
         true => None,
-        false => Some(partial_name(name)),
+        // Two writes may start on one new file; each has a partial file of its own.
+        false => Some(partial_write_name()),
     };
     let stream = folder.open(partial.as_deref().unwrap_or(name)).await?;
     Ok(Pending {
@@ -81,6 +85,18 @@ pub(crate) async fn commit<F: Folder>(
     folder.close(pending.stream).await?;
     match pending.partial {
         Some(partial) => folder.rename(&partial, &pending.name).await,
+        None => Ok(()),
+    }
+}
+
+/// Gives up the write `pending`: what `name` held before stays, and nothing else.
+pub(crate) async fn abort<F: Folder>(
+    folder: &F,
+    pending: Pending<F::Stream>,
+) -> Result<(), F::Error> {
+    folder.discard(pending.stream).await?;
+    match pending.partial {
+        Some(partial) => folder.remove(&partial).await,
         None => Ok(()),
     }
 }

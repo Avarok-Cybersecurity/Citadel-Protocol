@@ -46,6 +46,16 @@ impl DiskHolder {
         self.root.clone()
     }
 
+    /// The owner's files, as the owner's application reaches them.
+    pub fn owner_store(&self) -> citadel_user::backend::file_store::FileStore {
+        self.store("owner").file_store().unwrap()
+    }
+
+    /// Where the holder keeps the files sent to it, in a directory for each account.
+    pub fn received_dir(&self) -> PathBuf {
+        self.dir.join("holder").join("transfers")
+    }
+
     fn store(&self, node: &str) -> BackendType {
         BackendType::Filesystem(self.dir.join(node).to_string_lossy().to_string())
     }

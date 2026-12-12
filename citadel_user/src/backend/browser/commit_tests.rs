@@ -74,6 +74,16 @@ impl Folder for Opfs {
         Ok(())
     }
 
+    async fn discard(&self, _given_up: Self::Stream) -> Result<(), Self::Error> {
+        self.call()
+    }
+
+    async fn remove(&self, name: &str) -> Result<(), Self::Error> {
+        self.call()?;
+        let removed = self.files.borrow_mut().remove(name);
+        removed.map(drop).ok_or("no such file")
+    }
+
     async fn rename(&self, from: &str, to: &str) -> Result<(), Self::Error> {
         self.call()?;
         let mut files = self.files.borrow_mut();
@@ -136,9 +146,31 @@ fn a_rewrite_replaces_the_file_in_place() {
 
 #[test]
 fn two_first_writes_to_one_name_fill_different_partial_files() {
-    assert_ne!(partial_name("1.hca"), partial_name("1.hca"));
-    let ext = std::path::Path::new(&partial_name("1.hca"))
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned());
-    assert_eq!(ext.as_deref(), Some(PARTIAL_WRITE_EXTENSION));
+    let opfs = Opfs::new(&[], usize::MAX);
+    let first = block_on(begin(&opfs, "1.hca")).unwrap();
+    let second = block_on(begin(&opfs, "1.hca")).unwrap();
+    assert_eq!(opfs.files.borrow().len(), 2);
+    assert!(
+        opfs.records().is_empty(),
+        "a partial file reads as a record"
+    );
+    block_on(put(&opfs, &first, b"one")).unwrap();
+    block_on(put(&opfs, &second, b"two")).unwrap();
+    block_on(commit(&opfs, first)).unwrap();
+    block_on(commit(&opfs, second)).unwrap();
+    assert_eq!(opfs.records()["1.hca"], b"two");
+}
+
+#[test]
+fn a_write_given_up_leaves_what_was_there_and_nothing_else() {
+    for before in [&[][..], &[("1.hca", &b"before"[..])][..]] {
+        let opfs = Opfs::new(before, usize::MAX);
+        let pending = block_on(begin(&opfs, "1.hca")).unwrap();
+        block_on(put(&opfs, &pending, b"after")).unwrap();
+        block_on(abort(&opfs, pending)).unwrap();
+        assert_eq!(
+            opfs.files.into_inner(),
+            Opfs::new(before, 0).files.into_inner()
+        );
+    }
 }

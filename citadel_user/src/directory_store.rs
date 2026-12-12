@@ -139,7 +139,8 @@ impl DirectoryStore {
     }
 }
 
-fn setup_directory(home_dir: String) -> Result<DirectoryStore, AccountError> {
+/// The layout under `home_dir`, without making any of it.
+pub(crate) fn setup_directory(home_dir: String) -> Result<DirectoryStore, AccountError> {
     Ok(setup_directory_for(home_dir, PLATFORM_SEPARATOR))
 }
 

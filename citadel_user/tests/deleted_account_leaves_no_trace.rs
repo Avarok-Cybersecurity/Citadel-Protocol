@@ -5,7 +5,7 @@ mod server_accounts;
 
 use citadel_io::tokio;
 use citadel_user::backend::BackendType;
-use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register};
+use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register, register_own};
 
 #[tokio::test]
 async fn a_deleted_account_is_gone_from_its_peers_after_a_restart() {
@@ -64,6 +64,34 @@ async fn a_deleted_accounts_virtual_filesystem_is_removed() {
     assert!(b_kept, "deleting one account removed another's files");
 }
 
+/// The files the account received, and what is left of one that was still coming in.
+#[tokio::test]
+async fn the_files_a_deleted_account_received_are_removed() {
+    let dir = fresh_dir("deleted_account_received");
+    let mgr = manager(file_backend(&dir), cheap_argon()).await;
+    let (a, _) = register(&mgr, "deleted_received_a", "password123").await;
+    let (b, _) = register(&mgr, "deleted_received_b", "password123").await;
+    let received = |cid: u64| dir.join("transfers").join(cid.to_string());
+    let fetched = |cid: u64| dir.join("transfers/pulled").join(cid.to_string());
+    for cid in [a, b] {
+        std::fs::create_dir_all(received(cid)).unwrap();
+        std::fs::write(received(cid).join("photo.png"), b"whole").unwrap();
+        std::fs::write(received(cid).join("0123.cnactmp"), b"half").unwrap();
+        std::fs::create_dir_all(fetched(cid)).unwrap();
+        std::fs::write(fetched(cid).join("report.pdf"), b"copy").unwrap();
+    }
+
+    mgr.delete_client_by_cid(a).await.unwrap();
+    let a_left = received(a).exists() || fetched(a).exists();
+    let b_kept = received(b).join("photo.png").exists() && fetched(b).join("report.pdf").exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !a_left,
+        "the deleted account's received files are still there"
+    );
+    assert!(b_kept, "deleting one account removed another's files");
+}
+
 #[tokio::test]
 async fn values_stored_about_a_deleted_account_are_dropped() {
     let mgr = manager(BackendType::InMemory, cheap_argon()).await;
@@ -84,5 +112,43 @@ async fn values_stored_about_a_deleted_account_are_dropped() {
     assert_eq!(
         left, None,
         "B still holds a value stored about deleted account {a}"
+    );
+}
+
+/// On a person's device, files are stored under the peers they are from. Two accounts here share
+/// the peer 9; only the deleted one has the peer 8.
+#[tokio::test]
+async fn what_an_account_of_this_device_held_for_its_peers_is_removed_with_it() {
+    let dir = fresh_dir("deleted_own_account");
+    let mgr = manager(file_backend(&dir), cheap_argon()).await;
+    let gone = register_own(&mgr, "deleted_own").await;
+    let stays = register_own(&mgr, "kept_own").await;
+    let peers = mgr.get_persistence_handler();
+    for (cid, peer) in [(gone, 8), (gone, 9), (stays, 9)] {
+        peers
+            .register_p2p_as_client(cid, peer, format!("peer{peer}"))
+            .await
+            .unwrap();
+    }
+    let dirs =
+        |peer: u64| ["virtual", "transfers/pulled"].map(|d| dir.join(d).join(peer.to_string()));
+    for at in [dirs(8), dirs(9)].iter().flatten() {
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(at.join("note.bin"), b"stored").unwrap();
+    }
+
+    mgr.delete_client_by_cid(gone).await.unwrap();
+    let left = |peer: u64| dirs(peer).map(|at| at.join("note.bin").exists());
+    let (its_own, shared) = (left(8), left(9));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        its_own,
+        [false, false],
+        "what the deleted account held is still there"
+    );
+    assert_eq!(
+        shared,
+        [true, true],
+        "another account's peer lost what was held for it"
     );
 }
