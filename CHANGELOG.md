@@ -30,7 +30,8 @@ under each change.
   candidates found so far.
 - **A TURN server that does not answer no longer uses up the relay stage.** Each dead UDP server cost
   15.5 s, one after another. Servers are now raced 500 ms apart, one of each transport before a second
-  of any, and a refused port is given up at once. Each server's IPv4 and IPv6 addresses are raced the
+  of any, and a refused port is given up at once, on Windows too, where the refusal arrives as
+  `WSAECONNRESET` rather than `ECONNREFUSED`. Each server's IPv4 and IPv6 addresses are raced the
   same way, so an IPv6-only network reaches it.
 
 - **A browser's offer that reached its peer first was lost**, and that peer then waited for it without
@@ -47,7 +48,8 @@ under each change.
   5 minutes (`TURN_IDLE_RELEASE`), and nothing holding it, is now released: the connection moves
   to the server relay and stays there until either peer asks for an upgrade, on both peers and
   under both link modes. A managed peer of 0.15.0 is not told of the release and keeps retrying,
-  but takes no new allocation, since each retry waits for this side to meet it first. Direct routes
+  but takes no new allocation, since each retry waits for this side to meet it first; this side
+  releases alone after 10 s (`PEER_RELEASE_WAIT`), whatever the old peer does. Direct routes
   cost no relay and are kept. A process that stops can wait for its releases to reach the relay
   (`all_turn_allocations_released`), instead of leaving its allocations to expire.
 - **Unreliable datagrams no longer wait behind seconds of older ones.** Each transport held a large

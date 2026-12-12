@@ -148,3 +148,7 @@ pub(super) async fn gather(reach: RtcReach) -> io::Result<(Paths, Vec<Candidate>
     }
     Ok((Paths::new(sockets, allocation), candidates))
 }
+
+#[cfg(test)]
+#[path = "gather_tests.rs"]
+mod tests;

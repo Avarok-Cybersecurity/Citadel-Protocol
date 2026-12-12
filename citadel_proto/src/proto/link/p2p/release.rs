@@ -38,17 +38,16 @@ pub(crate) async fn carry_releases(
 ) -> std::convert::Infallible {
     let released = app.on(RELEASED);
     loop {
+        // The release is watched for outside the `net_select`, which polls its future only once
+        // the peer has joined: a peer that never joins would otherwise keep it from coming due.
         let due_here = Notify::new();
-        let local = async {
+        let alone = async {
             release_due(&cell).await;
             due_here.notify_one();
-        };
-        let alone = async {
-            due_here.notified().await;
             citadel_io::time::sleep(PEER_RELEASE_WAIT).await;
         };
         let shared = citadel_io::tokio::select! {
-            agreed = released.net_select(local) => match agreed {
+            agreed = released.net_select(due_here.notified()) => match agreed {
                 Ok(_) => true,
                 Err(err) => {
                     log::warn!(target: "citadel", "TURN releases can no longer be shared with the peer: {err}");
@@ -85,3 +84,7 @@ pub(super) fn cut_route<R: Ratchet, T: PlatformOps>(ctx: Arc<P2pLinkContext<R, T
         }
     }
 }
+
+#[cfg(test)]
+#[path = "release_tests.rs"]
+mod tests;

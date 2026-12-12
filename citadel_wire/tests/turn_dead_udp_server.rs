@@ -39,6 +39,29 @@ async fn a_refused_server_is_given_up_at_once() {
 }
 
 #[tokio::test]
+async fn refused_servers_are_all_given_up_at_once() {
+    let refused = [udp_server_at(&bound()), udp_server_at(&bound())];
+    let refs: Vec<_> = refused.iter().collect();
+    let started = Instant::now();
+    allocate_first(&refs, None, TransportOrder::UdpFirst)
+        .await
+        .unwrap_err();
+    let cost = started.elapsed();
+    assert!(
+        cost < Duration::from_secs(2),
+        "two refused TURN servers held the attempt {cost:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_server_at_all_is_an_error_at_once() {
+    let err = allocate_first(&[], None, TransportOrder::UdpFirst)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[tokio::test]
 #[ignore = "needs coturn (turnserver) on PATH"]
 async fn silent_udp_servers_do_not_keep_a_peer_from_the_stream_relay() {
     citadel_logging::setup_log();

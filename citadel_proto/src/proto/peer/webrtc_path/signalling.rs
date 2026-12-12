@@ -226,3 +226,7 @@ async fn route<E: WebRtcEnd>(end: &mut E, relay_only: bool) -> io::Result<P2pRou
         }
     }
 }
+
+#[cfg(test)]
+#[path = "signalling_tests.rs"]
+mod tests;

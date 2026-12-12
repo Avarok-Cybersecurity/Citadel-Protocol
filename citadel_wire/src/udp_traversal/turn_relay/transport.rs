@@ -151,16 +151,25 @@ async fn udp_reader(socket: Arc<UdpSocket>, tx: mpsc::Sender<Vec<u8>>) {
                     return;
                 }
             }
-            // ICMP port-unreachable surfaces as ConnectionRefused on a connected UDP socket. From
-            // a server that never answered it is the answer: closing the link fails the Allocate
-            // at once. Once the server has answered, the allocation driver's timeouts decide.
-            Err(err) if !answered && err.kind() == io::ErrorKind::ConnectionRefused => {
+            // From a server that never answered, a refusal is the answer: closing the link fails
+            // the Allocate at once. Once the server has answered, the driver's timeouts decide.
+            Err(err) if !answered && is_refusal(&err) => {
                 log::debug!(target: "citadel", "TURN UDP refused: {err}");
                 return;
             }
             Err(err) => log::trace!(target: "citadel", "TURN UDP recv error: {err}"),
         }
     }
+}
+
+/// Whether a connected UDP socket's receive error is the ICMP port-unreachable of a port with
+/// nothing on it: ConnectionRefused on Linux and macOS, WSAECONNRESET (ConnectionReset) on Windows,
+/// where a UDP socket reports it unless SIO_UDP_CONNRESET is turned off.
+pub(crate) fn is_refusal(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+    )
 }
 
 async fn stream_writer<W: AsyncWrite>(writer: W, mut rx: mpsc::Receiver<Vec<u8>>) {
@@ -199,3 +208,7 @@ async fn stream_reader<R: AsyncRead>(reader: R, tx: mpsc::Sender<Vec<u8>>) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod tests;

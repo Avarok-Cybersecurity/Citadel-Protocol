@@ -213,6 +213,26 @@ mod tests {
         assert_eq!(err.code(), ErrorCode::UdpDatagramTooLarge);
     }
 
+    #[citadel_io::tokio::test]
+    async fn a_keep_alive_is_queued_and_an_empty_backlog_has_room() {
+        let (s, mut rx) = sender(SecurityLevel::Standard, 1248);
+        s.room().await.unwrap();
+        assert!(s.send_keep_alive());
+        let (cmd, _, packet) = rx.recv().await.unwrap();
+        assert_eq!(cmd, packet_flags::cmd::aux::udp::KEEP_ALIVE);
+        assert_eq!(&packet[..], &KEEP_ALIVE[..]);
+    }
+
+    #[test]
+    fn the_sink_refuses_an_oversized_datagram_and_queues_the_rest() {
+        let (mut s, _rx) = sender(SecurityLevel::Standard, 1248);
+        let max = s.max_payload_len();
+        let mut s = Pin::new(&mut s);
+        assert!(s.as_mut().start_send(BytesMut::zeroed(max)).is_ok());
+        let err = s.start_send(BytesMut::zeroed(max + 1)).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UdpDatagramTooLarge);
+    }
+
     #[test]
     fn tiny_transport_budget_saturates_to_zero() {
         assert_eq!(sender(SecurityLevel::Standard, 10).0.max_payload_len(), 0);
