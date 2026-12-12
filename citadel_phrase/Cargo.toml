@@ -1,6 +1,6 @@
 [package]
 name = "citadel_phrase"
-version = "0.15.0"
+version = "0.15.1"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 description = "The Citadel recovery phrase: 24 words of the BIP-39 English list encoding a 32-byte seed with a SHA3 check"
 edition = "2021"

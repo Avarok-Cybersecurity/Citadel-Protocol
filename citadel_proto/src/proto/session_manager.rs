@@ -196,6 +196,7 @@ pub struct HdpSessionManagerInner<R: Ratchet, T: PlatformOps> {
     traffic: crate::proto::traffic::NodeTraffic,
     /// How this node keeps its links (`proto::link`).
     link_mode: LinkManagerMode,
+    direct_transports: crate::proto::peer::webrtc_path::transports::DirectTransports,
     /// Server side, when managed: each session's reattach state (`proto::link::reattach`).
     pub(crate) reattach_holds: Option<crate::proto::link::reattach::ReattachHolds>,
 }
@@ -240,6 +241,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     )]
     pub fn new(
         link_mode: LinkManagerMode,
+        direct_transports: crate::proto::peer::webrtc_path::transports::DirectTransports,
         local_node_type: NodeType,
         kernel_tx: UnboundedSender<NodeResult<R>>,
         account_manager: AccountManager<R, R>,
@@ -287,6 +289,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             local_rebinder: LocalRebinder::new(),
             traffic: Default::default(),
             link_mode,
+            direct_transports,
             server_load,
             reattach_holds,
         };
@@ -310,6 +313,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     /// How this node keeps its links.
     pub(crate) fn link_mode(&self) -> LinkManagerMode {
         inner!(self).link_mode.clone()
+    }
+
+    /// What this node opens a direct path to a peer on.
+    pub(crate) fn direct_transports(
+        &self,
+    ) -> crate::proto::peer::webrtc_path::transports::DirectTransports {
+        inner!(self).direct_transports
     }
 
     /// Returns the disconnect signal tracker for ensuring at most 1 disconnect signal

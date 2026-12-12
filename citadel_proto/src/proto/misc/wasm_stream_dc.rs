@@ -12,6 +12,7 @@ use citadel_io::tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use citadel_io::tokio::sync::mpsc::UnboundedReceiver;
 
 use super::wasm_rtc_host::{RtcChannel, RtcChannelEvent, RtcChannelSender};
+use crate::proto::peer::webrtc_path::end::RELIABLE_MESSAGE_LEN;
 
 /// An ordered, reliable WebRTC channel as an async byte stream, over whichever
 /// [`RtcHost`](super::wasm_rtc_host::RtcHost) opened it.
@@ -93,8 +94,9 @@ impl AsyncWrite for WasmDataChannelStream {
                 "stream closed",
             )));
         }
-        self.sender.send(buf)?;
-        Poll::Ready(Ok(buf.len()))
+        let part = &buf[..buf.len().min(RELIABLE_MESSAGE_LEN)];
+        self.sender.send(part)?;
+        Poll::Ready(Ok(part.len()))
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {

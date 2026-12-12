@@ -600,6 +600,7 @@ pub mod prelude {
         wasm_stream_wt::WasmWebTransportStream,
     };
     pub use crate::proto::peer::direct_probe::{DirectPathPolicy, PRODUCTION_DIRECT_PATH_POLICY};
+    pub use crate::proto::peer::webrtc_path::transports::DirectTransports;
 
     pub use crate::proto::misc::platform_ops::{DefaultTransport, PlatformOps, TransferMetadata};
 
@@ -642,6 +643,7 @@ pub mod prelude {
     };
     pub use crate::proto::peer::p2p_path::{P2pPath, P2pPathCell, P2pPathStatus};
     pub use crate::proto::peer::p2p_rearm::PathControl;
+    pub use crate::proto::peer::p2p_release::{PathHold, TURN_IDLE_RELEASE};
     pub use crate::proto::peer::peer_crypt::{IceCandidateData, WebRtcSignalingPayload};
     pub use crate::proto::peer::peer_layer::PeerResponse;
     pub use crate::proto::peer::peer_layer::{
@@ -674,7 +676,8 @@ pub mod prelude {
     pub use citadel_user::serialization::SyncIO;
     pub use citadel_wire::nat_class::{IpTranslationClass, NatClass, PortTranslationClass};
     pub use citadel_wire::udp_traversal::turn_relay::{
-        TurnPolicy, TurnRelayConfig, TurnServerCredential, TurnTransport, TurnUrl,
+        all_turn_allocations_released, TurnPolicy, TurnRelayConfig, TurnServerCredential,
+        TurnTransport, TurnUrl, TURN_RELEASE_TIMEOUT,
     };
 
     pub use crate::proto::node_request::*;

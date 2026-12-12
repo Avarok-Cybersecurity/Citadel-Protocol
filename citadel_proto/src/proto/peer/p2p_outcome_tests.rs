@@ -11,7 +11,7 @@ fn ms(n: u64) -> Duration {
 
 fn context(plan: &P2pPlan, direct_impossible: bool) -> OutcomeContext {
     let nat = NatType::default().class();
-    OutcomeContext::new(9, plan, direct_impossible, nat, nat)
+    OutcomeContext::new(9, plan, direct_impossible, nat, nat, false)
 }
 
 fn turn(policy: TurnPolicy) -> P2pPlan {
@@ -154,4 +154,47 @@ fn a_published_outcome_reaches_every_reader_of_the_cell() {
         Some(StageFailure::PunchFailed)
     );
     assert_eq!(cell.last_outcome(), Some(seen));
+}
+
+/// A native node cannot tell what kind of node an old peer is, but one that answers nothing is not
+/// its own kind. One that answered and failed only has a network in the way.
+#[test]
+fn an_old_peer_that_took_no_part_is_outdated() {
+    use StageFailure::{PeerUnmet, PunchFailed, Timeout};
+    let direct = |why| stage(PathStage::Direct, Err(why), ms(22_000));
+    let turn_timed_out = stage(PathStage::Turn, Err(Timeout), ms(30_000));
+    for (predates, stages, expected) in [
+        (true, vec![direct(PeerUnmet)], true),
+        (true, vec![direct(PeerUnmet), turn_timed_out], true),
+        (false, vec![direct(PeerUnmet)], false),
+        (true, vec![direct(PunchFailed)], false),
+        (true, vec![direct(Timeout), turn_timed_out], false),
+        (true, vec![], false),
+    ] {
+        let mut ctx = context(&turn(TurnPolicy::Fallback), false);
+        ctx.peer_predates_transports = predates;
+        let described = format!("{predates} {stages:?}");
+        let report = AttemptReport::nothing_attached(stages);
+        assert_eq!(
+            ctx.outcome(1, ms(5), report).peer_outdated,
+            expected,
+            "{described}"
+        );
+    }
+}
+
+/// An old peer also stays away from the retries, which then end before any stage is tried.
+#[test]
+fn a_retry_the_outdated_peer_did_not_join_still_says_so() {
+    for (why, expected) in [
+        (StageFailure::PeerUnmet, true),
+        (StageFailure::PunchFailed, false),
+    ] {
+        let mut ctx = context(&plan_p2p(false, None), false);
+        ctx.peer_predates_transports = true;
+        let first = stage(PathStage::Direct, Err(why), ms(22_000));
+        ctx.outcome(1, ms(5), AttemptReport::nothing_attached(vec![first]));
+        let retry = ctx.unmet(2, StageFailure::Timeout, ms(10_000));
+        assert_eq!(retry.peer_outdated, expected, "{why:?}");
+    }
 }

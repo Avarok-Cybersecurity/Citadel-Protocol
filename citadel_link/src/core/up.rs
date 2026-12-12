@@ -23,7 +23,12 @@ impl LinkCore {
                 since: up_since,
             } if live == incarnation => {
                 let peer = matches!(self.cfg.kind, LinkKind::Peer { .. });
-                if cause == LossCause::RouteLost && peer && !route.kind.is_relay() {
+                if cause == LossCause::Released && route.kind.is_relay() {
+                    // Nothing P2P to give up: the relay is not released.
+                    return;
+                }
+                let route_only = matches!(cause, LossCause::RouteLost | LossCause::Released);
+                if route_only && peer && !route.kind.is_relay() {
                     out.push(LinkCommand::FallBackToRelay);
                     let relay = LiveRoute {
                         route: RouteId::RELAY,
@@ -35,7 +40,10 @@ impl LinkCore {
                         route: relay,
                         since: up_since,
                     };
-                    self.start_side(now, PathTrigger::LinkLost { cause }, out);
+                    // A released route stays released: only `UpgradeRequested` tries again.
+                    if cause == LossCause::RouteLost {
+                        self.start_side(now, PathTrigger::LinkLost { cause }, out);
+                    }
                 } else {
                     let cause = match cause {
                         LossCause::RouteLost => LossCause::Transient,

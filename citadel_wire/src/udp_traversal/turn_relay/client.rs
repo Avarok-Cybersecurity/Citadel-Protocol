@@ -14,6 +14,7 @@ use stun::attributes::{ATTR_NONCE, ATTR_REALM, ATTR_XORMAPPED_ADDRESS, ATTR_XOR_
 use super::codec::{self, Attr, LongTermAuth};
 use super::config::{TurnServerCredential, TurnTransport};
 use super::driver::{self, Shared};
+use super::release;
 use super::transaction::{invalid, request, transact, turn_error};
 use super::transport::{self, LINK_QUEUE_FRAMES};
 use crate::udp_traversal::abort_on_drop::AbortOnDrop;
@@ -40,12 +41,13 @@ impl std::fmt::Debug for TurnAllocation {
 }
 
 impl TurnAllocation {
-    /// Connects to `server` and allocates a UDP relay. `tls` must be `Some` for `turns:` URLs.
-    pub async fn allocate(
+    /// Allocates on `server` at `addr`, one of its addresses.
+    pub(super) async fn allocate_at(
         server: &TurnServerCredential,
+        addr: SocketAddr,
         tls: Option<Arc<rustls::ClientConfig>>,
     ) -> io::Result<Self> {
-        let (link, inbound) = transport::connect(&server.url, tls).await?;
+        let (link, inbound) = transport::connect(&server.url, addr, tls).await?;
         let shared = Arc::new(Shared::new(link.out.clone(), link.is_stream));
         let (data_tx, data_rx) = mpsc::channel(LINK_QUEUE_FRAMES);
         let demux = AbortOnDrop::spawn(driver::demultiplex(shared.clone(), inbound, data_tx));
@@ -86,6 +88,7 @@ impl TurnAllocation {
                 async move { transact(&shared, method, &attrs).await }
             },
         ));
+        release::allocated();
         log::info!(target: "citadel", "TURN allocation {relayed_addr} on {} via {:?} (lifetime {lifetime:?})", link.server_addr, server.url.transport);
         Ok(Self {
             shared,
@@ -234,13 +237,21 @@ impl Drop for TurnAllocation {
             return;
         };
         let shared = self.shared.clone();
-        if let Ok(rt) = citadel_io::tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                let attrs = [Attr::Lifetime(Duration::ZERO)];
-                let release = transact(&shared, codec::METHOD_REFRESH, &attrs);
-                let _ = citadel_io::tokio::time::timeout(Duration::from_secs(2), release).await;
-                drop(tasks);
-            });
+        match citadel_io::tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    let attrs = [Attr::Lifetime(Duration::ZERO)];
+                    let release = transact(&shared, codec::METHOD_REFRESH, &attrs);
+                    let _ =
+                        citadel_io::tokio::time::timeout(release::TURN_RELEASE_TIMEOUT, release)
+                            .await;
+                    drop(tasks);
+                    release::released();
+                });
+            }
+            Err(_) => {
+                release::released();
+            }
         }
     }
 }

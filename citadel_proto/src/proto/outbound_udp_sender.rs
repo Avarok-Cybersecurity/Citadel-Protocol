@@ -3,6 +3,7 @@
 
 use crate::constants::HDP_HEADER_BYTE_LEN;
 use crate::error::NetworkError;
+use crate::proto::misc::datagram_backlog::DatagramBacklog;
 use crate::proto::outbound_sender::UnboundedSender;
 use crate::proto::packet::{packet_flags, packet_sizes};
 use bytes::BytesMut;
@@ -30,6 +31,7 @@ pub struct OutboundUdpSender {
     security_level: SecurityLevel,
     max_datagram_len: usize,
     dropped: Arc<AtomicU64>,
+    backlog: Arc<DatagramBacklog>,
     pub(crate) needs_manual_ka: bool,
 }
 
@@ -53,6 +55,7 @@ impl OutboundUdpSender {
             security_level,
             max_datagram_len,
             dropped,
+            backlog: Arc::default(),
             needs_manual_ka,
         }
     }
@@ -65,23 +68,34 @@ impl OutboundUdpSender {
         if packet.len() > max {
             return Err(error!(ErrorCode::UdpDatagramTooLarge, packet.len(), max));
         }
+        self.queue(packet_flags::cmd::aux::udp::STREAM, packet)
+    }
+
+    fn queue(&self, cmd_aux: u8, packet: BytesMut) -> Result<(), NetworkError> {
+        // Before it is sent: the task that sends it may be done with it by the next line.
+        self.backlog.added();
         self.sender
-            .unbounded_send((
-                packet_flags::cmd::aux::udp::STREAM,
-                self.security_level,
-                packet,
-            ))
+            .unbounded_send((cmd_aux, self.security_level, packet))
             .map_err(|err| NetworkError::generic(err.to_string()))
     }
 
+    /// Returns once the link takes another datagram soon after it is sent here, so that a caller
+    /// with more than the link can carry chooses what to leave out. What is sent without waiting
+    /// is queued, and the oldest is dropped when too much is. Fails once the channel is over.
+    pub async fn room(&self) -> Result<(), NetworkError> {
+        self.backlog.room().await
+    }
+
+    pub(crate) fn backlog(&self) -> Arc<DatagramBacklog> {
+        self.backlog.clone()
+    }
+
     pub fn send_keep_alive(&self) -> bool {
-        self.sender
-            .unbounded_send((
-                packet_flags::cmd::aux::udp::KEEP_ALIVE,
-                self.security_level,
-                BytesMut::from(&KEEP_ALIVE[..]),
-            ))
-            .is_ok()
+        self.queue(
+            packet_flags::cmd::aux::udp::KEEP_ALIVE,
+            BytesMut::from(&KEEP_ALIVE[..]),
+        )
+        .is_ok()
     }
 
     /// Changes the AEAD level applied to subsequently enqueued payloads. The receiver reads the
@@ -135,6 +149,7 @@ impl Sink<BytesMut> for OutboundUdpSender {
             return Err(error!(ErrorCode::UdpDatagramTooLarge, item.len(), max));
         }
         let level = self.security_level;
+        self.backlog.added();
         Pin::new(&mut self.sender)
             .start_send((packet_flags::cmd::aux::udp::STREAM, level, item))
             .map_err(|err| NetworkError::generic(err.to_string()))
@@ -195,6 +210,26 @@ mod tests {
         let max = s.max_payload_len();
         assert!(s.unbounded_send(BytesMut::zeroed(max)).is_ok());
         let err = s.unbounded_send(BytesMut::zeroed(max + 1)).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UdpDatagramTooLarge);
+    }
+
+    #[citadel_io::tokio::test]
+    async fn a_keep_alive_is_queued_and_an_empty_backlog_has_room() {
+        let (s, mut rx) = sender(SecurityLevel::Standard, 1248);
+        s.room().await.unwrap();
+        assert!(s.send_keep_alive());
+        let (cmd, _, packet) = rx.recv().await.unwrap();
+        assert_eq!(cmd, packet_flags::cmd::aux::udp::KEEP_ALIVE);
+        assert_eq!(&packet[..], &KEEP_ALIVE[..]);
+    }
+
+    #[test]
+    fn the_sink_refuses_an_oversized_datagram_and_queues_the_rest() {
+        let (mut s, _rx) = sender(SecurityLevel::Standard, 1248);
+        let max = s.max_payload_len();
+        let mut s = Pin::new(&mut s);
+        assert!(s.as_mut().start_send(BytesMut::zeroed(max)).is_ok());
+        let err = s.start_send(BytesMut::zeroed(max + 1)).unwrap_err();
         assert_eq!(err.code(), ErrorCode::UdpDatagramTooLarge);
     }
 

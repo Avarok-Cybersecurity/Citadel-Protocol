@@ -50,9 +50,11 @@ use crate::proto::peer::p2p_outcome::{
 use crate::proto::peer::p2p_path::CampaignEndGuard;
 use crate::proto::peer::p2p_plan::P2pPlan;
 use crate::proto::peer::p2p_rearm;
+use crate::proto::peer::p2p_release;
 use crate::proto::peer::p2p_retry::{wait_for_shared_fall_back, Retry, RetryEnd, Schedule};
 use crate::proto::peer::peer_crypt::PeerNatInfo;
 use crate::proto::peer::peer_layer::PeerConnectionType;
+use crate::proto::peer::webrtc_path::transports::{self, DirectTransports, PathTransport};
 use crate::proto::remote::Ticket;
 use crate::proto::session::CitadelSession;
 
@@ -90,6 +92,9 @@ pub(crate) struct Campaign<R: Ratchet, T: PlatformOps> {
     /// Whether both NATs are unpredictable (no hole punch can work), as the plan was made from.
     pub(crate) direct_impossible: bool,
     pub(crate) guard: CampaignEndGuard,
+    /// What this node can open a direct path on, and the version its peer speaks.
+    pub(crate) transports: DirectTransports,
+    pub(crate) peer_protocol_version: Option<u32>,
     /// The pair's manager, on a `Managed` node (WIRE-A: used only if the peer is Managed too).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) managed: Option<crate::proto::link::p2p::start::ManagedPair<R, T>>,
@@ -119,6 +124,8 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
         plan,
         direct_impossible,
         guard,
+        transports,
+        peer_protocol_version,
         #[cfg(not(target_family = "wasm"))]
         managed,
     } = campaign;
@@ -134,6 +141,7 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
         direct_impossible,
         session.local_nat_type.class(),
         peer_nat_info.peer_nat.class(),
+        !transports::can_choose(peer_protocol_version),
     );
     let session_cid = session.session_cid.get();
     let weak_session = session.as_weak();
@@ -196,13 +204,27 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
             }
         };
         #[cfg(not(target_family = "wasm"))]
-        let handed_over = crate::proto::link::p2p::start::hand_over(managed, &app).await;
+        let handed_over =
+            crate::proto::link::p2p::start::hand_over(managed, &app, peer_protocol_version).await;
         // A browser node has no P2P manager: it takes part in the exchange as Legacy (WIRE-A), so
         // a native peer is never left waiting on the topic.
         #[cfg(target_family = "wasm")]
-        let handed_over = crate::proto::link::p2p::agree::agree_mode(&app, false).await;
+        let handed_over =
+            crate::proto::link::p2p::agree::agree_mode(&app, false, peer_protocol_version).await;
         if handed_over {
             return;
+        }
+        let transport = transports::agree(&app, transports, peer_protocol_version).await;
+        let Some(transport) = transport else {
+            publish(outcomes.unmet(next_attempt(), StageFailure::Signalling, started.elapsed()));
+            return;
+        };
+        if let PathTransport::WebRtc {
+            files_on_relay: true,
+            ..
+        } = transport
+        {
+            cell.keep_files_on_relay();
         }
         if plan.is_server_only() {
             log::warn!(target: "citadel", "The P2P connection to {peer_cid} has no path to try (the NATs are incompatible and no TURN config was supplied, or the server's path policy allows none): staying server-relayed");
@@ -236,6 +258,7 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
                     udp_mode,
                     session_security_settings,
                     plan,
+                    transport,
                 )
                 .await;
                 let attached = report.route.is_some();
@@ -263,13 +286,21 @@ async fn run<R: Ratchet, T: PlatformOps>(campaign: Campaign<R, T>) {
                         let _ = state_container.cut_direct_route(peer_cid);
                     }
                 };
-                if !wait_for_shared_fall_back(&cell, &app, cut).await {
+                let fell_back = citadel_io::tokio::select! {
+                    fell_back = wait_for_shared_fall_back(&cell, &app, &cut) => fell_back,
+                    never = p2p_release::release_when_due(&cell, &cut) => match never {},
+                };
+                if !fell_back {
                     return;
                 }
                 if attached_at.elapsed() >= STABLE_ROUTE {
                     schedule = Schedule::fresh(true);
                 }
                 schedule.wait_first = true;
+                // Released: no retry on either side (the peer agrees to the smaller budget).
+                if cell.release_slot().take() {
+                    schedule.budget = 0;
+                }
             } else {
                 // Out of attempts: stay on the relay and wait to be re-armed.
                 cell.stop_upgrading();

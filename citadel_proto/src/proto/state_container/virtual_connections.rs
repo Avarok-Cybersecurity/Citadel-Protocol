@@ -70,6 +70,22 @@ impl<R: Ratchet> StateContainerInner<R> {
         get_inner(self, peer_cid).or_else(|| get_inner(self, C2S_IDENTITY_CID))
     }
 
+    /// The stream files to and from `peer_cid` take, and everything said about them: its direct
+    /// one, unless the pair keeps files on the server relay.
+    pub(crate) fn get_file_stream(&self, peer_cid: u64) -> Option<&OutboundPrimaryStreamSender> {
+        let path = self.get_endpoint_container(peer_cid).map(|endpoint| {
+            endpoint
+                .p2p_path
+                .path_of(citadel_types::proto::PathClass::File)
+        });
+        match path {
+            Ok(crate::proto::peer::p2p_path::P2pPath::ServerRelay) => {
+                self.get_preferred_stream(C2S_IDENTITY_CID)
+            }
+            _ => self.get_preferred_stream(peer_cid),
+        }
+    }
+
     /// The inner P2P handles will get dropped, causing the connections to end
     pub fn end_connections(&mut self) {
         self.active_virtual_connections.clear();

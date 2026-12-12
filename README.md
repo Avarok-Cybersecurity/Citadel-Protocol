@@ -92,7 +92,7 @@ Novel Multi-layered Security Architecture:
 
 ### 📋 Prerequisites
 
-- Rust 1.88 or later
+- Rust 1.89 or later
 - OpenSSL
 - Clang
 

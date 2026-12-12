@@ -6,10 +6,18 @@
 #![allow(unsafe_code)]
 
 use super::wasm_io::WasmIO;
-use super::wasm_p2p_established::on_datachannel_established;
-use super::wasm_p2p_signaling::{hole_punch_initiator, hole_punch_responder};
+use super::wasm_rtc_end::HostedEnd;
 use super::wasm_stream::SendFuture;
-use crate::proto::peer::peer_crypt::WebRtcSignalingPayload;
+
+/// The browser's clock as the standard library's type, which credentials' expiries are in (the
+/// standard library has no clock of its own here).
+fn wall_clock() -> std::time::SystemTime {
+    use citadel_io::time::{SystemTime, UNIX_EPOCH};
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the browser's clock reads after 1970");
+    std::time::UNIX_EPOCH + since
+}
 
 // ── PlatformOps impl ────────────────────────────────────────────────
 
@@ -37,115 +45,53 @@ impl super::platform_ops::PlatformOps for WasmIO {
         udp_mode: citadel_types::proto::UdpMode,
         session_security_settings: citadel_types::proto::SessionSecuritySettings,
         plan: crate::proto::peer::p2p_plan::P2pPlan,
+        transport: crate::proto::peer::webrtc_path::transports::PathTransport,
     ) -> impl std::future::Future<Output = crate::proto::peer::p2p_outcome::AttemptReport>
            + crate::macros::ContextRequirements {
-        use crate::proto::peer::p2p_outcome::{tried, AttemptReport, PathStage, StageFailure};
-        use crate::proto::peer::p2p_path::P2pRoute;
-        use crate::proto::peer::peer_layer::PeerSignal;
+        use crate::proto::peer::p2p_outcome::AttemptReport;
+        use crate::proto::peer::webrtc_path::attempt::WebRtcAttempt;
+        use crate::proto::peer::webrtc_path::transports::PathTransport;
+        use citadel_wire::udp_traversal::webrtc_types::RtcRole;
+        use netbeam::sync::RelativeNodeType;
 
         SendFuture(async move {
-            let started = citadel_io::time::Instant::now();
-            // The DataChannel is the direct stage here, whether the browser's ICE agent punched
-            // a hole or relayed through one of its TURN servers.
-            let direct = |result: Result<(), StageFailure>| {
-                let route = result.is_ok().then_some(P2pRoute::Direct);
-                let stage = tried(PathStage::Direct, result, started.elapsed());
-                AttemptReport {
-                    stages: vec![stage],
-                    route,
-                }
+            // ICE finds the path and rides its own signalling.
+            let _ = (peer_nat_info, endpoint_ratchet, sync_instant);
+            let PathTransport::WebRtc {
+                proof: peer_proof, ..
+            } = transport
+            else {
+                log::info!(target: "citadel", "Peer {peer_cid} opens no path a browser can; staying on the server relay");
+                return AttemptReport::nothing_attached(vec![]);
             };
-            // The browser's ICE agent owns relaying (its TURN servers come from the node's
-            // `with_turn_servers`); the native TURN plan does not apply here. The ICE exchange
-            // rides its own signaling, so the registered endpoint is not needed either.
-            let _ = (peer_nat_info, app, endpoint_ratchet, sync_instant, plan);
-
-            let is_initiator = node_type == netbeam::sync::RelativeNodeType::Initiator;
-            let ice_servers = session.p2p_ice_servers();
             // Who holds the RTCPeerConnection: this realm, a page reached from a Worker, or
             // nobody (the relay stays). The node's configuration says which.
-            let rtc_host = session.client_config.rtc_host.clone();
-            let direct_path = session.direct_path;
-
-            // Register signaling channel for this peer
-            let (sig_tx, mut sig_rx) = citadel_io::tokio::sync::mpsc::unbounded_channel();
-            {
-                let mut state = inner_mut_state!(session.state_container);
-                state.webrtc_signaling_channels.insert(peer_cid, sig_tx);
-            }
-
-            let send_signaling =
-                |payload: WebRtcSignalingPayload| -> Result<(), crate::error::NetworkError> {
-                    let signal = PeerSignal::WebRtcSignaling {
-                        peer_conn_type: peer_connection_type,
-                        payload,
-                    };
-                    let accessor =
-                        crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor::C2S(
-                            session.state_container.clone(),
-                        );
-                    let timestamp = session.time_tracker.get_global_time_ns();
-                    let security_level = citadel_types::crypto::SecurityLevel::Standard;
-                    let packet = accessor
-                        .borrow_hr(None, |hr, _| {
-                            crate::proto::packet_crafter::peer_cmd::craft_peer_signal(
-                                hr,
-                                signal,
-                                ticket,
-                                timestamp,
-                                security_level,
-                            )
-                        })
-                        .map_err(|e| crate::error::NetworkError::generic(e.into_string()))??;
-                    session.send_to_primary_stream(Some(ticket), packet)?;
-                    Ok(())
-                };
-
-            let result = if is_initiator {
-                hole_punch_initiator(
-                    rtc_host.as_ref(),
-                    &ice_servers,
-                    &send_signaling,
-                    &mut sig_rx,
-                    udp_mode,
-                )
-                .await
-            } else {
-                hole_punch_responder(
-                    rtc_host.as_ref(),
-                    &ice_servers,
-                    &send_signaling,
-                    &mut sig_rx,
-                    udp_mode,
-                )
-                .await
+            let host = session.client_config.rtc_host.clone();
+            let servers = session.clone();
+            let attempt = WebRtcAttempt {
+                session,
+                peer_connection_type,
+                ticket,
+                app,
+                peer_cid,
+                role: match node_type {
+                    RelativeNodeType::Initiator => RtcRole::Initiator,
+                    RelativeNodeType::Receiver => RtcRole::Responder,
+                },
+                udp_mode,
+                security: session_security_settings,
+                peer_proof,
             };
-
-            // Clean up signaling channel
-            {
-                let mut state = inner_mut_state!(session.state_container);
-                state.webrtc_signaling_channels.remove(&peer_cid);
-            }
-
-            match result {
-                // The channel is attached only once a sealed probe has gone over it and back.
-                Ok(channels) => direct(
-                    on_datachannel_established::<R, Self>(
-                        session,
-                        channels,
-                        peer_cid,
-                        ticket,
-                        is_initiator,
-                        session_security_settings,
-                        direct_path,
+            attempt
+                .run(&plan, wall_clock(), |spec, ice| async move {
+                    HostedEnd::open(
+                        host.as_ref(),
+                        spec,
+                        servers.p2p_ice_servers(&ice),
+                        ice.relay_only,
                     )
-                    .await,
-                ),
-                Err(err) => {
-                    log::warn!(target: "citadel", "WebRTC hole punch failed: {err}; staying on the relay");
-                    direct(Err(StageFailure::PunchFailed))
-                }
-            }
+                })
+                .await
         })
     }
 

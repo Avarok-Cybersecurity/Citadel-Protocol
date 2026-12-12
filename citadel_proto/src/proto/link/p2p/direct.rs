@@ -12,7 +12,7 @@ use citadel_wire::quic::PathLiveness;
 use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
 use citadel_wire::udp_traversal::linear::encrypted_config_container::HolePunchConfigContainer;
 use citadel_wire::udp_traversal::udp_hole_puncher::{
-    EndpointHolePunchExt, PunchBudget, PunchReport,
+    EndpointHolePunchExt, PeerNeverPunched, PunchBudget, PunchReport,
 };
 use netbeam::sync::network_endpoint::NetworkEndpoint;
 
@@ -63,7 +63,13 @@ pub(crate) async fn open_direct_path(stage: DirectStage) -> Result<DirectPath, S
         .begin_udp_hole_punch(cipher, stun_servers, budget)
         .reported()
         .await
-        .at(StageFailure::PunchFailed)?;
+        .map_err(|err| {
+            let failure = match err.is::<PeerNeverPunched>() {
+                true => StageFailure::PeerUnmet,
+                false => StageFailure::PunchFailed,
+            };
+            StageError::new(failure, err.to_string())
+        })?;
     let (hole_punched_socket, punch) = (punched.socket, punched.report);
     let direct_ready = app.on(DIRECT_READY);
     let remote_connect_addr = hole_punched_socket.addr.send_address;

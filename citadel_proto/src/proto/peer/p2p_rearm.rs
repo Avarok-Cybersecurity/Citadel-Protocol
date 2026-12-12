@@ -14,18 +14,28 @@
 
 use crate::proto::peer::coordination::{PARKED, RETRY_RENDEZVOUS};
 use crate::proto::peer::p2p_campaign::RECOVERY_ATTEMPTS;
-use crate::proto::peer::p2p_path::P2pPathCell;
+use crate::proto::peer::p2p_path::{P2pPath, P2pPathCell};
+use crate::proto::peer::p2p_release::PathHold;
 use citadel_io::tokio::sync::Notify;
 use citadel_io::{error, ErrorCode, NetworkError};
 use citadel_types::proto::UdpMode;
 use netbeam::sync::network_endpoint::NetworkEndpoint;
 use serde::{Deserialize, Serialize};
 
+/// What the application asked of the campaign that it has not yet taken up.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    /// A retry, with a fresh budget (`PathControl::upgrade`).
+    retry: bool,
+    /// The UDP channel back with the next retry, whether or not one is asked for.
+    restore_udp: bool,
+}
+
 /// The upgrade an application asked for and the campaign has not yet taken up.
 #[derive(Default)]
 pub(crate) struct RearmSlot {
-    /// `Some(restore_udp)` while a request is pending; several merge (`restore_udp` OR-ed).
-    pending: citadel_io::Mutex<Option<bool>>,
+    /// Several requests merge (each flag OR-ed).
+    pending: citadel_io::Mutex<Asked>,
     asked: Notify,
 }
 
@@ -40,23 +50,30 @@ impl std::fmt::Debug for RearmSlot {
 impl RearmSlot {
     pub(crate) fn request(&self, restore_udp: bool) {
         let mut pending = self.pending.lock();
-        *pending = Some(pending.unwrap_or(false) || restore_udp);
+        pending.retry = true;
+        pending.restore_udp |= restore_udp;
         self.asked.notify_one();
     }
 
-    /// Resolves once a request is pending, leaving it for [`Self::take`].
+    /// The UDP channel back with the next retry, asking for none.
+    pub(crate) fn request_udp(&self) {
+        self.pending.lock().restore_udp = true;
+    }
+
+    /// Resolves once a retry is asked for, leaving it for [`Self::take`].
     pub(crate) async fn requested(&self) {
         loop {
-            if self.pending.lock().is_some() {
+            if self.pending.lock().retry {
                 return;
             }
             self.asked.notified().await;
         }
     }
 
-    /// Takes the pending request, if any: `Some(restore_udp)`.
-    pub(crate) fn take(&self) -> Option<bool> {
-        self.pending.lock().take()
+    /// Takes a pending request in full: whether a retry was asked for, and whether UDP was.
+    pub(crate) fn take_udp(&self) -> (bool, bool) {
+        let taken = std::mem::take(&mut *self.pending.lock());
+        (taken.retry, taken.restore_udp)
     }
 }
 
@@ -118,10 +135,10 @@ pub(crate) async fn rendezvous(
     budget: u32,
 ) -> Result<Retry, anyhow::Error> {
     let app = app.on(RETRY_RENDEZVOUS);
-    let request = slot.take();
+    let (requested, restore_udp) = slot.take_udp();
     let mine = Terms {
-        requested: request.is_some(),
-        restore_udp: request.unwrap_or(false),
+        requested,
+        restore_udp,
         budget,
     };
     let theirs = app.sync_exchange_payload(mine).await?;
@@ -151,10 +168,39 @@ impl PathControl {
         if let Some(err) = refuse_upgrade(status.closed, self.cell.campaign_alive()) {
             return Err(err);
         }
+        // An upgrade overrides a release not yet carried out.
+        let _ = self.cell.release_slot().take();
         if !status.is_p2p() {
             self.cell.rearm().request(restore_udp);
         }
         Ok(())
+    }
+
+    /// Asks that the next retry after a fall-back bring the UDP channel back, without asking for
+    /// a retry: a campaign that would not retry (it gave up, or the route was
+    /// [released](Self::release)) stays where it is. Nothing to do on a P2P path.
+    pub fn restore_udp_on_retry(&self) {
+        if !self.cell.status().is_p2p() {
+            self.cell.rearm().request_udp();
+        }
+    }
+
+    /// Releases the connection's TURN route, moving it to the server relay, and keeps it there
+    /// until either peer calls [`Self::upgrade`] (see `p2p_release`). `true` when there was one;
+    /// a direct route or the server relay is left as it is.
+    pub fn release(&self) -> bool {
+        let status = self.cell.status();
+        let on_turn = !status.closed && status.path == P2pPath::Turn;
+        if on_turn {
+            self.cell.release_slot().request();
+        }
+        on_turn
+    }
+
+    /// Keeps the connection's TURN route from being released as idle while the hold lives, for
+    /// traffic the idle rule does not count (it counts messages and files, not UDP datagrams).
+    pub fn hold(&self) -> PathHold {
+        PathHold::new(self.cell.release_slot().clone())
     }
 }
 

@@ -17,7 +17,8 @@ use web_sys::{RtcDataChannel, RtcPeerConnection, RtcSdpType, RtcSessionDescripti
 use super::wasm_rtc::{self, await_js_promise, js_err};
 use super::wasm_rtc_channel::data_channel;
 use super::wasm_rtc_host::{
-    RtcChannel, RtcChannelKind, RtcHost, RtcPeer, RtcPeerSpec, RtcRole, SessionDescription,
+    RtcChannel, RtcChannelKind, RtcHost, RtcPeer, RtcPeerSpec, RtcRole, RtcRoute,
+    SessionDescription,
 };
 
 /// Holds peer connections in this realm.
@@ -25,24 +26,30 @@ pub struct PageRtcHost;
 
 impl RtcHost for PageRtcHost {
     fn create_peer(&self, spec: RtcPeerSpec) -> io::Result<Box<dyn RtcPeer>> {
-        let pc = wasm_rtc::create_peer_connection(&spec.ice_servers)?;
-        // The initiator's reliable channel exists before its offer, so the SCTP association
-        // is negotiated once for both channels; the responder learns of it from the offer.
-        let reliable = match spec.role {
-            RtcRole::Initiator => {
-                Reliable::Local(wasm_rtc::create_reliable_data_channel(&pc, "citadel"))
-            }
-            RtcRole::Responder => Reliable::Remote(listen_for_remote_channel(&pc)),
-        };
-        let unreliable = spec
-            .unreliable
-            .then(|| wasm_rtc::create_unreliable_data_channel(&pc));
-        Ok(Box::new(PagePeer {
-            pc: Arc::new(pc),
-            reliable: RefCell::new(Some(reliable)),
-            unreliable: RefCell::new(unreliable),
-        }))
+        open(spec, false)
     }
+
+    fn create_relay_only_peer(&self, spec: RtcPeerSpec) -> io::Result<Box<dyn RtcPeer>> {
+        open(spec, true)
+    }
+}
+
+fn open(spec: RtcPeerSpec, relay_only: bool) -> io::Result<Box<dyn RtcPeer>> {
+    let pc = wasm_rtc::create_peer_connection(&spec.ice_servers, relay_only)?;
+    // The initiator's reliable channel exists before its offer, so the SCTP association
+    // is negotiated once for both channels; the responder learns of it from the offer.
+    let reliable = match spec.role {
+        RtcRole::Initiator => Reliable::Local(wasm_rtc::create_reliable_data_channel(&pc)),
+        RtcRole::Responder => Reliable::Remote(listen_for_remote_channel(&pc)),
+    };
+    let unreliable = spec
+        .unreliable
+        .then(|| wasm_rtc::create_unreliable_data_channel(&pc));
+    Ok(Box::new(PagePeer {
+        pc: Arc::new(pc),
+        reliable: RefCell::new(Some(reliable)),
+        unreliable: RefCell::new(unreliable),
+    }))
 }
 
 /// The responder's reliable channel: announced by `ondatachannel`, which is listened to from
@@ -182,5 +189,9 @@ impl RtcPeer for PagePeer {
 
     fn open_channel(&self, kind: RtcChannelKind) -> LocalBoxFuture<'_, io::Result<RtcChannel>> {
         self.open(kind).boxed_local()
+    }
+
+    fn route(&self) -> LocalBoxFuture<'_, io::Result<RtcRoute>> {
+        super::wasm_rtc_route::route_of(&self.pc).boxed_local()
     }
 }

@@ -53,7 +53,7 @@ use crate::proto::peer::turn_rendezvous::{
     permission_candidates, probe_until_acked, unspecified_like, ProbeLeg, PROBE_TIMEOUT,
     UDP_PROBE_TIMEOUT,
 };
-use citadel_wire::udp_traversal::turn_relay::TurnAllocation;
+use citadel_wire::udp_traversal::turn_relay::{TransportOrder, TurnAllocation};
 
 #[derive(Serialize, Deserialize, Debug)]
 enum RelaySignal {
@@ -111,7 +111,7 @@ pub(crate) async fn open_relayed_path(
     let hole_punched_like = TargettedSocketAddr::new_invariant;
 
     if crate::proto::peer::pair_role::leads(local_cid, peer_cid) {
-        let allocation = match allocate_first_usable(&config, tls, false).await {
+        let allocation = match allocate_first_usable(&config, tls, TransportOrder::UdpFirst).await {
             Ok(a) => a,
             Err(err) => {
                 let _ = stream
@@ -273,7 +273,7 @@ async fn own_relay_facing<S: ReliableOrderedStreamToTarget>(
     tls: Arc<rustls::ClientConfig>,
     peer_relayed: SocketAddr,
 ) -> Result<TurnAllocation, StageError> {
-    let allocation = allocate_first_usable(config, tls, true)
+    let allocation = allocate_first_usable(config, tls, TransportOrder::StreamFirst)
         .await
         .at(StageFailure::AllocationFailed)?;
     face_peer_relay(&allocation, peer_relayed)

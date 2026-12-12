@@ -28,13 +28,6 @@ pub(crate) enum P2pRoute {
     Direct,
     /// `relayed_both`: each peer sends through its own allocation (relay-to-relay), so every
     /// packet egresses two TURN servers.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(
-            dead_code,
-            reason = "the browser's ICE agent owns relaying; only native builds route through TURN"
-        )
-    )]
     Turn {
         relayed_both: bool,
     },
@@ -79,6 +72,8 @@ struct PathShared {
     campaign_alive: AtomicBool,
     /// An upgrade the application asked for (`PeerChannel::upgrade`), for the campaign.
     rearm: super::p2p_rearm::RearmSlot,
+    /// A release the application asked for, and what holds the route in use (`p2p_release`).
+    release: Arc<super::p2p_release::ReleaseSlot>,
     /// The latest upgrade attempt's outcome, published as each attempt ends.
     outcomes: watch::Sender<Option<PathAttemptOutcome>>,
     /// Bytes this connection carried on each path, counted by the streams that carry them.
@@ -86,6 +81,9 @@ struct PathShared {
     /// Which classes of traffic each path may carry, set from the stamped plan before the
     /// channel reaches the application.
     gates: watch::Sender<super::class_gates::ClassGates>,
+    /// Whether files keep to the server relay whatever path the rest takes: a browser and a
+    /// native node carry them there, not on the WebRTC channel their calls share.
+    files_on_relay: AtomicBool,
 }
 
 impl P2pPathCell {
@@ -102,9 +100,11 @@ impl P2pPathCell {
             status,
             campaign_alive: AtomicBool::new(false),
             rearm: Default::default(),
+            release: Default::default(),
             outcomes: watch::channel(None).0,
             bytes: Default::default(),
             gates: watch::Sender::new(super::class_gates::ClassGates::OPEN),
+            files_on_relay: AtomicBool::new(false),
         }))
     }
 
@@ -152,14 +152,28 @@ impl P2pPathCell {
         *self.0.gates.borrow()
     }
 
-    /// Whether the path traffic takes right now may carry `class`.
+    /// The path `class` takes right now.
+    pub fn path_of(&self, class: citadel_types::proto::PathClass) -> P2pPath {
+        let on_relay = class == citadel_types::proto::PathClass::File
+            && self.0.files_on_relay.load(Ordering::SeqCst);
+        match on_relay {
+            true => P2pPath::ServerRelay,
+            false => self.get(),
+        }
+    }
+
+    pub(crate) fn keep_files_on_relay(&self) {
+        self.0.files_on_relay.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the path `class` takes right now may carry it.
     pub fn permits(&self, class: citadel_types::proto::PathClass) -> bool {
-        self.class_gates().permits(self.get(), class)
+        self.class_gates().permits(self.path_of(class), class)
     }
 
     /// `Ok` when the current path may carry `class`, else the typed refusal.
     pub fn check(&self, class: citadel_types::proto::PathClass) -> Result<(), NetworkError> {
-        let path = self.get();
+        let path = self.path_of(class);
         if self.class_gates().permits(path, class) {
             Ok(())
         } else {
@@ -277,6 +291,10 @@ impl P2pPathCell {
 
     pub(crate) fn rearm(&self) -> &super::p2p_rearm::RearmSlot {
         &self.0.rearm
+    }
+
+    pub(crate) fn release_slot(&self) -> &Arc<super::p2p_release::ReleaseSlot> {
+        &self.0.release
     }
 
     fn publish(&self, change: impl FnOnce(&PathShared, &mut P2pPathStatus)) {

@@ -5,7 +5,9 @@ use super::*;
 /// only one side needs to set this transport config
 /// See `load_hole_punch_friendly_quic_transport_config`.
 const QUIC_DATAGRAM_RECV_BUFFER_BYTES: usize = 4 * 1024 * 1024;
-const QUIC_DATAGRAM_SEND_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+/// Small: what waits here can no longer be overtaken or left out, so the rest waits where it can
+/// (`udp_outbound_sender`, and the sender itself, which `OutboundUdpSender::room` paces).
+const QUIC_DATAGRAM_SEND_BUFFER_BYTES: usize = 4 * 1024;
 
 /// Initial QUIC MTU (UDP payload bytes) on a direct, hole-punched path.
 pub const DIRECT_INITIAL_MTU: u16 = 1280;
@@ -88,9 +90,7 @@ pub(super) fn load_hole_punch_friendly_quic_transport_config<'a>(
         }
     }
 
-    // Unreliable-datagram buffers for the UDP subsystem (real-time media). quinn drops the oldest
-    // queued datagram when the send buffer overflows, which is the policy media wants; the receive
-    // buffer holds ~3.5 s of 8 Mbps video at ~1.2 KB datagrams before the oldest are shed.
+    // Unreliable-datagram buffers for the UDP subsystem (real-time media). The receive buffer holds ~3.5 s of 8 Mbps video at ~1.2 KB datagrams before the oldest are shed.
     transport_cfg.datagram_receive_buffer_size(Some(QUIC_DATAGRAM_RECV_BUFFER_BYTES));
     transport_cfg.datagram_send_buffer_size(QUIC_DATAGRAM_SEND_BUFFER_BYTES);
 

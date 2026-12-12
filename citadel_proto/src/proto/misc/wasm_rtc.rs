@@ -11,6 +11,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use citadel_io::tokio::sync::oneshot;
 use wasm_bindgen::closure::Closure;
@@ -18,7 +19,12 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use web_sys::{
     RtcConfiguration, RtcDataChannel, RtcDataChannelInit, RtcIceCandidate, RtcIceCandidateInit,
-    RtcIceServer, RtcPeerConnection, RtcPeerConnectionIceEvent, RtcSessionDescriptionInit,
+    RtcIceServer, RtcIceTransportPolicy, RtcPeerConnection, RtcPeerConnectionIceEvent,
+    RtcSessionDescriptionInit,
+};
+
+use citadel_wire::udp_traversal::webrtc_types::{
+    RELIABLE_DATACHANNEL_LABEL, UDP_DATACHANNEL_ID, UDP_DATACHANNEL_LABEL,
 };
 
 use super::wasm_io::IceServerConfig;
@@ -38,8 +44,12 @@ pub(super) fn js_err(e: JsValue) -> io::Error {
 
 // ── Public API ──────────────────────────────────────────────────────
 
-/// Create an `RtcPeerConnection` configured with the given ICE servers.
-pub fn create_peer_connection(ice_servers: &[IceServerConfig]) -> io::Result<RtcPeerConnection> {
+/// Create an `RtcPeerConnection` configured with the given ICE servers; `relay_only` gathers
+/// relayed candidates alone.
+pub fn create_peer_connection(
+    ice_servers: &[IceServerConfig],
+    relay_only: bool,
+) -> io::Result<RtcPeerConnection> {
     let config = RtcConfiguration::new();
     let servers = js_sys::Array::new();
 
@@ -59,22 +69,20 @@ pub fn create_peer_connection(ice_servers: &[IceServerConfig]) -> io::Result<Rtc
         servers.push(&ice_server);
     }
     config.set_ice_servers(&servers);
+    config.set_ice_transport_policy(match relay_only {
+        true => RtcIceTransportPolicy::Relay,
+        false => RtcIceTransportPolicy::All,
+    });
 
     RtcPeerConnection::new_with_configuration(&config).map_err(js_err)
 }
 
 /// Create an ordered, reliable DataChannel (TCP-like semantics).
-pub fn create_reliable_data_channel(pc: &RtcPeerConnection, label: &str) -> RtcDataChannel {
+pub fn create_reliable_data_channel(pc: &RtcPeerConnection) -> RtcDataChannel {
     let init = RtcDataChannelInit::new();
     init.set_ordered(true);
-    pc.create_data_channel_with_data_channel_dict(label, &init)
+    pc.create_data_channel_with_data_channel_dict(RELIABLE_DATACHANNEL_LABEL, &init)
 }
-
-/// Label of the pre-negotiated unordered DataChannel that backs the UDP subsystem.
-pub const UDP_DATACHANNEL_LABEL: &str = "citadel-udp";
-/// Pre-negotiated SCTP stream id for the UDP DataChannel. Auto-assigned ids start at 0/1 (the
-/// reliable "citadel" channel), so a fixed high id never collides with them.
-pub const UDP_DATACHANNEL_ID: u16 = 101;
 
 /// Create the unordered, zero-retransmit, pre-negotiated DataChannel (datagram semantics).
 /// Both peers call this with the same id; no `ondatachannel` event fires for negotiated channels,
@@ -88,7 +96,14 @@ pub fn create_unreliable_data_channel(pc: &RtcPeerConnection) -> RtcDataChannel 
     pc.create_data_channel_with_data_channel_dict(UDP_DATACHANNEL_LABEL, &init)
 }
 
-/// Wait until ICE gathering is complete, collecting all candidates.
+/// How long gathering may run once it has something to offer. A relay that never answers keeps a
+/// browser gathering for many seconds, and everything that does answer does so well within this.
+const GATHER_PATIENCE: Duration = Duration::from_secs(4);
+/// How often a gathering past its patience is looked at again.
+const GATHER_POLL: Duration = Duration::from_millis(250);
+
+/// Collect ICE candidates until gathering is complete, or until [`GATHER_PATIENCE`] has passed
+/// and there is at least one.
 pub(super) async fn gather_ice_candidates(
     pc: &RtcPeerConnection,
 ) -> io::Result<Vec<IceCandidateData>> {
@@ -115,7 +130,15 @@ pub(super) async fn gather_ice_candidates(
 
     let _detach = DetachOnDrop(|| pc.set_onicecandidate(None));
     pc.set_onicecandidate(Some(cb.as_ref().unchecked_ref()));
-    let _ = done_rx.await;
+    let mut complete = std::pin::pin!(done_rx);
+    let mut wait = GATHER_PATIENCE;
+    while citadel_io::time::timeout(wait, &mut complete)
+        .await
+        .is_err()
+        && candidates.lock().unwrap().is_empty()
+    {
+        wait = GATHER_POLL;
+    }
 
     let result = candidates.lock().unwrap().clone();
     Ok(result)

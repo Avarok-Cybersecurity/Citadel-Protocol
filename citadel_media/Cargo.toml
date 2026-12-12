@@ -1,6 +1,6 @@
 [package]
 name = "citadel_media"
-version = "0.15.0"
+version = "0.15.1"
 authors = ["Thomas Braun <thomas.braun@avarok.net>"]
 description = "Codec-agnostic media framing, reassembly and jitter buffering for the citadel protocol (pure, no I/O)"
 edition = "2021"

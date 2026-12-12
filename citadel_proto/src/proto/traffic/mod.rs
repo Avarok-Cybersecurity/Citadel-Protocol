@@ -56,6 +56,8 @@ pub(crate) struct PathBytes {
     direct: ByteCounter,
     turn: ByteCounter,
     server_relay: ByteCounter,
+    /// Messages and files that crossed a P2P route, counted for its idle rule (`p2p_release`).
+    uses: AtomicU64,
 }
 
 impl PathBytes {
@@ -65,6 +67,14 @@ impl PathBytes {
             P2pPath::Turn => &self.turn,
             P2pPath::ServerRelay => &self.server_relay,
         }
+    }
+
+    pub(crate) fn used(&self) {
+        self.uses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn uses(&self) -> u64 {
+        self.uses.load(Ordering::Relaxed)
     }
 
     pub(crate) fn snapshot(&self) -> PathBytesSnapshot {
