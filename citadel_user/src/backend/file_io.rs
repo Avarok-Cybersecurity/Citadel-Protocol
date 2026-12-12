@@ -160,3 +160,7 @@ async fn gone(file_io: &dyn FileIO, parent: &str, path: &str) -> Result<bool, Ac
     let entries = file_io.read_dir(parent).await?;
     Ok(!entries.iter().any(|entry| entry.path == path))
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "file_io_tests.rs"]
+mod tests;
