@@ -38,6 +38,7 @@ fn answer(window: &JoiningDevice, app: &str) -> Result<ApproverPairing, PairingE
 fn a_sign_in_window_pairs_and_its_grant_carries_no_certificate() {
     let new = window();
     let approver = answer(&new, APP).unwrap();
+    let approver_offer_id = approver.offer().device_id;
     assert_eq!(approver.sign_in_window(), Some(APP));
     let heard = new.receive_hello(approver.hello()).unwrap();
     assert_eq!(heard.short_code(), approver.short_code());
@@ -47,6 +48,7 @@ fn a_sign_in_window_pairs_and_its_grant_carries_no_certificate() {
         .unwrap();
     let joined = heard.confirm().open_sign_in_window(&grant).unwrap();
     assert_eq!(joined.account, b"account");
+    assert_eq!(joined.device_id, approver_offer_id);
 }
 
 /// Control: write `PAIRING_CODE_VERSION` for a sign-in window in `PairingCode::to_bytes` → an

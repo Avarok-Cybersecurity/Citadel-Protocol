@@ -36,6 +36,7 @@ pub struct ConfirmedJoin(HeardPairing);
 /// A sign-in window let in: the key it enrols with at the server (certified by no one) and the
 /// account material.
 pub struct JoinedSignInWindow {
+    pub device_id: DeviceId,
     pub device_key: AccountSigningKey,
     pub account: Vec<u8>,
 }
@@ -217,6 +218,7 @@ impl ConfirmedJoin {
         }
         let account = sign_in_window::open(&heard.keys, &heard.digest, grant)?;
         Ok(JoinedSignInWindow {
+            device_id: heard.joining.offer.device_id,
             device_key: heard.joining.device_key,
             account,
         })
