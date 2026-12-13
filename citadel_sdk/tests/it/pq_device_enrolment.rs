@@ -2,7 +2,7 @@
 //! Per-device bundles, end to end: a signed-in device obtains a grant, a new device enrols with
 //! it and signs in with no password and no phrase while the first device stays enrolled; every
 //! reused, forged or misbound grant is refused; a published revocation removes a device; an older
-//! list is refused.
+//! list is refused; a device withdraws itself, and only itself.
 
 #[cfg(all(test, feature = "localhost-testing"))]
 mod tests {
@@ -180,6 +180,53 @@ mod tests {
             );
             let back = login(&remote_a, &user, PASSWORD).await?;
             back.shutdown_kernel().await
+        })
+        .await;
+    }
+
+    /// Controls: take the device from a request field instead of `session_key()` in
+    /// `pq_sign_in::devices` (sending device 1's id) → device 1 is removed; drop the
+    /// `sign_in_ek` check in `DeviceRoster::withdraw` → device 1 withdraws; drop its `remove`
+    /// → device 2 still signs in.
+    #[citadel_io::tokio::test(flavor = "multi_thread")]
+    async fn a_device_withdraws_itself_and_only_itself() {
+        citadel_logging::setup_log();
+        let (server, addr, _) = server(pq_settings(), Some(poisoned_argon()), None);
+        let user = username("withdraw");
+        let (server, device_b) = with_device(server);
+        run(server, move |remote_a, _| async move {
+            let _ = with_phrase(&remote_a, addr, &user).await?;
+            let conn_a = login(&remote_a, &user, PASSWORD).await?;
+            let remote_b = device_b.await.unwrap();
+            let grant = grant_for(&conn_a, 2).await?;
+            let enrolled = enrol(&remote_b, addr, enrolment(&user, grant, 2)).await?;
+            let code = ErrorCode::DeviceWithdrawRefused;
+            refused_as(
+                conn_a.withdraw_this_device().await,
+                code,
+                "the first device",
+            );
+
+            let conn_b = as_device(&remote_b, &user, enrolled.device.clone()).await?;
+            assert_eq!(conn_b.withdraw_this_device().await?, device(2).0);
+            let ids: Vec<_> = conn_a
+                .list_devices()
+                .await?
+                .iter()
+                .map(|d| d.device_id)
+                .collect();
+            assert_eq!(ids, vec![device(1).0], "device 1 stays");
+            refused_as(
+                conn_b.withdraw_this_device().await,
+                code,
+                "a second withdrawal",
+            );
+            conn_b.disconnect().await?;
+            refused(
+                as_device(&remote_b, &user, enrolled.device).await,
+                "a withdrawn device",
+            );
+            conn_a.shutdown_kernel().await
         })
         .await;
     }

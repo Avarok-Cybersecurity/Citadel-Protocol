@@ -25,7 +25,7 @@ pub(crate) fn ratchet() -> StackedRatchet {
     alice.finish().unwrap()
 }
 
-fn ek(seed: u8) -> EncapsulationKey {
+pub(super) fn ek(seed: u8) -> EncapsulationKey {
     let keypair = FactorKeypair::derive(&FactorSeed::new([seed; SEED_LEN])).unwrap();
     keypair.encapsulation_key().clone()
 }
@@ -42,7 +42,7 @@ pub(super) fn request(n: u8) -> EnrolmentRequest {
     }
 }
 
-fn claim(n: u8, grant: &DeviceEnrolmentGrant) -> EnrolmentClaim {
+pub(super) fn claim(n: u8, grant: &DeviceEnrolmentGrant) -> EnrolmentClaim {
     EnrolmentClaim {
         grant_id: grant.grant_id,
         secret: grant.secret,
@@ -51,7 +51,7 @@ fn claim(n: u8, grant: &DeviceEnrolmentGrant) -> EnrolmentClaim {
     }
 }
 
-fn issued(roster: &mut Roster, n: u8) -> DeviceEnrolmentGrant {
+pub(super) fn issued(roster: &mut Roster, n: u8) -> DeviceEnrolmentGrant {
     let issuer = (FIRST_DEVICE, "first".to_string());
     roster.issue(ratchet(), issuer, request(n), NOW).unwrap()
 }

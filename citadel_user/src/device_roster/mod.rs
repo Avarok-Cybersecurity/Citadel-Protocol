@@ -14,6 +14,7 @@ mod grant;
 mod revocations;
 mod sign_in;
 mod slot;
+mod withdraw;
 
 pub use grant::{
     device_key_digest, DeviceEnrolmentGrant, EnrolmentClaim, EnrolmentRequest, PendingEnrolment,
@@ -232,3 +233,5 @@ impl<R: Ratchet> DeviceRoster<R> {
 pub(crate) mod tests;
 #[cfg(test)]
 mod tests_first_device;
+#[cfg(test)]
+mod tests_withdraw;
