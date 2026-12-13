@@ -79,5 +79,17 @@ async fn handle<R: Ratchet, T: PlatformOps>(
             }
             Ok(DeviceReply::RevocationsPublished { removed })
         }
+        DeviceRequest::WithdrawSelf => {
+            // The device is the one this session was admitted as, never one the request names.
+            let device = session
+                .session_key()
+                .ok_or_else(|| error!(ErrorCode::DeviceWithdrawRefused))?
+                .device;
+            manager
+                .update_devices(cid, |cnac| cnac.devices_mut().withdraw(&device))
+                .await?;
+            log::info!(target: "citadel", "Account {cid}'s device withdrew itself");
+            Ok(DeviceReply::Withdrawn { device })
+        }
     }
 }

@@ -20,6 +20,9 @@ pub enum DeviceRequest {
         identity_key: Vec<u8>,
         list: RevocationList,
     },
+    /// Removes the device this session signed in as. It names no device: the server takes the
+    /// device from the session, so no session can withdraw another.
+    WithdrawSelf,
 }
 
 /// S→C.
@@ -30,6 +33,10 @@ pub enum DeviceReply {
     /// The enrolled devices the list removed.
     RevocationsPublished {
         removed: Vec<DeviceId>,
+    },
+    /// The device the session signed in as, now removed.
+    Withdrawn {
+        device: DeviceId,
     },
     /// The error's stable code and its message (`NetworkError::from_wire`).
     Refused {

@@ -1451,6 +1451,11 @@ pub enum ErrorCode {
     /// A device change was asked of a session that did not sign in to the whole account.
     #[form = "Devices are managed only from a session signed in to the whole account"]
     DeviceOpNeedsFullSession = 696,
+    /// A session asked to withdraw the device it signed in as, and that device may not leave on
+    /// its own: it is the account's first device or signs in with the account's factors, or it is
+    /// no longer enrolled.
+    #[form = "Only a device that signed in with its own device key may withdraw itself; the account's first device is revoked, not withdrawn"]
+    DeviceWithdrawRefused = 699,
 
     // --- citadel_sdk: whether a server allows transient accounts ---
     /// `NodeBuilder::with_transient_accounts` was called on a node that is not a server.

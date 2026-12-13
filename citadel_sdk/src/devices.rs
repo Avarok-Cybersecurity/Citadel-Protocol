@@ -28,6 +28,11 @@ pub trait DeviceManagementExt {
         identity_key: Vec<u8>,
         list: RevocationList,
     ) -> Result<Vec<DeviceId>, NetworkError>;
+
+    /// Removes the device this connection signed in as, and returns its id. Only a device that
+    /// signed in with its own device key may: the account's first device is revoked instead. The
+    /// session itself goes on until it ends; the device cannot sign in again.
+    async fn withdraw_this_device(&self) -> Result<DeviceId, NetworkError>;
 }
 
 #[async_trait]
@@ -58,6 +63,13 @@ impl<R: Ratchet> DeviceManagementExt for CitadelClientServerConnection<R> {
         let request = DeviceRequest::PublishRevocations { identity_key, list };
         match ask(self, request).await? {
             DeviceReply::RevocationsPublished { removed } => Ok(removed),
+            _ => Err(unexpected()),
+        }
+    }
+
+    async fn withdraw_this_device(&self) -> Result<DeviceId, NetworkError> {
+        match ask(self, DeviceRequest::WithdrawSelf).await? {
+            DeviceReply::Withdrawn { device } => Ok(device),
             _ => Err(unexpected()),
         }
     }
