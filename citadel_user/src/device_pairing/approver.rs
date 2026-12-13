@@ -1,6 +1,7 @@
 //! The approving device's side: it holds the identity key, scans the code, answers the offer,
 //! and once the person confirms the short code, seals the new device's certificate to it.
 
+use super::sign_in_window::{self, checked_app, committed_digest};
 use super::{
     derive, seal_contents, GrantContents, PairingCode, PairingError, PairingHello, PairingKeys,
     PairingOffer, SealedGrant, OFFER_LIFETIME_S, PAIRING_KEM,
@@ -40,6 +41,8 @@ impl UsedOffers {
 /// An offer answered, waiting for the person to confirm the short code.
 pub struct ApproverPairing {
     offer: PairingOffer,
+    /// The app a sign-in window signs in for; `None` for a device.
+    sign_in_window: Option<String>,
     digest: [u8; 32],
     hello: PairingHello,
     keys: PairingKeys,
@@ -49,7 +52,8 @@ pub struct ApproverPairing {
 pub struct ConfirmedApproval(ApproverPairing);
 
 impl ApproverPairing {
-    /// Answers `offer`, fetched from the mailbox `code` names, as the identity `identity_key`.
+    /// Answers a device's `offer`, fetched from the mailbox `code` names, as the identity
+    /// `identity_key`. Refuses a sign-in window's code.
     pub fn begin(
         code: &PairingCode,
         offer: PairingOffer,
@@ -57,7 +61,35 @@ impl ApproverPairing {
         used: &mut UsedOffers,
         now_s: u64,
     ) -> Result<Self, PairingError> {
-        let digest = offer.digest();
+        Self::answer(code, offer, None, identity_key, used, now_s)
+    }
+
+    /// Answers a sign-in window's `offer` for `app`, which its code commits to. Refuses a device's
+    /// code: a window is never certified.
+    pub fn begin_sign_in_window(
+        code: &PairingCode,
+        offer: PairingOffer,
+        app: String,
+        identity_key: Vec<u8>,
+        used: &mut UsedOffers,
+        now_s: u64,
+    ) -> Result<Self, PairingError> {
+        checked_app(&app)?;
+        Self::answer(code, offer, Some(app), identity_key, used, now_s)
+    }
+
+    fn answer(
+        code: &PairingCode,
+        offer: PairingOffer,
+        sign_in_window: Option<String>,
+        identity_key: Vec<u8>,
+        used: &mut UsedOffers,
+        now_s: u64,
+    ) -> Result<Self, PairingError> {
+        if code.sign_in_window != sign_in_window.is_some() {
+            return Err(PairingError::WrongKind);
+        }
+        let digest = committed_digest(&offer, sign_in_window.as_deref());
         if digest != code.offer_digest {
             return Err(PairingError::OfferMismatch);
         }
@@ -78,10 +110,17 @@ impl ApproverPairing {
         let keys = derive(&shared, &digest, &hello);
         Ok(Self {
             offer,
+            sign_in_window,
             digest,
             hello,
             keys,
         })
+    }
+
+    /// The app this pairing signs a window in for, which the person must be shown; `None` for a
+    /// device.
+    pub fn sign_in_window(&self) -> Option<&str> {
+        self.sign_in_window.as_deref()
     }
 
     /// What to send the new device.
@@ -109,6 +148,19 @@ impl ConfirmedApproval {
         &self.0.offer
     }
 
+    pub fn sign_in_window(&self) -> Option<&str> {
+        self.0.sign_in_window()
+    }
+
+    /// Seals `account` to a sign-in window, with no certificate. Refuses a device's pairing.
+    pub fn seal_sign_in_window(self, account: Vec<u8>) -> Result<SealedGrant, PairingError> {
+        let pairing = self.0;
+        if pairing.sign_in_window.is_none() {
+            return Err(PairingError::WrongKind);
+        }
+        sign_in_window::seal(&pairing.keys, &pairing.digest, &account)
+    }
+
     /// Certifies the offered device under `identity` and seals the grant to it.
     pub fn seal(
         self,
@@ -119,6 +171,9 @@ impl ConfirmedApproval {
         now_s: u64,
     ) -> Result<SealedGrant, PairingError> {
         let pairing = self.0;
+        if pairing.sign_in_window.is_some() {
+            return Err(PairingError::WrongKind);
+        }
         if identity.public_key() != pairing.hello.identity_key {
             return Err(PairingError::GrantInvalid(
                 "the identity sealing is not the one the hello named".into(),

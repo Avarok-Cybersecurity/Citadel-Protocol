@@ -1,6 +1,7 @@
 //! The new device's side: it makes the offer, decapsulates the approver's hello, and once the
 //! person confirms the short code, opens the grant that certifies it.
 
+use super::sign_in_window::{self, checked_app, committed_digest};
 use super::{
     aead, derive, grant_aad, GrantContents, PairingCode, PairingError, PairingHello, PairingKeys,
     PairingOffer, SealedGrant, GRANT_NONCE, PAIRING_KEM,
@@ -17,6 +18,8 @@ pub struct JoiningDevice {
     device_key: AccountSigningKey,
     kem_secret: Zeroizing<Vec<u8>>,
     offer: PairingOffer,
+    /// The app a sign-in window signs in for; `None` for a device.
+    sign_in_window: Option<String>,
 }
 
 /// The approver's hello, decapsulated; waiting for the person to confirm the short code.
@@ -29,6 +32,13 @@ pub struct HeardPairing {
 
 /// The person confirmed the short code on this device; a grant may be opened.
 pub struct ConfirmedJoin(HeardPairing);
+
+/// A sign-in window let in: the key it enrols with at the server (certified by no one) and the
+/// account material.
+pub struct JoinedSignInWindow {
+    pub device_key: AccountSigningKey,
+    pub account: Vec<u8>,
+}
 
 /// A device the identity certified: what it signs with and what it presents.
 pub struct JoinedDevice {
@@ -87,7 +97,24 @@ impl JoiningDevice {
             device_key,
             kem_secret: Zeroizing::new(kem_secret),
             offer,
+            sign_in_window: None,
         })
+    }
+
+    /// A sign-in window's offer for `app`: a fresh key no one will certify, no wake key. Its code
+    /// commits to `app`, and its grant carries no certificate.
+    pub fn sign_in_window(app: String, now_s: u64) -> Result<Self, PairingError> {
+        checked_app(&app)?;
+        let joining = Self::new(AccountSigningKey::generate(), None, now_s)?;
+        Ok(Self {
+            sign_in_window: Some(app),
+            ..joining
+        })
+    }
+
+    /// The app this window signs in for; `None` for a device.
+    pub fn sign_in_window_app(&self) -> Option<&str> {
+        self.sign_in_window.as_deref()
     }
 
     /// What to publish in the mailbox.
@@ -98,7 +125,8 @@ impl JoiningDevice {
     /// What the QR code shows.
     pub fn code(&self) -> PairingCode {
         PairingCode {
-            offer_digest: self.offer.digest(),
+            offer_digest: committed_digest(&self.offer, self.sign_in_window.as_deref()),
+            sign_in_window: self.sign_in_window.is_some(),
         }
     }
 
@@ -107,7 +135,7 @@ impl JoiningDevice {
         let shared =
             citadel_pqcrypto::kem_decapsulate(PAIRING_KEM, &hello.kem_ciphertext, &self.kem_secret)
                 .map_err(|err| PairingError::Kem(err.into_string()))?;
-        let digest = self.offer.digest();
+        let digest = committed_digest(&self.offer, self.sign_in_window.as_deref());
         let keys = derive(&shared, &digest, hello);
         Ok(HeardPairing {
             joining: self,
@@ -134,6 +162,9 @@ impl ConfirmedJoin {
     /// Opens `grant` and checks that it certifies this device under the identity the hello named.
     pub fn open(self, grant: &SealedGrant) -> Result<JoinedDevice, PairingError> {
         let heard = self.0;
+        if heard.joining.sign_in_window.is_some() {
+            return Err(PairingError::WrongKind);
+        }
         let aad = grant_aad(&heard.digest);
         let plaintext = aead(&heard.keys.grant_key)
             .decrypt(
@@ -171,6 +202,23 @@ impl ConfirmedJoin {
             certificate: contents.certificate,
             revocations: contents.revocations,
             account: contents.account,
+        })
+    }
+
+    /// Opens a sign-in window's `grant`: the account material, and no certificate. Refuses on a
+    /// device's pairing.
+    pub fn open_sign_in_window(
+        self,
+        grant: &SealedGrant,
+    ) -> Result<JoinedSignInWindow, PairingError> {
+        let heard = self.0;
+        if heard.joining.sign_in_window.is_none() {
+            return Err(PairingError::WrongKind);
+        }
+        let account = sign_in_window::open(&heard.keys, &heard.digest, grant)?;
+        Ok(JoinedSignInWindow {
+            device_key: heard.joining.device_key,
+            account,
         })
     }
 }

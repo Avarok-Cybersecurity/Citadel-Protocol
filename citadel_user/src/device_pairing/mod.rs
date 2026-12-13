@@ -25,9 +25,11 @@
 
 mod approver;
 mod joining;
+mod sign_in_window;
 
 pub use approver::{ApproverPairing, ConfirmedApproval, UsedOffers};
-pub use joining::{ConfirmedJoin, HeardPairing, JoinedDevice, JoiningDevice};
+pub use joining::{ConfirmedJoin, HeardPairing, JoinedDevice, JoinedSignInWindow, JoiningDevice};
+pub use sign_in_window::{committed_digest, MAX_SIGN_IN_APP_LEN, SIGN_IN_WINDOW_CODE_VERSION};
 
 use crate::device_cert::{DeviceCertificate, DeviceId, RevocationList};
 use hkdf::Hkdf;
@@ -62,6 +64,8 @@ pub enum PairingError {
     GrantUnreadable,
     /// The grant opened but does not certify this device under the identity the hello named.
     GrantInvalid(String),
+    /// A sign-in window's code, offer or grant met a step for a device's, or the reverse.
+    WrongKind,
 }
 
 impl std::fmt::Display for PairingError {
@@ -109,26 +113,36 @@ impl PairingOffer {
     }
 }
 
-/// What the QR code shows: a version byte and the offer's digest.
+/// What the QR code shows: a version byte and the digest the pairing commits to. Version 1 is a
+/// device's offer ([`PairingOffer::digest`]); version [`SIGN_IN_WINDOW_CODE_VERSION`] a sign-in
+/// window's ([`committed_digest`]), which a reader of version 1 alone refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingCode {
     pub offer_digest: [u8; 32],
+    pub sign_in_window: bool,
 }
 
 impl PairingCode {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = vec![PAIRING_CODE_VERSION];
+        let version = match self.sign_in_window {
+            false => PAIRING_CODE_VERSION,
+            true => SIGN_IN_WINDOW_CODE_VERSION,
+        };
+        let mut bytes = vec![version];
         bytes.extend_from_slice(&self.offer_digest);
         bytes
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PairingError> {
-        match bytes {
-            [PAIRING_CODE_VERSION, digest @ ..] if digest.len() == 32 => Ok(Self {
-                offer_digest: digest.try_into().map_err(|_| PairingError::MalformedCode)?,
-            }),
-            _ => Err(PairingError::MalformedCode),
-        }
+        let (sign_in_window, digest) = match bytes {
+            [PAIRING_CODE_VERSION, digest @ ..] => (false, digest),
+            [SIGN_IN_WINDOW_CODE_VERSION, digest @ ..] => (true, digest),
+            _ => return Err(PairingError::MalformedCode),
+        };
+        Ok(Self {
+            offer_digest: digest.try_into().map_err(|_| PairingError::MalformedCode)?,
+            sign_in_window,
+        })
     }
 }
 
@@ -224,3 +238,5 @@ pub(crate) fn seal_contents(
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+#[cfg(test)]
+mod tests_sign_in_window;
