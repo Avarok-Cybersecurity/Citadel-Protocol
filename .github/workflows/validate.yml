@@ -313,6 +313,13 @@ jobs:
         env:
           CARGO_INCREMENTAL: "0"
         run: cargo nextest run --locked --package citadel_link
+      # citadel_kv's model, crash-injection (every byte and call, kill and power loss) and unit
+      # tests; its core is no_std and needs no features.
+      - name: citadel_kv
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo nextest run --locked --package citadel_kv
       # The opt-in security-key backends, which no other job builds. The native one compiles on
       # each OS, so its platform code (Windows elevation, Linux udev) is checked, and its tests run
       # our key channel and cancellation logic; none needs a key. The browser one is linted in clippy.

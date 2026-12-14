@@ -1,0 +1,21 @@
+[package]
+name = "citadel_kv"
+version = "0.15.1"
+authors = ["Thomas Braun <thomas.braun@avarok.net>"]
+description = "A single-file, log-structured record store with a pure no_std core and a pluggable block I/O boundary"
+edition = "2021"
+rust-version.workspace = true
+homepage = "https://avarok.net/"
+repository = "https://github.com/Avarok-Cybersecurity/Citadel-Protocol"
+readme = "../README.md"
+categories = ["database-implementations", "no-std"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+blake3 = { workspace = true }
+
+[dev-dependencies]
+proptest = { version = "1.5", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

@@ -20,6 +20,7 @@ members = [
     "citadel_negotiation",
     "citadel_phrase",
     "citadel_link",
+    "citadel_kv",
     "example-library",
 ]
 

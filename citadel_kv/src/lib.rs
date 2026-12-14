@@ -1,0 +1,34 @@
+//! # citadel_kv
+//!
+//! A single-file, log-structured record store (two slot files, Bitcask-style) whose core is pure
+//! `no_std` + `alloc` logic. Every byte of I/O goes through [`BlockIo`], so the encoding, the
+//! index, recovery and the compaction policy never perform I/O themselves.
+//!
+//! A write appends one checksummed frame holding a whole [`Batch`] and flushes it: the cost is the
+//! size of the records written, never the size of the store, and a batch is applied entirely or
+//! not at all. A crash leaves at most a torn tail, which [`Store::open`] detects and truncates.
+//! Compaction rewrites the live records into the other slot and switches only once the new slot is
+//! durable, so a crash during it leaves the old slot in force.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod batch;
+pub mod codec;
+mod compact;
+mod error;
+mod index;
+mod io;
+mod mem_io;
+mod policy;
+pub mod recovery;
+mod store;
+
+pub use batch::{Batch, Op};
+pub use error::{Error, IoError};
+pub use io::BlockIo;
+pub use mem_io::MemIo;
+pub use policy::CompactionPolicy;
+pub use store::{OpenReport, Stats, Store};
