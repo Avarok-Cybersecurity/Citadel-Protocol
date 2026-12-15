@@ -106,14 +106,34 @@ pub(crate) async fn open_direct_path(stage: DirectStage) -> Result<DirectPath, S
     let (listener, _) =
         p2p_listener_from_socket(socket, liveness, local_addr).at(StageFailure::LocalSocket)?;
     log::trace!(target: "citadel", "Non-initiator: listener created (socket reused) on {:?}, signaling ready", local_addr);
-    direct_ready.sync().await.at(StageFailure::Signalling)?;
-    let stream = accept_one(listener).await?;
+    let ready = async { direct_ready.sync().await.at(StageFailure::Signalling) };
+    let stream = accept_while_signalling(listener, ready).await?;
     Ok(DirectPath {
         stream,
         addr,
         from_listener: true,
         punch,
     })
+}
+
+/// Accepts the dialler's connection while `ready` tells it the listener is up.
+///
+/// Concurrently, not in turn: QUIC answers a handshake only once the listener accepts it, and
+/// the signal (a netbeam sync) returns only after a start delay of half the relay's round trip
+/// plus up to a second. Accepting after it stalled the dialler by that much again; on a slow
+/// relay the upgrade overran a call's wait for its UDP channel. A connection accepted before
+/// the delay ends needs nothing more from the signal, whose ready message is already sent.
+pub(crate) async fn accept_while_signalling(
+    listener: GenericNetworkListener,
+    ready: impl std::future::Future<Output = Result<(), StageError>>,
+) -> Result<GenericNetworkStream, StageError> {
+    let accept = std::pin::pin!(accept_one(listener));
+    let ready = std::pin::pin!(ready);
+    match futures::future::select(ready, accept).await {
+        futures::future::Either::Left((Ok(()), accept)) => accept.await,
+        futures::future::Either::Left((Err(err), _)) => Err(err),
+        futures::future::Either::Right((accepted, _)) => accepted,
+    }
 }
 
 /// Accepts the one QUIC connection a P2P listener on a punched or relayed socket waits for.
@@ -138,3 +158,7 @@ pub(crate) async fn accept_one(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "direct_tests.rs"]
+mod tests;
