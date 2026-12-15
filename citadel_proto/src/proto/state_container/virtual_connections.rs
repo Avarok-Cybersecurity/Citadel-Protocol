@@ -327,6 +327,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             Some(rekey_tx),
             is_active.clone(),
             crate::proto::session_unsent::report_handed_back(self.kernel_tx.clone()),
+            crate::proto::send_credit::perfect_queue_window(),
         );
 
         // This will automatically take inbound messages, order them, and forward them to the ratchet manager for processing

@@ -13,7 +13,7 @@
 
 use crate::error::NetworkError;
 use crate::proto::session::UserMessage;
-use citadel_crypt::messaging::MessengerLayerOrderedMessage;
+use citadel_crypt::messaging::{MessengerLayerOrderedMessage, QueueWindow};
 use citadel_crypt::ratchets::ratchet_manager::RatchetMessage;
 use citadel_io::tokio::sync::mpsc::UnboundedSender;
 use futures::task::{AtomicWaker, Context, Poll};
@@ -81,13 +81,27 @@ impl SendCredit {
     }
 }
 
+/// The bytes a user message weighs, against the send credit and in a Perfect-mode queue alike.
+fn user_weight(message: &UserMessage) -> usize {
+    message.packet.len()
+}
+
+/// A Perfect-mode messenger's queue holds at most what the send credit lets a BestEffort sender
+/// get ahead by: a send that finds it full waits for the queue's drainer.
+pub(crate) fn perfect_queue_window() -> QueueWindow<UserMessage> {
+    QueueWindow {
+        bytes: SEND_CREDIT_BYTES,
+        weight: user_weight,
+    }
+}
+
 /// The bytes `message` charges against its connection's credit: what it carries.
 pub(crate) fn weight(message: &RatchetOut) -> usize {
     let user = |attached: &Option<MessengerLayerOrderedMessage<UserMessage>>| {
-        attached.as_ref().map_or(0, |m| m.message.packet.len())
+        attached.as_ref().map_or(0, |m| user_weight(&m.message))
     };
     match message {
-        RatchetMessage::JustMessage(m) => m.message.packet.len(),
+        RatchetMessage::JustMessage(m) => user_weight(&m.message),
         RatchetMessage::AliceToBob {
             payload,
             attached_payload,

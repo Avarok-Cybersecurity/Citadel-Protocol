@@ -10,7 +10,9 @@
 //! lets the kernel futures be `Send` so we can run them on a multi-thread runtime).
 //!
 //! Run: `cargo bench -p citadel_sdk --features localhost-testing,multi-threaded --bench macro_throughput`
-//! Env overrides: `BENCH_MSGS` (throughput message count), `BENCH_LAT_ROUNDS` (latency ping-pongs).
+//! Env overrides: `BENCH_MSGS` (throughput message count), `BENCH_LAT_ROUNDS` (latency ping-pongs),
+//! `BENCH_ONLY` (run only the configs whose name contains it, e.g. `perfect`, so a process's memory
+//! is one config's).
 
 // Opt-in mimalloc global allocator (run with `--features mimalloc` to measure its effect under the
 // bench's multi-session allocation load). A bench binary is the correct place for #[global_allocator]
@@ -307,8 +309,12 @@ mod imp {
             .enable_all()
             .build()
             .unwrap();
+        let only = std::env::var("BENCH_ONLY").ok();
         let mut reports = Vec::new();
-        for cfg in CONFIGS {
+        for cfg in CONFIGS
+            .iter()
+            .filter(|cfg| only.as_deref().is_none_or(|only| cfg.name.contains(only)))
+        {
             mark!("=== config: {} ===", cfg.name);
             reports.push(rt.block_on(run_config(cfg, msgs, lat_rounds)));
             mark!("=== config done: {} ===", cfg.name);
