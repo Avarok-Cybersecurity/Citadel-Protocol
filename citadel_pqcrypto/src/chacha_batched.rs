@@ -5,9 +5,11 @@
 //! keystream block they are asked for, and the `cipher` wrapper asks for blocks one at a time below
 //! a batch: the Poly1305 key (block 0), the whole blocks short of a batch, and the final partial
 //! block each cost a batch. chacha20poly1305 0.11 hits all three on every packet; a 256 B seal on
-//! NEON computed 40 blocks to use 5. Drawing whole batches computes each block once. The bytes are
-//! RFC 8439's, unchanged.
+//! NEON computed 40 blocks to use 5. Drawing whole batches computes each block once. Where the
+//! backend computes one block per call (wasm, and any target without a SIMD backend) nothing is
+//! wasted, and chacha20poly1305 seals as before. The bytes are RFC 8439's, unchanged.
 use chacha20::cipher::{KeyIvInit, StreamCipher};
+use chacha20poly1305::aead::AeadInOut;
 use poly1305::universal_hash::{KeyInit, UniversalHash};
 use poly1305::Poly1305;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -84,9 +86,11 @@ impl Keystream {
 
     /// XORs the keystream from block 1 onwards into `buf`, never asking for less than a batch.
     fn apply(mut self, buf: &mut [u8]) {
-        let head = buf.len().min(BATCH - BLOCK);
-        let (head, rest) = buf.split_at_mut(head);
-        xor(head, &self.first[BLOCK..]);
+        // The first batch's message blocks cover the head (the XOR stops at the shorter).
+        xor(buf, &self.first[BLOCK..]);
+        let Some(rest) = buf.get_mut(BATCH - BLOCK..) else {
+            return;
+        };
         let whole = rest.len() - rest.len() % BATCH;
         let (batches, tail) = rest.split_at_mut(whole);
         self.cipher.apply_keystream(batches);
@@ -116,6 +120,13 @@ fn absorb(mut mac: Poly1305, ad: &[u8], ciphertext: &[u8]) -> Poly1305 {
     mac
 }
 
+/// Where chacha20 computes one block per call (its portable backend: wasm and the rest), nothing
+/// is wasted and chacha20poly1305 itself is the cheaper composition: batching buys nothing there.
+fn single_block(key: &chacha20::Key) -> chacha20poly1305::ChaCha20Poly1305 {
+    use chacha20poly1305::KeyInit;
+    chacha20poly1305::ChaCha20Poly1305::new(key)
+}
+
 fn within_counter(len: usize) -> Result<(), Rejected> {
     if len / BLOCK >= MAX_MESSAGE_BLOCKS {
         Err(Rejected)
@@ -136,6 +147,11 @@ impl ChaCha20Poly1305Batched {
         ad: &[u8],
         buf: &mut [u8],
     ) -> Result<poly1305::Tag, Rejected> {
+        if PAR_BLOCKS == 1 {
+            return single_block(&self.key)
+                .encrypt_inout_detached(nonce, ad, buf.into())
+                .map_err(|_| Rejected);
+        }
         within_counter(buf.len())?;
         let keystream = Keystream::new(&self.key, nonce);
         let mac = keystream.mac()?;
@@ -152,6 +168,11 @@ impl ChaCha20Poly1305Batched {
         buf: &mut [u8],
         tag: &poly1305::Tag,
     ) -> Result<(), Rejected> {
+        if PAR_BLOCKS == 1 {
+            return single_block(&self.key)
+                .decrypt_inout_detached(nonce, ad, buf.into(), tag)
+                .map_err(|_| Rejected);
+        }
         within_counter(buf.len())?;
         let keystream = Keystream::new(&self.key, nonce);
         absorb(keystream.mac()?, ad, buf)
