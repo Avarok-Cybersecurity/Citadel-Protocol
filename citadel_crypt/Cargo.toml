@@ -85,6 +85,14 @@ doctest = false
 name = "crypto_hot_path"
 harness = false
 
+[[bench]]
+name = "signature_prepared"
+harness = false
+
+[[bench]]
+name = "sec_buffer"
+harness = false
+
 # Citadel UDP media crypto (protect/validate, 64 B header + 1150 B payload) vs SRTP AEAD-AES-128-GCM.
 [[bench]]
 name = "udp_media_vs_srtp"

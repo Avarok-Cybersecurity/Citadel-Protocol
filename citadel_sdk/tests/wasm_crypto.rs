@@ -192,3 +192,14 @@ async fn scramble_and_reassemble() {
     }
     assert_eq!(out, plaintext);
 }
+
+/// A browser node proposes ChaCha20-Poly1305 when its application names no cipher: wasm32 has no
+/// AES instructions, so AES-256-GCM runs in software there, several times slower.
+#[wasm_bindgen_test]
+fn a_browser_node_proposes_chacha_by_default() {
+    let settings = SessionSecuritySettingsBuilder::default().build().unwrap();
+    assert_eq!(
+        settings.crypto_params.encryption_algorithm,
+        EncryptionAlgorithm::ChaCha20Poly_1305
+    );
+}
