@@ -36,6 +36,10 @@ libc = { workspace = true }
 [target.'cfg(target_family = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_SystemInformation"] }
 
+[dev-dependencies]
+# A self-describing format, to check `SecBuffer`'s serde form against `BytesMut`'s.
+serde_json = { workspace = true, features = ["std"] }
+
 [features]
 typescript = ["ts-rs"]
 

@@ -1063,6 +1063,7 @@ dependencies = [
  "log",
  "packed_struct",
  "serde",
+ "serde_json",
  "sha3",
  "strum",
  "strum_macros",
