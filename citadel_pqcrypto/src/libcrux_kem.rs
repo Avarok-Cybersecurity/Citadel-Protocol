@@ -174,7 +174,7 @@ pub fn encrypt_pke(
 
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&dem_nonce),
+            &Nonce::from(dem_nonce),
             Payload {
                 msg: plaintext,
                 aad: &[],
@@ -207,9 +207,11 @@ pub fn decrypt_pke(
     let cipher = Aes256Gcm::new_from_slice(&shared_secret)
         .map_err(|err| Error::generic(format!("KEM-DEM key setup failed: {err:?}")))?;
 
+    let dem_nonce = Nonce::try_from(dem_nonce)
+        .map_err(|_| Error::generic("KEM-DEM nonce has the wrong length"))?;
     cipher
         .decrypt(
-            Nonce::from_slice(dem_nonce),
+            &dem_nonce,
             Payload {
                 msg: sealed,
                 aad: &[],

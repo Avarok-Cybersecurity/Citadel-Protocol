@@ -46,7 +46,7 @@
 //! // Now both parties can communicate securely
 //! ```
 
-use crate::bytes_in_place::{EzBuffer, InPlaceBuffer};
+use crate::bytes_in_place::EzBuffer;
 use crate::constructor_opts::{ConstructorOpts, RecursiveChain};
 use crate::encryption::AeadModule;
 use crate::export::keys_to_aead_store;
@@ -75,6 +75,11 @@ pub mod prelude {
 }
 
 pub mod bytes_in_place;
+
+/// The symmetric AEAD layers
+pub mod symmetric;
+
+mod basic_modules;
 
 /// For handling serialization/deserialization
 pub mod export;
@@ -690,13 +695,10 @@ impl PostQuantumContainer {
 
         // next, push the ARA-generated PID
         payload.put_u64(self.anti_replay_attack.get_next_pid());
-        let payload_len = payload.len();
 
-        let mut in_place_payload = InPlaceBuffer::new(&mut payload, 0..payload_len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_encryption_key() {
             symmetric_key
-                .encrypt_in_place(nonce, header.subset(0..header_len), &mut in_place_payload)
+                .encrypt_in_place(nonce, header.subset(0..header_len), &mut payload)
                 .map_err(|_| Error::encryption_failure())?;
             header.unsplit(payload);
             Ok(())
@@ -714,13 +716,9 @@ impl PostQuantumContainer {
     ) -> Result<(), Error> {
         let nonce = nonce.as_ref();
         let header = header.as_ref();
-        let payload_len = payload.len();
-
-        let mut in_place_payload = InPlaceBuffer::new(payload, 0..payload_len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_decryption_key() {
             symmetric_key
-                .decrypt_in_place(nonce, header, &mut in_place_payload)
+                .decrypt_in_place(nonce, header, payload)
                 .and_then(|_| {
                     // get the last 8 bytes of the payload
                     let end_idx = payload.len();
@@ -760,12 +758,9 @@ impl PostQuantumContainer {
         nonce: R,
     ) -> Result<(), Error> {
         let nonce = nonce.as_ref();
-        let len = buf.len();
-        let mut in_place = InPlaceBuffer::new(buf, 0..len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_encryption_key() {
             symmetric_key
-                .encrypt_in_place(nonce, aad, &mut in_place)
+                .encrypt_in_place(nonce, aad, buf)
                 .map_err(|_| Error::encryption_failure())
         } else {
             Err(Error::shared_secret_not_loaded())
@@ -783,12 +778,9 @@ impl PostQuantumContainer {
         nonce: R,
     ) -> Result<(), Error> {
         let nonce = nonce.as_ref();
-        let len = buf.len();
-        let mut in_place = InPlaceBuffer::new(buf, 0..len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_decryption_key() {
             symmetric_key
-                .decrypt_in_place(nonce, aad, &mut in_place)
+                .decrypt_in_place(nonce, aad, buf)
                 .map_err(|_| Error::decryption_failure())
         } else {
             Err(Error::shared_secret_not_loaded())
@@ -1313,77 +1305,6 @@ impl EncryptionAlgorithmExt for EncryptionAlgorithm {
             Self::MlKemHybrid => None,
         }
     }
-}
-
-#[macro_export]
-macro_rules! impl_basic_aead_module {
-    ($val:ty, $nonce_len:expr) => {
-        impl AeadModule for $val {
-            fn encrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // Take only the required nonce length, handling cases where provided nonce is longer
-                let nonce_slice = if nonce.len() >= $nonce_len {
-                    &nonce[..$nonce_len]
-                } else {
-                    return Err(citadel_io::error!(citadel_io::ErrorCode::NonceTooShort));
-                };
-
-                self.aead
-                    .encrypt_in_place(GenericArray::from_slice(nonce_slice), ad, input)
-                    .map_err(|err| {
-                        log::error!(target: "citadel", "AEAD encrypt_in_place failed: {:?}", err);
-                        Error::encryption_failure()
-                    })
-            }
-
-            fn decrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // Take only the required nonce length, handling cases where provided nonce is longer
-                let nonce_slice = if nonce.len() >= $nonce_len {
-                    &nonce[..$nonce_len]
-                } else {
-                    return Err(citadel_io::error!(citadel_io::ErrorCode::NonceTooShort));
-                };
-
-                self.aead
-                    .decrypt_in_place(GenericArray::from_slice(nonce_slice), ad, input)
-                    .map_err(|err| {
-                        log::error!(target: "citadel", "AEAD decrypt_in_place failed: {:?}", err);
-                        Error::encryption_failure()
-                    })
-            }
-
-            fn local_user_encrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // For non-Kyber algorithms, local encryption is just regular encryption
-                // Only KyberModule should use the special PKE-based local encryption
-                self.encrypt_in_place(nonce, ad, input)
-            }
-
-            fn local_user_decrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // For non-Kyber algorithms, local decryption is just regular decryption
-                // Only KyberModule should use the special PKE-based local decryption
-                self.decrypt_in_place(nonce, ad, input)
-            }
-        }
-    };
 }
 
 #[cfg(test)]

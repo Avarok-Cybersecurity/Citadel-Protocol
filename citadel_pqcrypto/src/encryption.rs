@@ -36,7 +36,7 @@
 //! - Local-user encryption provides endpoint privacy
 //! - Post-quantum algorithms are used for future-proofing
 
-use aes_gcm::aead::Buffer;
+use crate::bytes_in_place::{AeadBuffer, SuffixBuffer};
 use citadel_types::errors::Error;
 
 pub trait AeadModule: Send + Sync {
@@ -49,14 +49,31 @@ pub trait AeadModule: Send + Sync {
         &self,
         nonce: &[u8],
         ad: &[u8],
-        input: &mut dyn Buffer,
+        input: &mut dyn AeadBuffer,
     ) -> Result<(), Error>;
     fn decrypt_in_place(
         &self,
         nonce: &[u8],
         ad: &[u8],
-        input: &mut dyn Buffer,
+        input: &mut dyn AeadBuffer,
     ) -> Result<(), Error>;
+    /// Seals `buf[header_len..]` in place, authenticating `buf[..header_len]`, and appends what
+    /// the cipher adds. Ciphers that seal a slice in place do it without copying the header.
+    fn seal_after_header(
+        &self,
+        nonce: &[u8],
+        header_len: usize,
+        buf: &mut dyn AeadBuffer,
+    ) -> Result<(), Error> {
+        let header = buf
+            .as_ref()
+            .get(..header_len)
+            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?
+            .to_vec();
+        let mut payload = SuffixBuffer::new(buf, header_len)
+            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
+        self.encrypt_in_place(nonce, &header, &mut payload)
+    }
     fn decrypt(&self, nonce: &[u8], input: &[u8]) -> Result<Vec<u8>, Error> {
         let mut ret = Vec::from(input);
         self.decrypt_in_place(nonce, &[], &mut ret)?;
@@ -68,13 +85,13 @@ pub trait AeadModule: Send + Sync {
         &self,
         nonce: &[u8],
         ad: &[u8],
-        input: &mut dyn Buffer,
+        input: &mut dyn AeadBuffer,
     ) -> Result<(), Error>;
     fn local_user_decrypt_in_place(
         &self,
         nonce: &[u8],
         ad: &[u8],
-        input: &mut dyn Buffer,
+        input: &mut dyn AeadBuffer,
     ) -> Result<(), Error>;
 
     fn local_user_decrypt(&self, nonce: &[u8], input: &[u8]) -> Result<Vec<u8>, Error> {
@@ -90,63 +107,12 @@ pub trait AeadModule: Send + Sync {
     }
 }
 
-pub mod aes_impl {
-    use crate::encryption::AeadModule;
-    use crate::PostQuantumMetaKex;
-    use aes_gcm::aead::generic_array::GenericArray;
-    use aes_gcm::aead::{AeadInPlace, Buffer};
-    use aes_gcm::Aes256Gcm;
-    use citadel_types::errors::Error;
-
-    pub struct AesModule {
-        pub aead: Aes256Gcm,
-        pub kex: PostQuantumMetaKex,
-    }
-
-    crate::impl_basic_aead_module!(AesModule, citadel_types::crypto::AES_GCM_NONCE_LENGTH_BYTES);
-}
-
-pub mod chacha_impl {
-    use crate::encryption::AeadModule;
-    use crate::PostQuantumMetaKex;
-    use aes_gcm::aead::Buffer;
-    use chacha20poly1305::aead::generic_array::GenericArray;
-    use chacha20poly1305::aead::AeadInPlace;
-    use chacha20poly1305::ChaCha20Poly1305;
-    use citadel_types::errors::Error;
-
-    pub struct ChaChaModule {
-        pub aead: ChaCha20Poly1305,
-        pub kex: PostQuantumMetaKex,
-    }
-
-    crate::impl_basic_aead_module!(
-        ChaChaModule,
-        citadel_types::crypto::CHA_CHA_NONCE_LENGTH_BYTES
-    );
-}
-
-pub mod ascon_impl {
-    use crate::encryption::AeadModule;
-    use crate::PostQuantumMetaKex;
-    use aes_gcm::aead::Buffer;
-    use ascon_aead::Ascon80pq;
-    use chacha20poly1305::aead::generic_array::GenericArray;
-    use chacha20poly1305::aead::AeadInPlace;
-    use citadel_types::errors::Error;
-
-    pub struct AsconModule {
-        pub aead: Ascon80pq,
-        pub kex: PostQuantumMetaKex,
-    }
-
-    crate::impl_basic_aead_module!(AsconModule, citadel_types::crypto::ASCON_NONCE_LENGTH_BYTES);
-}
+pub use crate::basic_modules::{aes_impl, ascon_impl, chacha_impl};
 
 pub mod kyber_module {
+    use crate::bytes_in_place::AeadBuffer;
     use crate::wire::ScramCryptDictionary;
     use crate::{AeadModule, PostQuantumMetaKex, PostQuantumMetaSig};
-    use aes_gcm::aead::Buffer;
     use citadel_types::crypto::{KemAlgorithm, SigAlgorithm};
     use citadel_types::errors::Error;
 
@@ -165,11 +131,11 @@ pub mod kyber_module {
             &self,
             nonce: &[u8],
             ad: &[u8],
-            input: &mut dyn Buffer,
+            input: &mut dyn AeadBuffer,
         ) -> Result<(), Error> {
             // New flow: encrypt first, then sign the entire encrypted packet
 
-            log::trace!(target: "citadel", "KyberModule::encrypt_in_place: nonce len = {}, ad len = {}, input len = {}", nonce.len(), ad.len(), input.len());
+            log::trace!(target: "citadel", "KyberModule::encrypt_in_place: nonce len = {}, ad len = {}, input len = {}", nonce.len(), ad.len(), input.len_bytes());
 
             // encrypt the data using the remote's public key
             let remote_public_key = self
@@ -196,12 +162,10 @@ pub mod kyber_module {
             )?;
 
             // Append the signature and its length at the very end
-            input
-                .extend_from_slice(signature.as_slice())
-                .map_err(|err| Error::generic(err.to_string()))?;
+            input.append(signature.as_slice())?;
             encode_length_be_bytes(signature.as_slice().len(), input)?;
 
-            log::trace!(target: "citadel", "KyberModule::encrypt_in_place: after signature, final len = {}", input.len());
+            log::trace!(target: "citadel", "KyberModule::encrypt_in_place: after signature, final len = {}", input.len_bytes());
 
             Ok(())
         }
@@ -210,7 +174,7 @@ pub mod kyber_module {
             &self,
             nonce: &[u8],
             ad: &[u8],
-            input: &mut dyn Buffer,
+            input: &mut dyn AeadBuffer,
         ) -> Result<(), Error> {
             let sig_remote_pk = self
                 .sig
@@ -228,15 +192,15 @@ pub mod kyber_module {
             // Get the signature from the end
             let signature_len = decode_length(input)?;
 
-            if signature_len > input.len() {
+            if signature_len > input.len_bytes() {
                 return Err(citadel_io::error!(
                     citadel_io::ErrorCode::InvalidSignatureLength,
                     signature_len,
-                    input.len()
+                    input.len_bytes()
                 ));
             }
 
-            let split_pt = input.len().saturating_sub(signature_len);
+            let split_pt = input.len_bytes().saturating_sub(signature_len);
             let (encrypted_data, signature_bytes) = input.as_ref().split_at(split_pt);
 
             // Verify signature of the encrypted packet
@@ -249,7 +213,7 @@ pub mod kyber_module {
             )?;
 
             // Remove the signature from the buffer
-            input.truncate(split_pt);
+            input.truncate_to(split_pt);
 
             // Now decrypt the data
             core_kyber_otp_decrypt(
@@ -268,7 +232,7 @@ pub mod kyber_module {
             &self,
             nonce: &[u8],
             ad: &[u8],
-            input: &mut dyn Buffer,
+            input: &mut dyn AeadBuffer,
         ) -> Result<(), Error> {
             // Pass the full nonce to the AES module for local encryption
             // The AES module will handle nonce slicing internally in core_kyber_otp_encrypt
@@ -280,7 +244,7 @@ pub mod kyber_module {
             &self,
             nonce: &[u8],
             ad: &[u8],
-            input: &mut dyn Buffer,
+            input: &mut dyn AeadBuffer,
         ) -> Result<(), Error> {
             // Pass the full nonce to the AES module for local decryption
             // The AES module will handle nonce slicing internally in core_kyber_otp_decrypt
@@ -351,15 +315,14 @@ pub mod kyber_module {
         crate::libcrux_kem::decrypt_pke(kem_alg, local_sk.as_ref(), ciphertext.as_ref())
     }
 
-    fn encode_length_be_bytes(len: usize, buf: &mut dyn Buffer) -> Result<(), Error> {
+    fn encode_length_be_bytes(len: usize, buf: &mut dyn AeadBuffer) -> Result<(), Error> {
         let bytes_be = (len as u64).to_be_bytes();
-        buf.extend_from_slice(&bytes_be as &[u8])
-            .map_err(|err| Error::generic(err.to_string()))?;
+        buf.append(&bytes_be as &[u8])?;
         Ok(())
     }
 
-    fn decode_length(input: &mut dyn Buffer) -> Result<usize, Error> {
-        let total_len = input.len();
+    fn decode_length(input: &mut dyn AeadBuffer) -> Result<usize, Error> {
+        let total_len = input.len_bytes();
         let starting_pos = total_len.saturating_sub(8);
         let len_be_bytes = &input.as_ref()[starting_pos..];
 
@@ -384,7 +347,7 @@ pub mod kyber_module {
         }
 
         // now, truncate
-        input.truncate(starting_pos);
+        input.truncate_to(starting_pos);
 
         Ok(object_len)
     }
@@ -395,13 +358,13 @@ pub mod kyber_module {
         kem_alg: KemAlgorithm,
         nonce: &[u8],
         ad: &[u8],
-        input: &mut dyn Buffer,
+        input: &mut dyn AeadBuffer,
     ) -> Result<(), Error> {
         // Use only the first 12 bytes of nonce for AES-GCM
         let cipher_nonce = crate::transfer_check::aes_gcm_nonce(nonce)?;
         symmetric_cipher.encrypt_in_place(cipher_nonce, ad, input)?;
 
-        let pre_scramble_len = input.len();
+        let pre_scramble_len = input.len_bytes();
         // scramble the AES GCM encrypted ciphertext
         // use N=32 bytes to ensure that we get only a single output ciphertext block from kyber (~1100 bytes)
         let scram_crypt_dict = ScramCryptDictionary::<SCRAMBLE_BLOCK_LEN>::new().unwrap();
@@ -414,15 +377,11 @@ pub mod kyber_module {
             bincode::serialize(&scram_crypt_dict).map_err(|err| Error::generic(err.to_string()))?;
 
         let encrypted_scramble_dict = encrypt_pke(kem_alg, public_key, scram_crypt_ser, nonce)?;
-        input
-            .extend_from_slice(encrypted_scramble_dict.as_slice())
-            .map_err(|err| Error::generic(err.to_string()))?;
+        input.append(encrypted_scramble_dict.as_slice())?;
         encode_length_be_bytes(encrypted_scramble_dict.len(), input)?;
 
         let sha = sha3_256(input.as_ref());
-        input
-            .extend_from_slice(&sha)
-            .map_err(|err| Error::generic(err.to_string()))?;
+        input.append(&sha)?;
         Ok(())
     }
 
@@ -432,11 +391,11 @@ pub mod kyber_module {
         kem_alg: KemAlgorithm,
         nonce: &[u8],
         ad: &[u8],
-        input: &mut dyn Buffer,
+        input: &mut dyn AeadBuffer,
     ) -> Result<(), Error> {
         let (ciphertext, sha_required) = input
             .as_ref()
-            .split_at(input.len().saturating_sub(CHECKSUM_LEN));
+            .split_at(input.len_bytes().saturating_sub(CHECKSUM_LEN));
         let sha_ciphertext = sha3_256(ciphertext);
         if sha_ciphertext != sha_required {
             return Err(citadel_io::error!(
@@ -446,10 +405,12 @@ pub mod kyber_module {
             ));
         }
 
-        input.truncate(input.len().saturating_sub(CHECKSUM_LEN));
+        input.truncate_to(input.len_bytes().saturating_sub(CHECKSUM_LEN));
 
         let encrypted_scramble_dict_len = decode_length(input)?;
-        let split_pt = input.len().saturating_sub(encrypted_scramble_dict_len);
+        let split_pt = input
+            .len_bytes()
+            .saturating_sub(encrypted_scramble_dict_len);
         let (_, encrypted_scramble_dict) = input.as_ref().split_at(split_pt);
         crate::transfer_check::check_pke_ciphertext(
             kem_alg,
@@ -461,14 +422,16 @@ pub mod kyber_module {
             citadel_io::decode::deserialize(&decrypted_scramble_dict)
                 .map_err(|err| Error::generic(err.to_string()))?;
         // remove the encrypted scramble data from the input buf
-        let truncate_point = input.len().saturating_sub(encrypted_scramble_dict_len);
-        input.truncate(truncate_point);
+        let truncate_point = input
+            .len_bytes()
+            .saturating_sub(encrypted_scramble_dict_len);
+        input.truncate_to(truncate_point);
         // get the pre-scramble length
         let pre_scramble_length = decode_length(input)?;
         // descramble
         scram_crypt_dict.descramble_in_place(input)?;
         // truncate
-        input.truncate(pre_scramble_length);
+        input.truncate_to(pre_scramble_length);
         // with the AES-GCM encrypted ciphertext descrambled, now, decrypt it
         // Use only the first 12 bytes of nonce for AES-GCM
         let cipher_nonce = crate::transfer_check::aes_gcm_nonce(nonce)?;

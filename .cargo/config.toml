@@ -9,11 +9,11 @@ git-fetch-with-cli = true
 [http]
 multiplexing = false
 
-# Enable ARMv8 hardware AES (FEAT_AES) for the RustCrypto `aes` crate on aarch64. The 0.8.x
-# `aes` crate gates its aarch64 hardware backend behind `--cfg aes_armv8` (x86-64 AES-NI is
-# already runtime-detected and needs nothing here). Measured: AES-GCM per-message protect
-# 2.33us -> 0.80us (-65%) on Apple Silicon; also speeds the file-scramble path. Safe for
-# application-class aarch64 (Apple Silicon, AWS Graviton, modern ARM servers all have FEAT_AES).
+# The message path no longer needs this: citadel_pqcrypto is on aes-gcm 0.11, whose aes 0.9 and
+# polyval 0.7 detect FEAT_AES and PMULL at run time, in every consumer build, with no flags. Only
+# the remaining aes 0.8 users read it (authenticator's CTAP PIN protocol, and the webrtc-srtp
+# reference arm of the udp_media_vs_srtp bench, which it keeps a like-for-like comparison).
+# Cargo reads this file only for builds run inside this repository, never from a dependency.
 [target.'cfg(target_arch = "aarch64")']
 rustflags = ["--cfg", "aes_armv8"]
 
