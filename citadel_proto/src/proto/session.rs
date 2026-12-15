@@ -1194,13 +1194,16 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 .write_packet(packet, &header_obfuscator)
                 .await
                 .map_err(to_net_err)?;
-            // Drain a bounded burst of already-queued packets before a single flush, to
-            // batch writes the way the old `forward`-into-codec path did.
+            // Drain a bounded burst of already-queued packets before a single flush: the
+            // writer stages the burst and writes it to the socket once, at the flush.
             let mut burst = 0usize;
             while burst < OUTBOUND_FLUSH_BURST {
                 match rx.next().now_or_never() {
                     Some(Some(next)) => {
                         if fenced(&next) {
+                            // The frames of this burst taken before the fence go out, as they
+                            // did when each frame was written as it was taken.
+                            let _ = writer.flush().await;
                             return std::future::pending().await;
                         }
                         meter.sent(&next);
