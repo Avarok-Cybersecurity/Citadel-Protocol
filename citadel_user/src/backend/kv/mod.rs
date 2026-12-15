@@ -30,5 +30,9 @@ for_the_file_backend! {
     mod verify;
     pub(crate) use accounts::KvAccounts;
     #[cfg(test)]
+    mod records_refusal_tests;
+    #[cfg(test)]
+    mod records_shapes_tests;
+    #[cfg(test)]
     mod records_tests;
 }
