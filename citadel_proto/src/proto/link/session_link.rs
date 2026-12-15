@@ -8,6 +8,7 @@ use crate::proto::misc::platform_ops::PlatformOps;
 use citadel_io::tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use citadel_io::tokio::sync::Notify;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// A session's side of the swap: where a server's reattach hands it a new stream, how a client
 /// dials one, and the attempt counter every reattach proof binds.
@@ -20,7 +21,7 @@ pub(crate) struct SessionLink<T: PlatformOps> {
     /// Ends the stream the session runs on as though it dropped ([`SessionLink::repath`]).
     pub(super) repath: Notify,
     /// A managed session's journal and count (`super::journal`); `None` on a legacy node.
-    ledger: Option<LinkLedger>,
+    ledger: Option<Arc<LinkLedger>>,
 }
 
 impl<T: PlatformOps> SessionLink<T> {
@@ -32,12 +33,17 @@ impl<T: PlatformOps> SessionLink<T> {
             attempts: AtomicU64::new(0),
             dial,
             repath: Notify::new(),
-            ledger,
+            ledger: ledger.map(Arc::new),
         }
     }
 
     pub(crate) fn ledger(&self) -> Option<&LinkLedger> {
-        self.ledger.as_ref()
+        self.ledger.as_deref()
+    }
+
+    /// The ledger, for a writer that runs on its own task.
+    pub(crate) fn ledger_handle(&self) -> Option<Arc<LinkLedger>> {
+        self.ledger.clone()
     }
 
     /// Server side: hands the session the stream its client reattached over. `false` once the

@@ -261,7 +261,7 @@ mod native {
     }
 
     #[allow(dead_code)]
-    #[cfg(feature = "localhost-testing")]
+    #[cfg(any(feature = "localhost-testing", feature = "bench-harness"))]
     pub fn server_info_reactive<'a, F, Fut, R: Ratchet>(
         f: F,
         opts: impl FnOnce(&mut NodeBuilder<R>),
@@ -277,7 +277,7 @@ mod native {
     }
 
     #[allow(dead_code)]
-    #[cfg(not(feature = "localhost-testing"))]
+    #[cfg(not(any(feature = "localhost-testing", feature = "bench-harness")))]
     pub fn server_info_reactive<
         'a,
         F: Fn(CitadelClientServerConnection<R>) -> Fut + Send + Sync + 'a,
@@ -288,7 +288,7 @@ mod native {
         _opts: impl FnOnce(&mut NodeBuilder<R>),
     ) -> (NodeFuture<'a, Box<dyn NetKernel<R> + 'a>>, SocketAddr) {
         panic!(
-            "Function server_info_reactive is not available without the localhost-testing feature"
+            "Function server_info_reactive is not available without the localhost-testing or bench-harness feature"
         );
     }
 }
@@ -301,9 +301,14 @@ pub use native::*;
 mod clock;
 #[path = "test_common_link_mode.rs"]
 mod link_mode;
+#[cfg(not(target_family = "wasm"))]
+#[path = "test_common_stun.rs"]
+mod stun;
 #[cfg(all(feature = "localhost-testing", not(target_family = "wasm")))]
 pub use clock::{managed, server_on, ManualClock};
 pub use link_mode::{link_mode, LINK_MODE_ENV};
+#[cfg(not(target_family = "wasm"))]
+pub use stun::answer_stun;
 
 #[cfg(feature = "localhost-testing")]
 pub async fn wait_for_peers() {

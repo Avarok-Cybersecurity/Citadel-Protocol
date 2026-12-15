@@ -55,7 +55,7 @@ use crate::backend::sql_backend::SqlConnectionOptions;
 use crate::client_account::ClientNetworkAccount;
 use crate::misc::{AccountError, CNACMetadata};
 use citadel_crypt::scramble::streaming_crypt_scrambler::ObjectSource;
-use citadel_io::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use citadel_io::tokio::sync::mpsc::UnboundedSender;
 use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user;
 use citadel_types::user::MutualPeer;
@@ -124,6 +124,11 @@ pub mod stored_object;
 /// Utils for the backend trait
 #[allow(missing_docs)]
 pub mod utils;
+
+/// The groups of an object being received, in order, on their way to a backend. Bounded: whoever
+/// feeds it waits while the backend is behind, so a fast network cannot queue faster than the
+/// store writes. Its capacity is the feeder's to choose; a backend only drains it.
+pub type ObjectGroups = citadel_io::tokio::sync::mpsc::Receiver<Vec<u8>>;
 
 /// Used when constructing the account manager
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -510,7 +515,7 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
     /// Streams an object to the backend
     async fn stream_object_to_backend(
         &self,
-        source: UnboundedReceiver<Vec<u8>>,
+        source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError>;
@@ -518,7 +523,7 @@ pub trait BackendConnection<R: Ratchet, Fcm: Ratchet>: Send + Sync {
     /// holder keeps, so it takes the place of the last copy, and not of a file sent to this node.
     async fn stream_pulled_object_to_backend(
         &self,
-        source: UnboundedReceiver<Vec<u8>>,
+        source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError> {

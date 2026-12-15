@@ -41,6 +41,8 @@ use serde::Serialize;
 
 pub(crate) mod datagram_backlog;
 pub mod direct_frame_writer;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod direct_frame_writer_tests;
 pub mod dual_cell;
 pub mod dual_late_init;
 pub mod dual_rwlock;

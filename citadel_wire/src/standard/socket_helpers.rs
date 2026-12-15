@@ -171,10 +171,9 @@ async fn setup_connect(
     setup_base_socket(connect_addr, &socket, reuse)?;
     let socket = citadel_io::tokio::net::TcpSocket::from_std_stream(socket.into());
     let stream = citadel_io::time::timeout(timeout, socket.connect(connect_addr)).await??;
-    // Disable Nagle's algorithm on every outbound TCP stream. The protocol writes small framed
-    // packets and depends on low per-message latency, so write-coalescing only adds delay. This
-    // covers both plain-TCP and TLS-over-TCP (which wraps this same stream).
-    stream.set_nodelay(true)?;
+    // Every outbound TCP stream, plain or under TLS: no Nagle, and a silent path noticed in
+    // seconds (`stream_tuning`).
+    crate::stream_tuning::tune_tcp_stream(&stream)?;
     Ok(stream)
 }
 

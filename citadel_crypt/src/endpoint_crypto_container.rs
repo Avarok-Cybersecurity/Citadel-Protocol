@@ -67,7 +67,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// A container that holds the toolset as well as some boolean flags to ensure validity
 /// in tight concurrency situations. It is up to the networking protocol to ensure
@@ -333,7 +332,7 @@ impl<R: Ratchet> PeerSessionCrypto<R> {
     }
 
     pub fn get_next_object_id(&self) -> ObjectId {
-        Uuid::new_v4().as_u128().into()
+        crate::random_id::random_id().into()
     }
 
     pub fn get_next_constructor(&self) -> Option<R::Constructor> {

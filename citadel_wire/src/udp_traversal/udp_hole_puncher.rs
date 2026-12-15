@@ -38,6 +38,7 @@ use crate::udp_traversal::hole_punch_config::HolePunchConfig;
 use crate::udp_traversal::hole_punched_socket::HolePunchedUdpSocket;
 use crate::udp_traversal::linear::encrypted_config_container::HolePunchConfigContainer;
 use crate::udp_traversal::multi::DualStackUdpHolePuncher;
+use crate::udp_traversal::nat_cache::{NetworkKey, LOCAL_NAT};
 pub use crate::udp_traversal::paired_attempts::PAIRED_ATTEMPTS_HELLO;
 use crate::udp_traversal::paired_attempts::{self, AttemptCoordinator, AttemptLane};
 pub use crate::udp_traversal::punch_budget::PunchBudget;
@@ -90,7 +91,12 @@ impl<'a> UdpHolePuncher<'a> {
     ) -> Self {
         Self {
             driver: Box::pin(async move {
-                driver(conn, encrypted_config_container, &stun_servers, budget).await
+                let punched = driver(conn, encrypted_config_container, &stun_servers, budget).await;
+                if punched.is_err() {
+                    // The kept NAT may be why: the next punch identifies afresh.
+                    LOCAL_NAT.invalidate();
+                }
+                punched
             }),
         }
     }
@@ -227,7 +233,11 @@ async fn driver(
 /// the punch proceeds with an honest "unidentified" NAT carrying the real internal IP.
 async fn local_nat_type(stun_servers: StunServers) -> NatType {
     log::trace!(target: "citadel", "[driver] Identifying local NAT type...");
-    let local_nat_type = NatType::identified_or_local(NatType::identify(&stun_servers).await).await;
+    let network = NetworkKey::current(&stun_servers).await;
+    let identified = LOCAL_NAT
+        .get_or_identify(network, NatType::identify(&stun_servers))
+        .await;
+    let local_nat_type = NatType::identified_or_local(identified).await;
     log::trace!(target: "citadel", "[driver] local NAT type: {local_nat_type:?}");
     local_nat_type
 }

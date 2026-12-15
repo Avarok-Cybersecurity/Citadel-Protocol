@@ -82,6 +82,8 @@ pub(crate) mod group_log_ops;
 /// A replay group's log kept within its limits, and ranges read from it (decisions only).
 pub(crate) mod group_log_plan;
 pub mod group_mail;
+/// The order of each group's broadcasts (decisions only).
+pub(crate) mod group_order_locks;
 /// Positioning a group broadcast on the server, with its order stored first.
 pub(crate) mod group_position;
 /// Whom the server relays a group broadcast to, and whether a message is within its caps
@@ -89,7 +91,6 @@ pub mod group_relay;
 /// A replay group's log at the server: started, turned on, described and read.
 pub(crate) mod group_replay;
 pub mod group_resume;
-/// The order of each group's broadcasts (decisions only).
 pub mod group_sequencer;
 pub mod group_state_store;
 /// Mail a server hands over again reaching a client's application at most once per process run.

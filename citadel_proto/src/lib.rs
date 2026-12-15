@@ -56,7 +56,10 @@
 //!
 //! ## Feature Flags
 //!
-//! - `multi-threaded`: Enables multi-threaded support
+//! - `multi-threaded`: sessions run on a multi-threaded runtime (futures are `Send`). On by
+//!   default in `citadel_sdk`; without it a node runs single-threaded (`spawn_local` in a
+//!   `LocalSet`), as every wasm32 build does,
+//!   with or without the feature.
 //!
 //! ## Version Compatibility
 //!
@@ -87,17 +90,20 @@ use citadel_crypt::messaging::{
 };
 use citadel_crypt::ratchets::ratchet_manager::DefaultRatchetManager;
 
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 pub const fn build_tag() -> &'static str {
     "Single-Threaded"
 }
 
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 pub const fn build_tag() -> &'static str {
     "Multi-Threaded"
 }
 
-#[cfg(not(feature = "multi-threaded"))]
+// `multi-threaded` is a citadel_sdk default but inert on wasm32: every gate on it is
+// `all(feature = "multi-threaded", not(target_arch = "wasm32"))`, so a browser build that takes the
+// defaults runs single-threaded, as a browser node must.
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 #[macro_use]
 pub mod macros {
     use either::Either;
@@ -294,7 +300,7 @@ pub mod macros {
     }
 }
 
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 #[macro_use]
 pub mod macros {
     use either::Either;

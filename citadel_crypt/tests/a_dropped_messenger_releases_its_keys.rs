@@ -5,7 +5,9 @@
 //! case is the control: it shows the measurement can see a release at all.
 
 use citadel_crypt::endpoint_crypto_container::{EndpointRatchetConstructor, PeerSessionCrypto};
-use citadel_crypt::messaging::{MessengerLayerOrderedMessage, RatchetManagerMessengerLayer};
+use citadel_crypt::messaging::{
+    MessengerLayerOrderedMessage, QueueWindow, RatchetManagerMessengerLayer,
+};
 use citadel_crypt::ratchets::ratchet_manager::{
     RatchetManager, RatchetManagerSink, RatchetManagerStream,
 };
@@ -34,6 +36,14 @@ const PSKS: &[&[u8]] = &[b"psk"];
 /// 500 ms, so a released toolset is gone about 3 s after shutdown. The bound is several times
 /// that, and far below the process lifetime a held toolset lasts.
 const RELEASED_WITHIN: Duration = Duration::from_secs(10);
+
+/// These tests send at most two messages: a window with room for many never makes one wait.
+fn window() -> QueueWindow<String> {
+    QueueWindow {
+        bytes: 1024 * 1024,
+        weight: String::len,
+    }
+}
 
 /// Two connected managers, plus a `Weak` to each side's toolset.
 fn managers() -> (Mgr, Mgr, Vec<Weak<impl Sized>>) {
@@ -99,6 +109,7 @@ async fn messenger_teardown(secrecy_mode: SecrecyMode) {
             None,
             Arc::new(AtomicBool::new(true)),
             tokio::sync::mpsc::unbounded_channel().0,
+            window(),
         )
     };
     let (la, lb) = (messenger(ma), messenger(mb));
@@ -132,6 +143,7 @@ async fn a_held_messenger_ends_with_its_connection() {
         None,
         Arc::new(AtomicBool::new(true)),
         tokio::sync::mpsc::unbounded_channel().0,
+        window(),
     )
     .split();
     let _b = RatchetManagerMessengerLayer::new(
@@ -140,6 +152,7 @@ async fn a_held_messenger_ends_with_its_connection() {
         None,
         Arc::new(AtomicBool::new(true)),
         tokio::sync::mpsc::unbounded_channel().0,
+        window(),
     );
     let _ = ka.shutdown();
     let _ = kb.shutdown();
@@ -167,6 +180,7 @@ async fn a_message_queued_at_teardown_is_handed_back() {
         None,
         Arc::new(AtomicBool::new(true)),
         unsent_tx,
+        window(),
     )
     .split();
     tx.send("rides the rekey".to_string()).await.unwrap();

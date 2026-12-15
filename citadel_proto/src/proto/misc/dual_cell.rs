@@ -29,9 +29,9 @@ use crate::proto::session::SessionState;
 use bytemuck::NoUninit;
 
 pub struct DualCell<T: ContextRequirements> {
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     inner: std::rc::Rc<std::cell::Cell<T>>,
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     inner: std::sync::Arc<atomic::Atomic<T>>,
 }
 
@@ -40,11 +40,11 @@ impl<T: ContextRequirements> DualCell<T> {
     where
         T: Copy + NoUninit,
     {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             self.inner.set(new);
         }
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             let _ = self.inner.swap(new, atomic::Ordering::Relaxed);
         }
@@ -54,11 +54,11 @@ impl<T: ContextRequirements> DualCell<T> {
     where
         T: Copy + NoUninit,
     {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             self.inner.get()
         }
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             self.inner.load(atomic::Ordering::Relaxed)
         }
@@ -67,13 +67,13 @@ impl<T: ContextRequirements> DualCell<T> {
 
 impl<T: ContextRequirements> From<T> for DualCell<T> {
     fn from(inner: T) -> Self {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             Self {
                 inner: std::rc::Rc::new(std::cell::Cell::new(inner)),
             }
         }
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             Self {
                 inner: std::sync::Arc::new(atomic::Atomic::new(inner)),

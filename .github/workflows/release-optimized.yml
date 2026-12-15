@@ -1,5 +1,8 @@
 name: Release-Optimized Build (PGO + BOLT)
 
+# B7: trains and measures the e2e bench (B2-B4, built as it ships with bench-harness, never
+# localhost-testing) as plain release, PGO and PGO+BOLT. Report only: it records no history (the
+# three variants share a commit), and the nightly bench.yml run is the one compared over time.
 # NON-BLOCKING by design: this never runs on the pull_request critical path. PGO/BOLT builds are
 # expensive (two fat-LTO builds + instrumented training run), so they run on manual dispatch and a
 # weekly schedule only. It measures the PGO- and (x86-64-Linux) BOLT-optimized macro bench against
@@ -19,10 +22,17 @@ env:
   RUST_MIN_STACK: 40971520
   IN_CI: "true"
 
+# pipefail: every measuring step pipes into tee, and without it a step reports tee's status, so a
+# failed PGO build passed (run 49427928980 logged "no profiles" and stayed green).
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 jobs:
   pgo-bolt:
     name: PGO + BOLT optimized bench (x86-64 Linux)
-    runs-on: ubuntu-latest
+    # Pinned: the BOLT package below is the 24.04 (noble) archive's.
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - name: Checkout code
@@ -48,22 +58,23 @@ jobs:
           cargo binstall -y cargo-make cargo-pgo cargo-nextest \
             || { cargo install cargo-make --locked; cargo install cargo-pgo --locked; cargo install cargo-nextest --locked; }
 
-      - name: Install BOLT (best-effort; PGO still runs without it)
+      # LLVM's BOLT is Ubuntu's `bolt-18` (llvm-bolt, merge-fdata and perf2bolt under
+      # /usr/lib/llvm-18/bin). The `bolt` package this step used to install is the Thunderbolt
+      # device daemon, so BOLT never ran. A missing llvm-bolt now fails here.
+      - name: Install LLVM BOLT
         run: |
-          sudo apt-get update || true
-          # BOLT ships inside LLVM; package layout varies by Ubuntu/LLVM version.
-          sudo apt-get install -y llvm bolt || sudo apt-get install -y llvm || true
-          BOLT=$(find /usr/bin /usr/lib -path "*bin/llvm-bolt*" 2>/dev/null | head -n1 || true)
-          if [ -n "$BOLT" ] && [ ! -e /usr/local/bin/llvm-bolt ]; then sudo ln -sf "$BOLT" /usr/local/bin/llvm-bolt; fi
-          (command -v llvm-bolt && llvm-bolt --version) || echo "llvm-bolt unavailable -> BOLT step will gracefully skip"
+          sudo apt-get update
+          sudo apt-get install -y bolt-18
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+          /usr/lib/llvm-18/bin/llvm-bolt --version
+          /usr/lib/llvm-18/bin/merge-fdata --version
 
       - name: Baseline (plain release profile) macro bench
         env:
           BENCH_MSGS: "30000"
           BENCH_LAT_ROUNDS: "3000"
         run: |
-          cargo bench --locked -p citadel_sdk --features localhost-testing,multi-threaded --bench macro_throughput | tee /tmp/baseline.txt
-          cp bench/macro_results.json /tmp/baseline.json || true
+          cargo bench --locked -p citadel_sdk --features bench-harness --bench e2e_c2s | tee /tmp/baseline.txt
 
       - name: PGO build + measure
         run: cargo make release-pgo | tee /tmp/pgo.txt
@@ -74,13 +85,11 @@ jobs:
       - name: Summarize
         if: always()
         run: |
-          echo "## Release-optimized bench (msgs/sec, p50/p99)" >> "$GITHUB_STEP_SUMMARY"
-          echo '### Plain release (baseline)' >> "$GITHUB_STEP_SUMMARY"
-          grep -E "msgs/s" /tmp/baseline.txt >> "$GITHUB_STEP_SUMMARY" || true
-          echo '### PGO-optimized' >> "$GITHUB_STEP_SUMMARY"
-          grep -E "msgs/s" /tmp/pgo.txt >> "$GITHUB_STEP_SUMMARY" || true
-          echo '### PGO + BOLT' >> "$GITHUB_STEP_SUMMARY"
-          grep -E "msgs/s" /tmp/pgo_bolt.txt >> "$GITHUB_STEP_SUMMARY" || true
+          echo "## Release-optimized e2e bench (B7: plain / PGO / PGO+BOLT)" >> "$GITHUB_STEP_SUMMARY"
+          for f in baseline pgo pgo_bolt; do
+            echo "### $f" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "/tmp/$f.txt" ]; then grep -E "^\[b[0-9]_" "/tmp/$f.txt" >> "$GITHUB_STEP_SUMMARY" || echo "(no results)" >> "$GITHUB_STEP_SUMMARY"; else echo "(step did not run)" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
 
       - name: Upload results
         if: always()
@@ -88,8 +97,6 @@ jobs:
         with:
           name: release-optimized-results
           path: |
-            bench/macro_results.json
-            /tmp/baseline.json
             /tmp/baseline.txt
             /tmp/pgo.txt
             /tmp/pgo_bolt.txt

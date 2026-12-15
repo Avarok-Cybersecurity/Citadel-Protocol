@@ -131,7 +131,7 @@ impl<R: Ratchet> StateContainerInner<R> {
 
         let ratchet = self
             .get_virtual_connection_crypto(C2S_IDENTITY_CID)
-            .ok_or(error!(ErrorCode::StateC2sNotLoaded))?
+            .ok_or_else(|| error!(ErrorCode::StateC2sNotLoaded))?
             .get_ratchet(None)
             .unwrap();
         let security_level = self
@@ -365,7 +365,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             .cnac
             .as_ref()
             .map(|r| r.get_cid())
-            .ok_or(error!(ErrorCode::StateCnacNotLoaded))?;
+            .ok_or_else(|| error!(ErrorCode::StateCnacNotLoaded))?;
 
         if self.has_open_group_channel(key) {
             return Err(error!(ErrorCode::StateGroupChannelExists));

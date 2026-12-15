@@ -91,6 +91,24 @@ pub trait Ratchet:
     /// Returns the next constructor options
     fn get_next_constructor_opts(&self) -> Vec<ConstructorOpts>;
 
+    /// The capacity a `[header | payload]` buffer needs for [`Self::protect_message_packet`] at
+    /// `security_level` to seal it without reallocating: every layer adds its anti-replay PID, its
+    /// cipher's expansion and its nonce trailer.
+    fn protected_packet_capacity(
+        &self,
+        security_level: Option<SecurityLevel>,
+        header_len: usize,
+        payload_len: usize,
+    ) -> Result<usize, CryptError> {
+        let idx = self.verify_level(security_level)?;
+        let mut len = payload_len;
+        for n in 0..=idx {
+            let (pqc, _) = self.get_message_pqc_and_entropy_bank_at_layer(Some(n))?;
+            len = pqc.protected_payload_len(len) + entropy_bank::TRANSIENT_ID_LEN;
+        }
+        Ok(header_len + len)
+    }
+
     /// Protects a message packet using the entire ratchet's security features
     fn protect_message_packet<T: EzBuffer>(
         &self,
@@ -99,6 +117,11 @@ pub trait Ratchet:
         packet: &mut T,
     ) -> Result<(), CryptError> {
         let idx = self.verify_level(security_level)?;
+        let payload_len = packet.len().saturating_sub(header_len_bytes);
+        let needed =
+            self.protected_packet_capacity(security_level, header_len_bytes, payload_len)?;
+        // One growth for every layer, if the caller left too little room, instead of one per append.
+        packet.reserve(needed.saturating_sub(packet.len()));
 
         for n in 0..=idx {
             let (pqc, entropy_bank) = self.get_message_pqc_and_entropy_bank_at_layer(Some(n))?;

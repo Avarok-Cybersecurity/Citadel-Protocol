@@ -1480,12 +1480,7 @@ async fn process_arrival<R: Ratchet, T: PlatformOps>(
                     log::warn!(target: "citadel", "Not relaying a Welcome for {key:?} from {session_cid}: only the group's owner welcomes");
                     return Ok(PrimaryProcessorResult::Void);
                 }
-                let mut book = session
-                    .hypernode_peer_layer
-                    .group_order
-                    .clone()
-                    .lock_owned()
-                    .await;
+                let mut book = session.hypernode_peer_layer.group_order.lock(key).await;
                 // In a replay group the joiner reads from the next position on.
                 let order = session
                     .hypernode_peer_layer

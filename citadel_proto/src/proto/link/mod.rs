@@ -22,6 +22,7 @@ mod session_link;
 pub(crate) mod swap;
 #[cfg(test)]
 pub(crate) mod test_policy;
+mod writer_task;
 
 pub use abort::AbortGuard;
 pub(crate) use abort::{until_aborted, InFlightConnects};

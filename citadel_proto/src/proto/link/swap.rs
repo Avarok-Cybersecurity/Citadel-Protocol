@@ -11,6 +11,7 @@ use super::journal::{LinkLedger, StreamJournal};
 use super::reattach::frame::Preface;
 use super::reattach::heal::client_heal;
 pub(crate) use super::session_link::SessionLink;
+use super::writer_task::WriterTask;
 use crate::constants::{protocol_version_at_least, LINK_JOURNAL_SINCE};
 use crate::proto::link::drain::DRAIN_DEADLINE;
 use crate::proto::link::ManagedLinks;
@@ -171,14 +172,15 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         Ok(journal) => journal,
         Err(err) => return Ended::Unresumable(err),
     };
-    // Boxed, not pinned in place: a deliberate stop drops it before the reader is done.
-    let mut writer = Box::pin(CitadelSession::<R, T>::write_outbound(
+    // On its own task (`writer_task`); stopped, not dropped, so the queue comes back for the
+    // next stream.
+    let mut writer = WriterTask::spawn::<R, T>(
         outbound,
         writer,
         obfuscator.clone(),
         meter.clone(),
         journal.writer(),
-    ));
+    );
     let reader = CitadelSession::execute_inbound_stream(
         reader,
         session.clone(),
@@ -197,10 +199,10 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
     };
     // Which half ended the run, not merely that one did: a refused registration and a hang-up
     // both end `Ok(())`, and only one may reach the caller as an error. Biased, writer first and
-    // reader last: a final reply the reader queued in one pass is on the socket before the next
-    // pass can see the stopper. A writer that ends cleanly had its queue closed by the session,
-    // which has nothing left to hold.
-    citadel_io::tokio::select! {
+    // reader last. A writer that ends cleanly had its queue closed by the session, which has
+    // nothing left to hold. Every arm but the writer's stops it before the run ends, which hands
+    // the queue back.
+    let ended = citadel_io::tokio::select! {
         biased;
         res = &mut writer => match res {
             // Every queued frame is out and this side has ended (FIN): read on until the peer
@@ -230,9 +232,9 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
             }
             // Closed, not reset. A socket closed with bytes it never read is reset, and a reset
             // peer may discard what it had received but not yet read (Windows does): our last
-            // frames. Dropping the writer ends our side; the reader takes what still comes until
+            // frames. Stopping the writer ends our side; the reader takes what still comes until
             // the peer, having read to that end, closes too.
-            drop(writer);
+            writer.stop().await;
             let left = deadline.saturating_duration_since(citadel_io::time::Instant::now());
             if citadel_io::time::timeout(left, &mut reader).await.is_err() {
                 log::warn!(target: "citadel", "The peer did not close within the drain's deadline");
@@ -242,5 +244,7 @@ async fn run_one<R: Ratchet, T: PlatformOps>(
         () = repath => Ended::Stream(Err(NetworkError::msg("the path was found dead"))),
         Some(stream) = displaced => Ended::Displaced(stream),
         res = &mut reader => Ended::Stream(res),
-    }
+    };
+    writer.stop().await;
+    ended
 }

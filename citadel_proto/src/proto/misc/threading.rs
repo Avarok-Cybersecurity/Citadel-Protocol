@@ -17,12 +17,12 @@ use crate::kernel::{RuntimeFuture, RuntimeHandle};
 /// On multi-threaded: returns `None` (futures are spawned on the runtime).
 /// On single-threaded: returns `Some(LocalSet::new())` (futures run in a local set).
 pub(crate) fn create_localset() -> Option<LocalSet> {
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     {
         Some(citadel_io::tokio::task::LocalSet::new())
     }
 
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     {
         None
     }
@@ -34,13 +34,13 @@ pub(crate) async fn run_in_localset<F: std::future::Future>(
     localset: Option<&LocalSet>,
     fut: F,
 ) -> F::Output {
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     {
         let _ = localset;
         fut.await
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     {
         match localset {
             Some(localset) => localset.run_until(fut).await,
@@ -60,7 +60,7 @@ pub(crate) async fn run_server_with_kernel(
     kernel: impl std::future::Future<Output = Result<(), NetworkError>>,
     localset: Option<LocalSet>,
 ) -> Result<(), NetworkError> {
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     {
         use crate::proto::misc::panic_future::ExplicitPanicFuture;
         let _ = localset;
@@ -71,7 +71,7 @@ pub(crate) async fn run_server_with_kernel(
         }
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     {
         #[cfg_attr(
             target_family = "wasm",

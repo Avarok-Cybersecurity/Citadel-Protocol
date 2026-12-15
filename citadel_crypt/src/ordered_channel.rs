@@ -26,7 +26,6 @@
 //! - `session.rs`: Session management
 //! - `clean_shutdown.rs`: Resource cleanup
 //! - `net.rs`: Network operations
-use citadel_io::time::Instant;
 use citadel_io::tokio;
 use std::collections::HashMap;
 
@@ -38,7 +37,6 @@ struct OrderedChannelState<T> {
     /// Ids that will never arrive here, so the scan must step over them.
     skipped: std::collections::HashSet<u64>,
     last_message_received: Option<u64>,
-    last_message_received_instant: Option<Instant>,
 }
 
 pub struct OrderedChannel<T> {
@@ -55,7 +53,6 @@ impl<T> OrderedChannel<T> {
                 map: HashMap::new(),
                 skipped: std::collections::HashSet::new(),
                 last_message_received: None,
-                last_message_received_instant: None,
             }),
         }
     }
@@ -87,7 +84,6 @@ impl<T> OrderedChannel<T> {
         } else {
             // we store. Since the next needed packet in order is not yet received, we store and return
             state.map.insert(id, packet);
-            state.last_message_received_instant = Some(Instant::now());
             Ok(())
         }
     }
@@ -117,7 +113,6 @@ impl<T> OrderedChannel<T> {
             // Step over it now and release anything queued behind it.
             let _ = state.skipped.remove(&id);
             state.last_message_received = Some(id);
-            state.last_message_received_instant = Some(Instant::now());
             if let Err(err) = self.scan_send(&mut state, id) {
                 log::warn!(target: "citadel", "[ORDERED CHANNEL] Consumer gone while draining past skipped id {id}: {err}");
             }
@@ -168,7 +163,6 @@ impl<T> OrderedChannel<T> {
             // waited for; nothing is delivered for it.
             if state.skipped.remove(&cur_scan_id) {
                 state.last_message_received = Some(cur_scan_id);
-                state.last_message_received_instant = Some(Instant::now());
                 cur_scan_id = cur_scan_id.wrapping_add(1);
                 continue;
             }
@@ -190,7 +184,6 @@ impl<T> OrderedChannel<T> {
     ) -> Result<(), tokio::sync::mpsc::error::SendError<T>> {
         self.sink.send(packet)?;
         state.last_message_received = Some(new_id);
-        state.last_message_received_instant = Some(Instant::now());
         Ok(())
     }
 }

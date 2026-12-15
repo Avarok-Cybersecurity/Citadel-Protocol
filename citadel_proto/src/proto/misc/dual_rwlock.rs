@@ -28,24 +28,24 @@
 use crate::macros::{ContextRequirements, WeakBorrowType};
 use std::ops::Deref;
 
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 pub struct DualRwLock<T: ContextRequirements> {
     pub inner: std::rc::Rc<std::cell::RefCell<T>>,
 }
 
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 pub struct DualRwLock<T: ContextRequirements> {
     pub inner: std::sync::Arc<citadel_io::RwLock<T>>,
 }
 
 impl<T: ContextRequirements> DualRwLock<T> {
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     #[allow(dead_code)]
     pub fn as_weak(&self) -> WeakBorrowType<T> {
         std::sync::Arc::downgrade(&self.inner)
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     #[allow(dead_code)]
     pub fn as_weak(&self) -> WeakBorrowType<T> {
         std::rc::Rc::downgrade(&self.inner)
@@ -76,7 +76,7 @@ impl<T: ContextRequirements> DualRwLock<T> {
     }
 }
 
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 impl<T: ContextRequirements> DualRwLock<Option<T>> {
     #[allow(dead_code)]
     pub fn is_some(&self) -> bool {
@@ -100,7 +100,7 @@ impl<T: ContextRequirements> DualRwLock<Option<T>> {
     }
 }
 
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 impl<T: ContextRequirements> DualRwLock<Option<T>> {
     #[allow(dead_code)]
     pub fn is_some(&self) -> bool {
@@ -126,14 +126,14 @@ impl<T: ContextRequirements> DualRwLock<Option<T>> {
 
 impl<T: ContextRequirements> From<T> for DualRwLock<T> {
     fn from(inner: T) -> Self {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             Self {
                 inner: std::rc::Rc::new(std::cell::RefCell::new(inner)),
             }
         }
 
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             Self {
                 inner: std::sync::Arc::new(citadel_io::RwLock::new(inner)),
@@ -143,9 +143,9 @@ impl<T: ContextRequirements> From<T> for DualRwLock<T> {
 }
 
 impl<T: ContextRequirements> Deref for DualRwLock<T> {
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     type Target = citadel_io::RwLock<T>;
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     type Target = std::cell::RefCell<T>;
 
     fn deref(&self) -> &Self::Target {

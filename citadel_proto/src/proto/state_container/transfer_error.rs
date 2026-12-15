@@ -219,6 +219,7 @@ mod tests {
             next_gs_alerter,
             start: Some(start),
             stop_tx: Some(stop_tx),
+            ratchet_pin: crate::proto::state_container::transfer_pins::TransferPin::new(|| {}),
         };
         (transfer, start_rx, stop_rx)
     }

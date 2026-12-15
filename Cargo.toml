@@ -98,12 +98,14 @@ async_ip = { path = "./async_ip", default-features = false, version = "0.15.1" }
 
 # ordinary deps
 generic-array = { version = "0.14.6" }
-aes-gcm = { version = "0.10.3", default-features = false }
-# Named directly only to turn on their `zeroize` features: the AES key schedule and the POLYVAL
-# (GHASH) key inside aes-gcm are wiped on drop only with it.
-aes = { version = "0.8.4", default-features = false }
-polyval = { version = "0.6.2", default-features = false }
-chacha20poly1305 = { version = "0.10.1", default-features = false }
+# The 0.11 generation picks the AES, PMULL and NEON backends by runtime CPU detection on aarch64,
+# so no consumer has to carry `--cfg aes_armv8` / `--cfg polyval_armv8` for hardware speed.
+aes-gcm = { version = "0.11.1", default-features = false }
+# `zeroize` for every user: 0.10 wiped the key on drop unconditionally, 0.11 only with the feature.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+# The message path composes ChaCha20-Poly1305 from these two (citadel_pqcrypto/src/chacha_batched.rs).
+chacha20 = { version = "0.10.2", default-features = false, features = ["cipher", "zeroize"] }
+poly1305 = { version = "0.9.1", default-features = false, features = ["zeroize"] }
 log = { default-features = false, version = "0.4.17" }
 strum = { version = "0.27.1", default-features = false }
 strum_macros = { version = "0.27.1", default-features = false }
@@ -148,7 +150,9 @@ voprf = { version = "0.5.0", default-features = false, features = ["ristretto255
 hkdf = { version = "0.12.4", default-features = false }
 hmac = { version = "0.12.1", default-features = false }
 tokio-stream = { default-features = false, version = "0.1.17" }
-zeroize = { default-features = false, version = "1.5.7" }
+# 1.9.2 wipes a byte slice with one fill and an optimisation barrier, not a volatile store per byte;
+# the ChaCha message path wipes a keystream batch per packet.
+zeroize = { default-features = false, version = "1.9.2" }
 libc = { version = "0.2.139", default-features = false }
 io-uring = { version = "0.7.9", default-features = false }
 dashmap = { version = "6.1.0", default-features = false }
@@ -207,7 +211,8 @@ url = { version = "2.5" }
 # (timing side-channel in decomposition) and GHSA-h37v-hp6w-2pp8 (UseHint off-by-two at r0==0).
 # `getrandom`/`rand_core` are off: those features pull rand_core 0.9, but the workspace is on
 # rand 0.8, so citadel_pqcrypto seeds keygen itself via `ExpandedSigningKey::from_seed`.
-ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc"] }
+# `zeroize` wipes a decoded (expanded) ML-DSA signing key when it drops.
+ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc", "zeroize"] }
 fn-dsa = { version = "0.3.0", default-features = false }
 ts-rs = { version = "11", features = ["bytes"] }
 wasm-bindgen = { version = "0.2", default-features = false }

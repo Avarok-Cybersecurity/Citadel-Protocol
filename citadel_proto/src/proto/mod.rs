@@ -40,6 +40,9 @@ use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 
 pub(crate) mod client_resume_store;
+pub(crate) mod connect_credentials;
+#[cfg(test)]
+mod crafter_sizing_tests;
 /// Tracks disconnect signals to ensure at most 1 per session/peer
 pub(crate) mod disconnect_tracker;
 pub(crate) mod endpoint_crypto_accessor;
@@ -56,7 +59,9 @@ mod node_request_device;
 pub mod node_result;
 /// A cloneable handle for sending data through UDP ports
 pub(crate) mod outbound_budget;
+mod outbound_budget_tests;
 pub(crate) mod outbound_primary;
+mod outbound_primary_tests;
 pub(crate) mod outbound_sender;
 pub(crate) mod outbound_total;
 pub(crate) mod outbound_udp_sender;
@@ -74,6 +79,8 @@ pub(crate) mod provisional_reservation;
 pub mod remote;
 mod reseal_tests;
 pub(crate) mod seal_identity;
+pub(crate) mod send_credit;
+mod send_credit_tests;
 /// Each CID gets a session
 pub mod server_limits;
 pub mod server_probe;

@@ -1473,6 +1473,11 @@ pub enum ErrorCode {
     /// the receiver, a group whose packets stopped. The handle that fails tells the two ends apart.
     #[form = "The other side stopped answering group {} of this file transfer; the transfer was ended"]
     FileTransferStalled = 666,
+    /// A sender kept sending groups that this node's store had not taken, past what its acks
+    /// allowed (the most a transfer may hold for its store); the transfer was ended rather than
+    /// held in memory.
+    #[form = "The sender ran ahead of this node's store, past the {} groups a transfer may hold; the transfer was ended"]
+    FileTransferAheadOfStore = 667,
 
     // --- citadel_user: file stores ---
     /// The store has no room left for a write to a file (path).

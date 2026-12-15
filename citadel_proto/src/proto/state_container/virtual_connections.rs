@@ -245,9 +245,19 @@ impl<R: Ratchet> StateContainerInner<R> {
         p2p_connection_id: Ticket,
         peer_protocol_version: Option<u32>,
     ) -> Result<PeerChannel<R>, NetworkError> {
-        let (tx_ratchet_manager_to_outbound, rx_from_ratchet_manager_to_outbound) = unbounded();
+        // The ratchet manager's sends wait for credit, which the message sender returns as each
+        // message reaches the stream (`proto::send_credit`).
+        let (tx_ratchet_manager_to_outbound, rx_from_ratchet_manager_to_outbound) =
+            unbounded_channel();
+        let send_credit = crate::proto::send_credit::SendCredit::new(
+            crate::proto::send_credit::SEND_CREDIT_BYTES,
+        );
+        let tx_ratchet_manager_to_outbound = crate::proto::send_credit::CreditedSender::new(
+            tx_ratchet_manager_to_outbound,
+            send_credit.clone(),
+        );
         let (tx_to_outbound, rx_for_outbound) =
-            crate::proto::outbound_sender::channel(MAX_OUTGOING_UNPROCESSED_REQUESTS); // Put backpressure on requests
+            crate::proto::outbound_sender::channel(MAX_OUTGOING_UNPROCESSED_REQUESTS);
         let (rekey_tx, mut rekey_rx) = tokio::sync::mpsc::unbounded_channel::<R>();
         // Ratchet manager's messages, to the outbound sender
         let task_outbound = crate::proto::session_unsent::forward_to_sender(
@@ -256,6 +266,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             inner!(sess.stopper_tx).subscribe(),
             self.kernel_tx.clone(),
             virtual_connection_type,
+            send_credit.clone(),
         );
 
         let kernel_tx = self.kernel_tx.clone();
@@ -316,6 +327,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             Some(rekey_tx),
             is_active.clone(),
             crate::proto::session_unsent::report_handed_back(self.kernel_tx.clone()),
+            crate::proto::send_credit::perfect_queue_window(),
         );
 
         // This will automatically take inbound messages, order them, and forward them to the ratchet manager for processing
@@ -392,7 +404,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             sess.clone(),
             virtual_connection_type,
             rx_for_outbound,
-            crate::proto::session_unsent::Feed::HandsOverOnStop,
+            crate::proto::session_unsent::Feed::HandsOverOnStop(send_credit),
         );
 
         let endpoint_container = Some(EndpointChannelContainer {

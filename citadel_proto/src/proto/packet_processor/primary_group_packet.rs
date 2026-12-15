@@ -38,6 +38,7 @@ use crate::prelude::InternalServerError;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::OutboundRequestRejected;
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
+use crate::proto::state_container::transfer_pins::get_transfer_safe_ratchet;
 use crate::proto::state_container::{GroupKey, StateContainerInner};
 use crate::proto::validation::group::{GroupHeader, GroupHeaderAck, WaveAck};
 use citadel_crypt::ratchets::Ratchet;
@@ -106,8 +107,10 @@ pub fn process_primary_packet<R: Ratchet, T: PlatformOps>(
         span.record("src", header.session_cid.get());
         span.record("target", header.target_cid.get());
     }
-    let ratchet = return_if_none!(
-        get_orientation_safe_ratchet(
+    // A file transfer's packets carry the version it started under, which only its pin may
+    // still hold (`state_container::transfer_pins`).
+    let (ratchet, opened_by_pin) = return_if_none!(
+        get_transfer_safe_ratchet(
             header.entropy_bank_version.get(),
             &state_container,
             proxy_cid_info
@@ -181,6 +184,12 @@ pub fn process_primary_packet<R: Ratchet, T: PlatformOps>(
 
                             match group_header {
                                 GroupHeader::Ratchet(ratchet_message, object_id) => {
+                                    // A message is never a transfer's: a key only a transfer
+                                    // still pins does not open one.
+                                    if opened_by_pin {
+                                        log::warn!(target: "citadel", "Dropping a message sealed under v{}, which only a file transfer still holds", ratchet.version());
+                                        return Ok(PrimaryProcessorResult::Void);
+                                    }
                                     log::trace!(target: "citadel", "Recv FastMessage. version {} w/ CID {} (local CID: {})", ratchet.version(), ratchet.get_cid(), header.session_cid.get());
                                     // Here, we do not go through all the fiasco like above. We just forward the message to the kernel, then send an ACK
                                     // so that the sending side can be notified of a successful send
@@ -454,7 +463,7 @@ pub fn process_primary_packet<R: Ratchet, T: PlatformOps>(
 }
 
 #[inline]
-pub(super) fn get_orientation_safe_ratchet<R: Ratchet>(
+pub(crate) fn get_orientation_safe_ratchet<R: Ratchet>(
     header_entropy_bank_vers: u32,
     state_container: &dyn ExpectedInnerTarget<StateContainerInner<R>>,
     proxy_cid_info: Option<(u64, u64)>,

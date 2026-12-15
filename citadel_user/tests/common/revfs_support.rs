@@ -5,7 +5,7 @@
 use crate::sqlite_host::SqliteHost;
 use async_trait::async_trait;
 use citadel_crypt::ratchets::stacked::StackedRatchet;
-use citadel_io::tokio::sync::mpsc::unbounded_channel;
+use citadel_io::tokio::sync::mpsc::{channel, unbounded_channel};
 use citadel_types::crypto::SecurityLevel;
 use citadel_types::proto::{ObjectId, ObjectTransferStatus, TransferType, VirtualObjectMetadata};
 use citadel_user::backend::host_sql::{
@@ -141,9 +141,10 @@ pub async fn upload(
     meta: &VirtualObjectMetadata,
     groups: &[Vec<u8>],
 ) -> (Result<(), AccountError>, Vec<ObjectTransferStatus>) {
-    let (tx, rx) = unbounded_channel();
+    // Room for every group: the object is queued whole before the backend starts reading.
+    let (tx, rx) = channel(groups.len().max(1));
     for group in groups {
-        tx.send(group.clone()).unwrap();
+        tx.try_send(group.clone()).unwrap();
     }
     drop(tx);
     let (status_tx, mut status_rx) = unbounded_channel();

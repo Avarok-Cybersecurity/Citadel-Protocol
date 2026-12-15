@@ -21,7 +21,7 @@
 //! Streaming is also available in this crate. When the use of webrtc is desired for an application, the *webrtc* feature can be enabled to allow interoperability between the [`UdpChannel`] and the [WebRTC.rs](https://webrtc.rs) ecosystem.
 //!
 //! # Feature Flags
-//! - `multi-threaded`: Uses a multi-threaded (Send) executor for the inner protocol
+//! - `multi-threaded` (default): Uses a multi-threaded (Send) executor for the inner protocol. Opt out with `default-features = false, features = ["std", "filesystem"]` for a single-threaded node
 //! - `redis`: Enables the use of Redis for the backend
 //! - `sql`: Enables the use of sql for the backend
 //! - `webrtc`: enables *limited* interoperability with webrtc via the [`UdpChannel`] (see: `UdpChannel::into_webrtc_compat`, available with the feature enabled)

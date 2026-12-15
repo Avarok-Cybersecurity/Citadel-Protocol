@@ -50,7 +50,7 @@ impl GroupState {
             init_secret: self.secrets.init_secret,
             own_secrets: self.own_secrets.iter().map(|(n, s)| (*n, *s)).collect(),
             readable_past_epochs: self.readable_past_epochs.clone(),
-            signing_key: self.signing_key.to_vec(),
+            signing_key: self.signing_key.encoded().to_vec(),
         };
         let exported = Exported {
             tree: self.tree.clone(),
@@ -96,6 +96,16 @@ impl GroupState {
             membership_key: secrets.membership_key,
             init_secret: secrets.init_secret,
         };
+        let signing_key = crate::signing::LeafSigningKey::from_encoded(Zeroizing::new(
+            std::mem::take(&mut secrets.signing_key),
+        ));
+        let signing_key = match signing_key {
+            Ok(key) => key,
+            Err(err) => {
+                secrets.zeroize();
+                return Err(err);
+            }
+        };
         let state = GroupState {
             tree,
             own_leaf,
@@ -105,7 +115,8 @@ impl GroupState {
             transcript_hash,
             send_generation: 0,
             readable_past_epochs: std::mem::take(&mut secrets.readable_past_epochs),
-            signing_key: Zeroizing::new(std::mem::take(&mut secrets.signing_key)),
+            signing_key,
+            verifiers: Default::default(),
             opened,
             incarnation,
         };

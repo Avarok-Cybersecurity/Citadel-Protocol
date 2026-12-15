@@ -2,7 +2,7 @@
 
 use crate::received_objects::{groups, name_of};
 use crate::receiving_node::{announced, where_it_went, Node};
-use citadel_io::tokio::sync::mpsc::unbounded_channel;
+use citadel_io::tokio::sync::mpsc::{channel, unbounded_channel};
 use citadel_types::proto::TransferType;
 use citadel_user::backend::BackendType;
 use std::path::PathBuf;
@@ -10,8 +10,9 @@ use std::path::PathBuf;
 /// Where `node` put an object of `name` that it asked its holder for.
 async fn pull(node: &Node, name: &str, group: &[u8]) -> PathBuf {
     let metadata = announced(TransferType::FileTransfer, name, &[group.to_vec()], 1);
-    let (groups_tx, groups_rx) = unbounded_channel();
-    groups_tx.send(group.to_vec()).unwrap();
+    // The object's one group, queued before the backend starts reading.
+    let (groups_tx, groups_rx) = channel(1);
+    groups_tx.try_send(group.to_vec()).unwrap();
     let (status_tx, mut status_rx) = unbounded_channel();
     let handler = node.accounts.get_persistence_handler();
     let pulled = handler.stream_pulled_object_to_backend(groups_rx, &metadata, status_tx);
@@ -97,7 +98,8 @@ pub async fn a_fetched_copy_replaces_the_last_copy_only(backend: BackendType) {
 pub async fn a_file_put_there_meanwhile_is_not_overwritten(backend: BackendType) {
     let node = Node::over(backend).await;
     let metadata = announced(TransferType::FileTransfer, "a.txt", &[b"sent".to_vec()], 1);
-    let (groups_tx, groups_rx) = unbounded_channel();
+    // The object's one group, sent once the store has begun.
+    let (groups_tx, groups_rx) = channel(1);
     let (status_tx, mut status_rx) = unbounded_channel();
     let handler = node.accounts.get_persistence_handler();
     let arriving = handler.stream_object_to_backend(groups_rx, &metadata, status_tx);
@@ -107,7 +109,7 @@ pub async fn a_file_put_there_meanwhile_is_not_overwritten(backend: BackendType)
         io.write_file(&path.to_string_lossy(), b"mine")
             .await
             .unwrap();
-        groups_tx.send(b"sent".to_vec()).unwrap();
+        groups_tx.send(b"sent".to_vec()).await.unwrap();
         path
     };
     let (stored, path) = futures::future::join(arriving, meanwhile).await;

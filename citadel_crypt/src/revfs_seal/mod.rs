@@ -56,10 +56,10 @@ pub fn seal(
         let mut nonce = [0u8; NONCE_LEN];
         rand::thread_rng().fill_bytes(&mut nonce);
         let aad = additional_data(key, object_id, group_index, level, layer);
-        let cipher = XChaCha20Poly1305::new(key.layer_key(object_id, layer).as_slice().into());
+        let cipher = XChaCha20Poly1305::new((&*key.layer_key(object_id, layer)).into());
         let sealed = cipher
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: &inner,
                     aad: &aad,
@@ -115,10 +115,10 @@ pub fn open(
             return Err(broken());
         }
         let aad = additional_data(key, object_id, group_index, level, layer);
-        let cipher = XChaCha20Poly1305::new(key.layer_key(object_id, layer).as_slice().into());
+        let cipher = XChaCha20Poly1305::new((&*key.layer_key(object_id, layer)).into());
         inner = cipher
             .decrypt(
-                XNonce::from_slice(&inner[..NONCE_LEN]),
+                <&XNonce>::try_from(&inner[..NONCE_LEN]).map_err(|_| broken())?,
                 Payload {
                     msg: &inner[NONCE_LEN..],
                     aad: &aad,

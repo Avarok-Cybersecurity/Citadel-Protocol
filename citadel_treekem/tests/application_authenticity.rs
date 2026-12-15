@@ -34,7 +34,7 @@ fn sealed_as(epoch_secret: &[u8; 32], leaf: u32, generation: u32) -> Vec<u8> {
     let mut out = [0u8; 44];
     hasher.finalize_xof().fill(&mut out);
     let cipher = ChaCha20Poly1305::new_from_slice(&out[..32]).unwrap();
-    let nonce = Nonce::from_slice(&out[32..44]);
+    let nonce = <&Nonce>::try_from(&out[32..44]).unwrap();
     cipher
         .encrypt(nonce, b"sent as the owner".as_ref())
         .unwrap()
