@@ -61,6 +61,9 @@ pub mod endpoint_crypto_container;
 pub mod misc;
 /// For endowing packets with coordinates
 pub mod packet_vector;
+
+/// Random identifiers drawn from the thread CSPRNG, with no system call per identifier
+pub mod random_id;
 /// Contains the cryptographic primitives for handling FCM interactions on the network
 pub mod ratchets;
 /// Seals RE-VFS objects under the account's own key, which no server holds
