@@ -136,23 +136,23 @@ pub struct NodeFuture<'a, K> {
     _pd: PhantomData<fn() -> K>,
 }
 
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 trait FutureContextRequirements<'a, Output>:
     Future<Output = Output> + Send + LocalContextRequirements<'a>
 {
 }
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 impl<'a, T: Future<Output = Output> + Send + LocalContextRequirements<'a>, Output>
     FutureContextRequirements<'a, Output> for T
 {
 }
 
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 trait FutureContextRequirements<'a, Output>:
     Future<Output = Output> + LocalContextRequirements<'a>
 {
 }
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 impl<'a, T: Future<Output = Output> + LocalContextRequirements<'a>, Output>
     crate::builder::node_builder::FutureContextRequirements<'a, Output> for T
 {

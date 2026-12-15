@@ -125,9 +125,9 @@ use zerocopy::AsBytes;
 /// Allows a connection stream to be worked on by a single worker
 #[derive(Clone)]
 pub struct CitadelSession<R: Ratchet, T: PlatformOps> {
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     pub inner: std::rc::Rc<CitadelSessionInner<R, T>>,
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     pub inner: std::sync::Arc<CitadelSessionInner<R, T>>,
 }
 
@@ -169,33 +169,33 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     }
 
     pub fn strong_count(&self) -> usize {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             std::rc::Rc::strong_count(&self.inner)
         }
 
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             std::sync::Arc::strong_count(&self.inner)
         }
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     pub fn as_weak(&self) -> std::rc::Weak<CitadelSessionInner<R, T>> {
         std::rc::Rc::downgrade(&self.inner)
     }
 
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     pub fn as_weak(&self) -> std::sync::Weak<CitadelSessionInner<R, T>> {
         std::sync::Arc::downgrade(&self.inner)
     }
 
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     pub fn upgrade_weak(this: &std::sync::Weak<CitadelSessionInner<R, T>>) -> Option<Self> {
         this.upgrade().map(|inner| Self { inner })
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     pub fn upgrade_weak(this: &std::rc::Weak<CitadelSessionInner<R, T>>) -> Option<Self> {
         this.upgrade().map(|inner| Self { inner })
     }
@@ -208,9 +208,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
 }
 
 pub(crate) struct SessionAliveTracker<R: Ratchet, T: PlatformOps> {
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     weak: std::rc::Weak<CitadelSessionInner<R, T>>,
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     weak: std::sync::Weak<CitadelSessionInner<R, T>>,
 }
 
@@ -233,14 +233,14 @@ impl<R: Ratchet, T: PlatformOps> SessionAliveTracker<R, T> {
 
 impl<R: Ratchet, T: PlatformOps> From<CitadelSessionInner<R, T>> for CitadelSession<R, T> {
     fn from(inner: CitadelSessionInner<R, T>) -> Self {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             Self {
                 inner: std::rc::Rc::new(inner),
             }
         }
 
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             Self {
                 inner: std::sync::Arc::new(inner),

@@ -17,8 +17,9 @@ license = "MIT OR Apache-2.0"
 # Multi-threaded by default: one session's work spreads across the runtime's worker threads
 # (measured 13.3k -> 30.5k msgs/s from 1 to 16 threads). The single-threaded build (spawn_local
 # inside a LocalSet) is the opt-out: `default-features = false, features = ["std", "filesystem"]`.
-# Browser (wasm32) builds already take `default-features = false` (`std` cannot build there), so
-# this default never reaches them; ci/sdk_threading_gate.py holds all three cases.
+# On wasm32 the feature is inert (citadel_proto gates it on `not(target_arch = "wasm32")`), so a
+# browser build that takes the defaults still runs single-threaded; ci/sdk_threading_gate.py holds
+# the native cases and ci/consumer_gate.py builds the defaults on wasm32.
 default = ["filesystem", "std", "multi-threaded"]
 filesystem = ["citadel_proto/filesystem", "dirs2"]
 opfs = ["citadel_proto/opfs"]

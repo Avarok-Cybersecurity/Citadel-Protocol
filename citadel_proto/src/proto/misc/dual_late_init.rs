@@ -28,9 +28,9 @@ use crate::macros::ContextRequirements;
 use std::ops::Deref;
 
 pub struct DualLateInit<T: ContextRequirements> {
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     inner: once_cell::sync::OnceCell<T>,
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     inner: once_cell::unsync::OnceCell<T>,
 }
 
