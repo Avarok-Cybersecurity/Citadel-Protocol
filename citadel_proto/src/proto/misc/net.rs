@@ -40,6 +40,7 @@ use citadel_wire::quic::{
     accept_biconn, QuicEndpointListener, QuicNode, QUIC_ACCEPT_DEADLINE, QUIC_LISTENER_DIED,
     QUIC_MAX_CONCURRENT_ACCEPTS,
 };
+use citadel_wire::stream_tuning::tune_tcp_stream;
 use citadel_wire::tls::TLSQUICInterop;
 use futures::{Future, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -187,10 +188,9 @@ impl GenericNetworkListener {
                     addr: SocketAddr,
                     redirect_to_quic: &Option<(TlsDomain, bool)>,
                 ) -> std::io::Result<(GenericNetworkStream, SocketAddr)> {
-                    // Disable Nagle on every accepted TCP stream (not just the QUIC-redirect
-                    // handshake): the long-lived OrderedReliable data path needs low per-message
-                    // latency, and write-coalescing only adds delay.
-                    stream.set_nodelay(true)?;
+                    // Every accepted TCP stream (not just the QUIC-redirect handshake): no
+                    // Nagle, and a silent path noticed in seconds (`stream_tuning`).
+                    tune_tcp_stream(&stream)?;
                     let first_packet = if let Some((domain, is_self_signed)) = redirect_to_quic {
                         FirstPacket::P2P {
                             domain: domain.clone(),
@@ -322,10 +322,10 @@ impl GenericNetworkListener {
                 let send = send.clone();
 
                 let handle_ws = async move {
-                    // Disable Nagle before the WebSocket upgrade: framed packets need low
-                    // latency. A socket that refuses it is this connection's problem alone.
-                    if let Err(err) = tcp_stream.set_nodelay(true) {
-                        log::debug!(target: "citadel", "WebSocket connection from {addr} refused TCP_NODELAY: {err}");
+                    // Tuned before the WebSocket upgrade (`stream_tuning`). A socket that refuses
+                    // it is this connection's problem alone.
+                    if let Err(err) = tune_tcp_stream(&tcp_stream) {
+                        log::debug!(target: "citadel", "WebSocket connection from {addr} refused its socket options: {err}");
                         return Ok(());
                     }
                     let upgrade = within_handshake_deadline(async {
@@ -412,9 +412,9 @@ impl TlsListener {
                 is_self_signed: bool,
                 tls_acceptor: &TlsAcceptor,
             ) -> std::io::Result<(TlsStream<TcpStream>, SocketAddr)> {
-                // Disable Nagle before the TLS upgrade: the encrypted data path carries small
-                // framed packets and needs low per-message latency.
-                stream.set_nodelay(true)?;
+                // Tuned before the TLS upgrade: no Nagle, and a silent path noticed in seconds
+                // (`stream_tuning`).
+                tune_tcp_stream(&stream)?;
                 let serialized_first_packet = FirstPacket::OrderedReliableSecure {
                     domain,
                     external_addr: addr,

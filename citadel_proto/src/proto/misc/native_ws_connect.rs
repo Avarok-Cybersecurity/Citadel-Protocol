@@ -51,7 +51,7 @@ async fn dial_endpoint(
     let host = endpoint.host();
     log::trace!(target: "citadel", "C2S WebSocket connect to {endpoint}");
     let tcp = citadel_io::tokio::net::TcpStream::connect((host.as_str(), endpoint.port())).await?;
-    tcp.set_nodelay(true)?;
+    citadel_wire::stream_tuning::tune_tcp_stream(&tcp)?;
     let peer_addr = tcp.peer_addr()?;
     let local_addr = tcp.local_addr()?;
 
