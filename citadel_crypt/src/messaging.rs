@@ -6,13 +6,18 @@ use citadel_io::tokio;
 use citadel_types::prelude::SecrecyMode;
 use futures::{SinkExt, Stream};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
+
+mod perfect_queue;
+#[cfg(test)]
+mod perfect_queue_tests;
+use perfect_queue::PerfectQueue;
+pub use perfect_queue::QueueWindow;
 
 /// A messenger intended for use by the citadel_proto package for two nodes to use
 /// for messaging. It enforces the secrecy mode such that:
@@ -34,9 +39,7 @@ pub struct RatchetManagerMessengerLayerTx<E: Send + Sync + 'static, R: Ratchet, 
     manager: DefaultRatchetManager<E, R, MessengerLayerOrderedMessage<P>>,
     is_active: Arc<AtomicBool>,
     secrecy_mode: SecrecyMode,
-    // Used by background tasks through clones - Rust's dead code analysis doesn't track this
-    #[allow(dead_code)]
-    enqueued_messages: Arc<tokio::sync::Mutex<VecDeque<MessengerLayerOrderedMessage<P>>>>,
+    enqueued_messages: Arc<PerfectQueue<P>>,
     message_id: u64,
 }
 
@@ -62,6 +65,7 @@ where
         rekey_finished_tx: Option<tokio::sync::mpsc::UnboundedSender<R>>,
         is_active: Arc<AtomicBool>,
         on_unsent: tokio::sync::mpsc::UnboundedSender<P>,
+        perfect_queue_window: QueueWindow<P>,
     ) -> Self {
         // The rx below will receive all messages that get sent via the ratchet manager layer
         // Some messages will "catch a ride" alongside a re-keying packet, others will be
@@ -75,9 +79,7 @@ where
         let manager_clone = manager.clone();
         let is_active_bg = is_active.clone();
         let cid = manager.session_crypto_state.cid();
-        let enqueued_messages = Arc::new(tokio::sync::Mutex::new(VecDeque::<
-            MessengerLayerOrderedMessage<P>,
-        >::new()));
+        let enqueued_messages = Arc::new(PerfectQueue::new(perfect_queue_window));
         let enqueued_messages_clone = enqueued_messages.clone();
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -105,7 +107,7 @@ where
 
                     // Process all queued messages, not just one
                     loop {
-                        let mut lock = enqueued_messages_rekey.lock().await;
+                        let mut lock = enqueued_messages_rekey.entries.lock().await;
                         let queue_size = lock.len();
                         log::trace!(target: "citadel", "RatchetManagerMessengerLayer (client: {cid}, mode: {secrecy_mode:?}): re-key finished. Queue size: {}", queue_size);
 
@@ -120,13 +122,14 @@ where
                             {
                                 Ok(Some(message_not_sent)) => {
                                     log::trace!(target: "citadel", "RatchetManagerMessengerLayer (client: {cid}, mode: {secrecy_mode:?}): NOT READY. Re-enqueueing message");
-                                    let mut lock = enqueued_messages_rekey.lock().await;
+                                    let mut lock = enqueued_messages_rekey.entries.lock().await;
                                     lock.push_front(message_not_sent);
                                     break; // Wait for next rekey
                                 }
 
                                 Ok(None) => {
                                     // Successfully sent, continue with next message
+                                    enqueued_messages_rekey.released();
                                     log::trace!(target: "citadel", "RatchetManagerMessengerLayer (client: {cid}, mode: {secrecy_mode:?}): Message sent successfully");
                                 }
 
@@ -134,7 +137,7 @@ where
                                     // The message keeps its place at the front: the ids after it
                                     // are already assigned, so sending them without it would
                                     // leave a gap the peer's ordered channel never fills.
-                                    let mut lock = enqueued_messages_rekey.lock().await;
+                                    let mut lock = enqueued_messages_rekey.entries.lock().await;
                                     if let Some(item) = retained {
                                         lock.push_front(item);
                                     }
@@ -189,7 +192,7 @@ where
             if secrecy_mode == SecrecyMode::Perfect {
                 let mut retries = 0;
                 while retries < 10 {
-                    let queue_size = enqueued_messages_clone.lock().await.len();
+                    let queue_size = enqueued_messages_clone.entries.lock().await.len();
                     if queue_size == 0 {
                         break;
                     }
@@ -202,7 +205,9 @@ where
             log::warn!(target: "citadel", "RatchetManagerMessengerLayer (client: {cid}, mode: {secrecy_mode:?}): background task ending");
             is_active_bg.store(false, ORDERING);
             // A queued message was accepted by a send: one that never left is handed back.
-            for unsent in enqueued_messages_clone.lock().await.drain(..) {
+            let unsent = enqueued_messages_clone.entries.lock().await.close();
+            enqueued_messages_clone.released();
+            for unsent in unsent {
                 let _ = on_unsent.send(unsent.message);
             }
             // Shutdown the ratchet manager after flushing
@@ -306,7 +311,14 @@ where
                 // last. Holding the lock makes the drainer wait for the push. It cannot
                 // deadlock: the drainer never holds this lock while it waits, and the
                 // ratchet manager never takes it.
-                let mut queue = self.enqueued_messages.lock().await;
+                //
+                // A full queue makes the send wait, before it takes an id's slot, for the drainer
+                // to send a message (`perfect_queue`): a sender gets no further ahead of its rekeys
+                // than the window.
+                let mut queue =
+                    self.enqueued_messages.lock_with_room().await.map_err(|_| {
+                        citadel_io::error!(citadel_io::ErrorCode::MessengerStreamDied)
+                    })?;
                 if let Some(message_not_sent) = self
                     .manager
                     .trigger_rekey_with_payload(Some(message), false)
@@ -389,6 +401,16 @@ mod tests {
     pub type TestRatchetManagerMessengerTx<R, P> =
         RatchetManagerMessengerLayerTx<futures::channel::mpsc::SendError, R, P>;
 
+    /// Room for eight queued messages, whatever they carry: small enough that the contentious
+    /// Perfect-mode tests, which send 100 before reading any, wait on it, so they exercise the
+    /// wait alongside ordering under contention.
+    fn test_window<P>() -> super::QueueWindow<P> {
+        super::QueueWindow {
+            bytes: 8 * size_of::<super::MessengerLayerOrderedMessage<P>>(),
+            weight: |_| 0,
+        }
+    }
+
     fn create_messengers<R, P>(
         secrecy_mode: SecrecyMode,
     ) -> (
@@ -407,6 +429,7 @@ mod tests {
             None,
             Arc::new(AtomicBool::new(true)),
             tokio::sync::mpsc::unbounded_channel().0,
+            test_window(),
         );
 
         let bob_messenger = RatchetManagerMessengerLayer::new(
@@ -415,6 +438,7 @@ mod tests {
             None,
             Arc::new(AtomicBool::new(true)),
             tokio::sync::mpsc::unbounded_channel().0,
+            test_window(),
         );
 
         (alice_messenger, bob_messenger)
@@ -667,7 +691,7 @@ mod tests {
 
         {
             let queue = alice_tx.enqueued_messages.clone();
-            let held = queue.lock().await;
+            let held = queue.entries.lock().await;
             let send = alice_tx.send(0u64);
             futures::pin_mut!(send);
             assert!(

@@ -403,6 +403,14 @@ impl<R: Ratchet> CitadelNodePeerLayer<R> {
         if removed.is_some() {
             this.commit_gates.close(key);
             this.persist_group_or_log(key).await;
+            // Never waits on a group's lock (it only tries one nobody references), so taking it
+            // under the registry lock keeps the order above.
+            let groups = &this.message_groups;
+            self.group_order.prune(|k| {
+                groups
+                    .get(&k.cid)
+                    .is_none_or(|map| !map.contains_key(&k.mgid))
+            });
         }
         removed
     }
