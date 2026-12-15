@@ -180,6 +180,10 @@ impl FileIO for StdFileIO {
             .map(|writer| Box::new(writer) as Box<dyn AsyncStreamWriter>)
     }
 
+    async fn open_slot(&self, path: &str) -> Result<Box<dyn super::kv::SlotFile>, AccountError> {
+        super::kv::slot::open_file(path)
+    }
+
     async fn stat(&self, path: &str) -> Result<FileStat, AccountError> {
         let metadata = tokio::fs::metadata(path)
             .await

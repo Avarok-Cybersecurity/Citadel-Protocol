@@ -490,8 +490,8 @@ mod tests {
         .await
     }
 
-    /// Every write to the account file, counted by deleting it and asking
-    /// whether the operation puts it back.
+    /// Every write to the account's record store, counted by whether the
+    /// operation grows it.
     ///
     /// The filesystem backend persists a byte-map mutation by serialising the
     /// ENTIRE `ClientNetworkAccount` — ratchet state plus every key ever stored
@@ -506,13 +506,11 @@ mod tests {
     ///     re-stores unchanged tracker state per message, so that is the
     ///     ordinary case.
     ///
-    /// Deleting the file between operations is the measurement: if the
-    /// operation saves, the file comes back.
+    /// The account's record store growing between operations is the measurement: every write
+    /// appends a frame (no store this small compacts), so an operation that saves grows it.
     #[cfg(feature = "filesystem")]
     #[tokio::test]
     async fn a_byte_map_read_does_not_rewrite_the_account_file() -> Result<(), AccountError> {
-        use citadel_user::prelude::CNAC_SERIALIZED_EXTENSION;
-
         citadel_logging::setup_log();
         let BackendType::Filesystem(home) = generate_random_filesystem_dir() else {
             panic!("generate_random_filesystem_dir stopped returning a filesystem backend");
@@ -523,13 +521,12 @@ mod tests {
         let (client, _server) = container.create_cnac(USERNAME, PASSWORD, FULL_NAME).await;
         let cid = client.get_cid();
 
-        /// This CID's account file under `home`, wherever the layout puts it.
+        /// The bytes in this CID's record store under `home`, wherever the layout puts it.
         ///
-        /// Named by CID rather than "the only .hca file": the SDK also keeps a
-        /// `0.hca` — the shared local-only account documented as the node's KV
-        /// store — beside it.
-        fn account_file(home: &str, cid: u64) -> std::path::PathBuf {
-            fn walk(dir: &std::path::Path, cid: u64, out: &mut Vec<std::path::PathBuf>) {
+        /// Named by CID: the SDK also keeps the shared local-only account (CID 0, the node's
+        /// KV store) in a store of its own beside it.
+        fn store_len(home: &str, cid: u64) -> u64 {
+            fn walk(dir: &std::path::Path, cid: u64, out: &mut Vec<u64>) {
                 let Ok(entries) = std::fs::read_dir(dir) else {
                     return;
                 };
@@ -537,11 +534,10 @@ mod tests {
                     let path = entry.path();
                     if path.is_dir() {
                         walk(&path, cid, out);
-                    } else if path.extension().and_then(|e| e.to_str())
-                        == Some(CNAC_SERIALIZED_EXTENSION)
+                    } else if path.extension().is_some_and(|e| e == "ckv0" || e == "ckv1")
                         && path.file_stem().and_then(|e| e.to_str()) == Some(&cid.to_string())
                     {
-                        out.push(path);
+                        out.push(entry.metadata().unwrap().len());
                     }
                 }
             }
@@ -549,185 +545,63 @@ mod tests {
             walk(std::path::Path::new(home), cid, &mut found);
             assert_eq!(
                 found.len(),
-                1,
-                "expected exactly one account file for {cid}: {found:?}"
+                2,
+                "expected the two slots of {cid}'s store: {found:?}"
             );
-            found.remove(0)
+            found.iter().sum()
         }
-
-        let path = account_file(&home, cid);
         let value = Vec::from("a value");
+        let wrote = |before: u64| store_len(&home, cid) > before;
 
-        // A store of a NEW value must write — without this the assertions below
-        // pass on a backend that never persists anything at all.
-        std::fs::remove_file(&path).unwrap();
+        // A store of a NEW value must write: without this the assertions below pass on a
+        // backend that never persists anything at all.
+        let len = store_len(&home, cid);
         pers.store_byte_map_value(cid, 1234, "k", "sub", value.clone())
             .await?;
-        assert!(path.exists(), "storing a new value must persist it");
+        assert!(wrote(len), "storing a new value must persist it");
 
-        // Storing the value it already holds changes nothing.
-        std::fs::remove_file(&path).unwrap();
+        let len = store_len(&home, cid);
         pers.store_byte_map_value(cid, 1234, "k", "sub", value.clone())
             .await?;
         assert!(
-            !path.exists(),
-            "re-storing an identical value rewrote the account file"
+            !wrote(len),
+            "re-storing an identical value wrote the account"
         );
-
-        // A read is a read.
         pers.get_byte_map_value(cid, 1234, "k", "sub").await?;
-        assert!(
-            !path.exists(),
-            "get_byte_map_value rewrote the account file"
-        );
+        assert!(!wrote(len), "get_byte_map_value wrote the account");
         let listed = pers.get_byte_map_values_by_key(cid, 1234, "k").await?;
         assert_eq!(listed.get("sub"), Some(&value), "the read must still read");
-        assert!(
-            !path.exists(),
-            "get_byte_map_values_by_key rewrote the account file"
-        );
-
-        // A removal that finds nothing removes nothing.
+        assert!(!wrote(len), "get_byte_map_values_by_key wrote the account");
         pers.remove_byte_map_value(cid, 1234, "k", "absent").await?;
         assert!(
-            !path.exists(),
-            "a removal that removed nothing rewrote the account file"
+            !wrote(len),
+            "a removal that removed nothing wrote the account"
         );
         pers.remove_byte_map_values_by_key(cid, 4321, "absent")
             .await?;
         assert!(
-            !path.exists(),
-            "a by-key removal that removed nothing rewrote the file"
+            !wrote(len),
+            "a by-key removal that removed nothing wrote the account"
         );
 
         // The controls: mutations that DO change something must still persist.
         pers.store_byte_map_value(cid, 1234, "k", "sub", Vec::from("different"))
             .await?;
-        assert!(path.exists(), "storing a changed value must persist it");
-
-        std::fs::remove_file(&path).unwrap();
+        assert!(wrote(len), "storing a changed value must persist it");
+        let len = store_len(&home, cid);
         pers.remove_byte_map_value(cid, 1234, "k", "sub").await?;
         assert!(
-            path.exists(),
+            wrote(len),
             "a removal that removed something must persist it"
         );
-
         pers.store_byte_map_value(cid, 1234, "k", "sub", value.clone())
             .await?;
-        std::fs::remove_file(&path).unwrap();
+        let len = store_len(&home, cid);
         pers.remove_byte_map_values_by_key(cid, 1234, "k").await?;
         assert!(
-            path.exists(),
+            wrote(len),
             "a by-key removal that removed something must persist it"
         );
-
-        container.purge().await;
-        Ok(())
-    }
-
-    /// A retry after a failed disk write must reach the disk.
-    ///
-    /// The "nothing changed" skip decides by comparing against the IN-MEMORY
-    /// map — and memory is written before the file is, and is never rolled back
-    /// when the write fails. So `memory == value` is not evidence that
-    /// `disk == value`: a caller retrying a failed `set` with the same bytes hit
-    /// the skip and got `Ok` without the file ever being written, which turns a
-    /// retry loop — whose whole purpose is surviving a transient I/O failure —
-    /// into a silent no-op. The change is gone after a restart, and every caller
-    /// was told it succeeded.
-    ///
-    /// The failure is staged by making the directory unwritable, which is the
-    /// closest thing to a real transient I/O error a test can produce.
-    #[cfg(all(unix, feature = "filesystem"))]
-    #[tokio::test]
-    async fn a_retry_after_a_failed_write_still_reaches_the_disk() -> Result<(), AccountError> {
-        use citadel_user::prelude::CNAC_SERIALIZED_EXTENSION;
-        use std::os::unix::fs::PermissionsExt;
-
-        citadel_logging::setup_log();
-        let BackendType::Filesystem(home) = generate_random_filesystem_dir() else {
-            panic!("generate_random_filesystem_dir stopped returning a filesystem backend");
-        };
-        let container =
-            TestContainer::new(BackendType::InMemory, BackendType::Filesystem(home.clone())).await;
-        let pers = container.client_acc_mgr.get_persistence_handler().clone();
-        let (client, _server) = container.create_cnac(USERNAME, PASSWORD, FULL_NAME).await;
-        let cid = client.get_cid();
-
-        fn account_file(home: &str, cid: u64) -> std::path::PathBuf {
-            fn walk(dir: &std::path::Path, cid: u64, out: &mut Vec<std::path::PathBuf>) {
-                let Ok(entries) = std::fs::read_dir(dir) else {
-                    return;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        walk(&path, cid, out);
-                    } else if path.extension().and_then(|e| e.to_str())
-                        == Some(CNAC_SERIALIZED_EXTENSION)
-                        && path.file_stem().and_then(|e| e.to_str()) == Some(&cid.to_string())
-                    {
-                        out.push(path);
-                    }
-                }
-            }
-            let mut found = Vec::new();
-            walk(std::path::Path::new(home), cid, &mut found);
-            assert_eq!(
-                found.len(),
-                1,
-                "expected one account file for {cid}: {found:?}"
-            );
-            found.remove(0)
-        }
-
-        pers.store_byte_map_value(cid, 1234, "k", "sub", Vec::from("first"))
-            .await?;
-        let path = account_file(&home, cid);
-        let dir = path.parent().unwrap().to_path_buf();
-        let before = std::fs::read(&path).unwrap();
-
-        // Stage the I/O failure.
-        let original = std::fs::metadata(&dir).unwrap().permissions();
-        let mut readonly = original.clone();
-        readonly.set_mode(0o555);
-        std::fs::set_permissions(&dir, readonly).unwrap();
-
-        let failed = pers
-            .store_byte_map_value(cid, 1234, "k", "sub", Vec::from("second"))
-            .await;
-        std::fs::set_permissions(&dir, original).unwrap();
-        assert!(
-            failed.is_err(),
-            "the write did not fail, so this test is staging nothing",
-        );
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            before,
-            "the failed write reached the file, so there is nothing to retry",
-        );
-
-        // The retry: identical bytes, and memory already holds them.
-        pers.store_byte_map_value(cid, 1234, "k", "sub", Vec::from("second"))
-            .await?;
-        assert_ne!(
-            std::fs::read(&path).unwrap(),
-            before,
-            "the retry was skipped as unchanged, so the value was acknowledged but never stored",
-        );
-
-        // And the skip works again once the file is current — or this fix would
-        // simply be the optimisation removed.
-        let after_retry = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        pers.store_byte_map_value(cid, 1234, "k", "sub", Vec::from("second"))
-            .await?;
-        assert!(
-            !path.exists(),
-            "an identical store rewrote the file even though the disk was current",
-        );
-        // Put it back: purge expects the account it is being asked to remove.
-        std::fs::write(&path, &after_retry).unwrap();
 
         container.purge().await;
         Ok(())

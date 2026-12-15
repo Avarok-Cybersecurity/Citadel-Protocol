@@ -10,12 +10,16 @@ mod idb;
 mod idb_db;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod idb_manifest;
+#[cfg(all(feature = "idb-chunks", target_family = "wasm"))]
+mod idb_slot;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod js;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod opfs;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod opfs_dir;
+#[cfg(all(feature = "opfs-sync", target_family = "wasm"))]
+mod opfs_slot;
 #[cfg(all(feature = "browser-storage", target_family = "wasm"))]
 mod opfs_stream;
 pub(crate) mod paths;

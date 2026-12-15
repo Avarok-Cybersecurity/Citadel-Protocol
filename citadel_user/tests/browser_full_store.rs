@@ -1,7 +1,7 @@
 //! A browser with no room left: the stores say so, keep nothing of the file that did not fit, and
 //! take one that does.
 //!
-//! The driver (`browser/run.mjs`) gives Chromium two megabytes in all (`QUOTA_BYTES`), and the
+//! The driver (`browser/run.mjs`) gives Chromium eight megabytes in all (`QUOTA_BYTES`), and the
 //! browser enforces them. WebKit cannot be told, so there the calls each store writes with are
 //! made to fail as a full browser fails them.
 
@@ -20,7 +20,7 @@ use wasm_bindgen_test::*;
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What `ci/browser-store-test.sh` gives as `QUOTA_BYTES`.
-const QUOTA: u64 = 2_000_000;
+const QUOTA: u64 = 8_000_000;
 
 #[wasm_bindgen(inline_js = r#"
 export const quota = () => navigator.storage.estimate().then((e) => e.quota);
@@ -61,8 +61,10 @@ async fn says_so_and_keeps_nothing(backend: BackendType) {
     assert!(!enforced || left < QUOTA, "{left} bytes offered");
 
     refuse(!enforced);
-    let too_big = incompressible(3);
-    let refused = node.receive(FileTransfer, "a.bin", &too_big, 3).await;
+    let too_big = incompressible((QUOTA / 1_000_000) as usize + 1);
+    let refused = node
+        .receive(FileTransfer, "a.bin", &too_big, too_big.len())
+        .await;
     // Before anything is asserted: the other case shares this worker.
     refuse(false);
     let err = refused.unwrap_err();

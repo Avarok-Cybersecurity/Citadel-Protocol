@@ -1,16 +1,21 @@
 //! An application that keeps one thing in several values -- the pages of a conversation and what
 //! counts them -- changes them together: a crash leaves none of the changes or all of them, and
-//! the account's file, which every write replaces whole, is written once however many there are.
+//! the account's record store is written once (one frame) however many there are.
+#[path = "common/hooked_slots.rs"]
+mod hooked_slots;
 #[path = "common/server_accounts.rs"]
 mod server_accounts;
 
 use async_trait::async_trait;
 use citadel_io::tokio;
+use citadel_kv::IoError;
 use citadel_user::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
 use citadel_user::backend::file_io_backend::FileIOBackend;
+use citadel_user::backend::kv::SlotFile;
 use citadel_user::backend::std_file_io::StdFileIO;
 use citadel_user::backend::BackendConnection;
 use citadel_user::misc::AccountError;
+use hooked_slots::{hooked_slot, SlotHooks};
 use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,11 +26,32 @@ type Backend = FileIOBackend<
     citadel_crypt::ratchets::stacked::StackedRatchet,
 >;
 
-/// The disk, counting the files written, and refusing to write any while `full`.
+/// The disk, counting the writes to account stores, and refusing them while `full`.
 #[derive(Default)]
-struct CountedWrites {
+struct Counts {
     written: AtomicUsize,
     full: AtomicBool,
+}
+
+impl SlotHooks for Counts {
+    fn on_write(&self, _len: usize) -> Result<bool, IoError> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(IoError::new("the disk is full"));
+        }
+        let _ = self.written.fetch_add(1, Ordering::SeqCst);
+        Ok(false)
+    }
+    fn on_barrier(&self) -> Result<(), IoError> {
+        Ok(())
+    }
+    fn settle_delay(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct CountedWrites {
+    counts: Arc<Counts>,
 }
 
 #[async_trait]
@@ -34,11 +60,10 @@ impl FileIO for CountedWrites {
         StdFileIO.create_dir_all(path).await
     }
     async fn write_file(&self, path: &str, data: &[u8]) -> Result<(), AccountError> {
-        if self.full.load(Ordering::SeqCst) {
-            return Err(AccountError::msg("the disk is full"));
-        }
-        self.written.fetch_add(1, Ordering::SeqCst);
         StdFileIO.write_file(path, data).await
+    }
+    async fn open_slot(&self, path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
+        hooked_slot(path, self.counts.clone())
     }
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, AccountError> {
         StdFileIO.read_file(path).await
@@ -88,7 +113,7 @@ async fn several_values_change_in_one_write_and_none_does_when_it_fails() {
     let stored = backend.store_byte_map_value(cid, 0, "chat", "page 1", b"old".to_vec());
     assert!(stored.await.unwrap().is_none());
 
-    let before = disk.written.load(Ordering::SeqCst);
+    let before = disk.counts.written.load(Ordering::SeqCst);
     let changes = vec![
         ("page 2".to_string(), value("new")),
         ("count".to_string(), value("2")),
@@ -96,9 +121,9 @@ async fn several_values_change_in_one_write_and_none_does_when_it_fails() {
     ];
     let changed = backend.change_byte_map_values(cid, 0, "chat", changes);
     changed.await.unwrap();
-    assert_eq!(disk.written.load(Ordering::SeqCst) - before, 1);
+    assert_eq!(disk.counts.written.load(Ordering::SeqCst) - before, 1);
 
-    disk.full.store(true, Ordering::SeqCst);
+    disk.counts.full.store(true, Ordering::SeqCst);
     let changes = vec![
         ("page 3".to_string(), value("x")),
         ("count".to_string(), value("3")),
@@ -112,5 +137,32 @@ async fn several_values_change_in_one_write_and_none_does_when_it_fails() {
         ("count".to_string(), b"2".to_vec()),
     ]);
     assert_eq!(after_a_restart, expected);
+
+    // The retry: the same changes, which memory already holds. Memory is not the disk, so it
+    // must not be skipped as unchanged; and once the disk is current, the same again costs
+    // nothing (or this would be the optimisation removed).
+    disk.counts.full.store(false, Ordering::SeqCst);
+    let retried = vec![
+        ("page 3".to_string(), value("x")),
+        ("count".to_string(), value("3")),
+    ];
+    let retry = backend.change_byte_map_values(cid, 0, "chat", retried.clone());
+    retry.await.unwrap();
+    let before = disk.counts.written.load(Ordering::SeqCst);
+    let again = backend.change_byte_map_values(cid, 0, "chat", retried);
+    again.await.unwrap();
+    assert_eq!(
+        disk.counts.written.load(Ordering::SeqCst),
+        before,
+        "a current disk was rewritten"
+    );
+    let after_the_retry = all(&connected(&home, Arc::new(StdFileIO)).await, cid).await;
+    let mut expected = expected;
+    let _ = expected.insert("page 3".to_string(), b"x".to_vec());
+    let _ = expected.insert("count".to_string(), b"3".to_vec());
+    assert_eq!(
+        after_the_retry, expected,
+        "the retry was acknowledged but never stored"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

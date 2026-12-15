@@ -30,7 +30,7 @@ inputs:
   tools:
     description: >-
       Cargo tools to install, comma-separated, from the pinned set below (nextest, llvm-cov,
-      deny, audit, make, wasm-pack); empty for none.
+      deny, audit, make, wasm-pack, wasm-bindgen); empty for none.
     required: true
 
 runs:
@@ -58,6 +58,8 @@ runs:
             audit)     echo cargo-audit@0.22.2 ;;
             make)      echo cargo-make@0.37.24 ;;
             wasm-pack) echo wasm-pack@0.15.1 ;;
+            # wasm-bindgen-cli, whose test runner must match Cargo.lock's wasm-bindgen exactly.
+            wasm-bindgen) echo wasm-bindgen@0.2.130 ;;
             *) echo "setup-rust: no pinned version for tool '$1'" >&2; return 1 ;;
           esac
         }

@@ -8,6 +8,7 @@ crate = [
     { name = "citadel_crypt" },
     { name = "citadel_io" },
     { name = "citadel_io_macros" },
+    { name = "citadel_kv" },
     { name = "citadel_link" },
     { name = "citadel_logging" },
     { name = "citadel_media" },
