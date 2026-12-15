@@ -146,6 +146,7 @@ impl<R: Ratchet> Debug for StateContainer<R> {
 
 define_outer_struct_wrapper!(StateContainer, StateContainerInner, <R: Ratchet>, <R>);
 
+mod backend_feed;
 mod channels;
 mod completed_groups;
 mod early_hole_punch;
@@ -340,7 +341,8 @@ pub(crate) struct InboundFileTransfer {
     pub ticket: Ticket,
     pub virtual_target: VirtualTargetType,
     pub metadata: VirtualObjectMetadata,
-    pub stream_to_hd: UnboundedSender<Vec<u8>>,
+    /// Takes the transfer's groups to the backend, and its acks out once they are there.
+    pub(crate) to_backend: backend_feed::BackendFeed,
     /// The header of the packet that completed the object, and the wave count of its group.
     pub reception_complete_tx: citadel_io::tokio::sync::oneshot::Sender<(HdpHeader, u32)>,
     pub local_encryption_level: Option<SecurityLevel>,

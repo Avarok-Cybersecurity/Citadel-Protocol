@@ -1,6 +1,7 @@
 //! Inbound group/file reception for [`StateContainerInner`]: group-header and
 //! file-header intake plus per-wave payload reassembly.
 
+use super::backend_feed::{backend_feed, store_while_feeding, BACKEND_QUEUE_GROUPS};
 use super::inbound_group_bounds::MAX_INBOUND_GROUPS_PER_PEER;
 use super::includes::*;
 use citadel_io::{error, Dbg, ErrorCode};
@@ -116,7 +117,9 @@ impl<R: Ratchet> StateContainerInner<R> {
         log::trace!(target: "citadel", "File header {session_cid}: {key:?} | revfs_pull: {is_revfs_pull}");
 
         if let dashmap::mapref::entry::Entry::Vacant(e) = self.inbound_files.entry(key) {
-            let (stream_to_hd, stream_to_hd_rx) = unbounded::<Vec<u8>>();
+            // The transfer's acks leave on the stream its header ack does.
+            let (to_backend, feeder, groups) =
+                backend_feed(preferred_primary_stream.clone(), BACKEND_QUEUE_GROUPS);
 
             let security_level_rebound: SecurityLevel = header.security_level.into();
             let timestamp = self.time_tracker.get_global_time_ns();
@@ -135,7 +138,7 @@ impl<R: Ratchet> StateContainerInner<R> {
                 virtual_target,
                 metadata: metadata.clone(),
                 reception_complete_tx,
-                stream_to_hd,
+                to_backend,
                 local_encryption_level,
                 // Every later packet of the transfer, both ways, carries this version.
                 ratchet_pin: self.transfer_pins.pin(pin_peer, ratchet.clone()),
@@ -225,18 +228,12 @@ impl<R: Ratchet> StateContainerInner<R> {
                             // and get ready to begin streaming
                             let status = tx_status.clone();
                             let stored = match is_revfs_pull {
-                                true => pers.stream_pulled_object_to_backend(
-                                    stream_to_hd_rx,
-                                    &metadata,
-                                    status,
-                                ),
-                                false => pers.stream_object_to_backend(
-                                    stream_to_hd_rx,
-                                    &metadata,
-                                    status,
-                                ),
+                                true => {
+                                    pers.stream_pulled_object_to_backend(groups, &metadata, status)
+                                }
+                                false => pers.stream_object_to_backend(groups, &metadata, status),
                             };
-                            let outcome = match stored.await {
+                            let outcome = match store_while_feeding(stored, feeder).await {
                                 Ok(()) => {
                                     // TODO: Consider adding a function that waits for the actual file size to be equal to the metadata plaintext length
                                     // in order to not allow the kernel logic to prematurely read the file contents while still syncing.
@@ -422,8 +419,19 @@ impl<R: Ratchet> StateContainerInner<R> {
             (status, ticket, file_key)
         };
 
-        let mut send_wave_ack = false;
         let mut complete = false;
+        let craft_wave_ack = || {
+            packet_crafter::group::craft_wave_ack(
+                hr,
+                header.context_info.get().into(),
+                get_resp_target_cid_from_header(header),
+                header.group.get(),
+                header.wave_id.get(),
+                ts,
+                None,
+                header.security_level.into(),
+            )
+        };
 
         match status {
             GroupReceiverStatus::GROUP_COMPLETE(_last_wid) => {
@@ -445,12 +453,11 @@ impl<R: Ratchet> StateContainerInner<R> {
                 let bytes_in_group = chunk.len();
 
                 // Snapshot the fields we need from the inbound-file entry, then release the `Ref` so the
-                // `inbound_files.remove` below cannot self-deadlock. `stream_to_hd` is an
-                // `UnboundedSender` — cheap to clone.
+                // `inbound_files.remove` below cannot self-deadlock. `to_backend` is cheap to clone.
                 // Group ids are drawn from a per-session counter, so a session's second file does
                 // not start at 0: completion is counted in groups rendered, not read off the id.
                 let (
-                    stream_to_hd,
+                    to_backend,
                     groups_rendered,
                     total_groups,
                     plaintext_length,
@@ -466,7 +473,7 @@ impl<R: Ratchet> StateContainerInner<R> {
                     })?;
                     fc.groups_rendered += 1;
                     (
-                        fc.stream_to_hd.clone(),
+                        fc.to_backend.clone(),
                         fc.groups_rendered,
                         fc.total_groups,
                         fc.metadata.plaintext_length,
@@ -485,11 +492,16 @@ impl<R: Ratchet> StateContainerInner<R> {
                         .map_err(|err| (err, ticket, object_id))?;
                 }
 
-                stream_to_hd
-                    .unbounded_send(chunk)
-                    .map_err(|err| (NetworkError::generic(err.to_string()), ticket, object_id))?;
-
-                send_wave_ack = true;
+                // The ack completing the group leaves once the group is with the backend; the
+                // last group's, once the whole object is stored (`on_file_header_received`).
+                let then_ack = if groups_rendered >= total_groups {
+                    None
+                } else {
+                    Some(craft_wave_ack().map_err(|err| (err, ticket, object_id))?)
+                };
+                to_backend
+                    .group(chunk, then_ack)
+                    .map_err(|err| (err, ticket, object_id))?;
 
                 if groups_rendered >= total_groups {
                     complete = true;
@@ -504,10 +516,9 @@ impl<R: Ratchet> StateContainerInner<R> {
                             )
                         })?
                         .1;
-                    // status of reception complete now located where the streaming to HD completes
-                    // we need only take the sender and send a signal to prove that we finished correctly here
-                    // TODO: it seems to be sending the file before the backend streamer even gets a chance to finish
-                    // TODO: Do not send the reception complete tx until after the backend streamer has finished
+                    // The final ack waits for this and for the backend to have stored the object,
+                    // in the task `on_file_header_received` spawned; dropping the record above
+                    // closes the feed, which tells the backend the last group is in.
                     file_container
                         .reception_complete_tx
                         .send((header.clone(), waves_in_group))
@@ -552,8 +563,19 @@ impl<R: Ratchet> StateContainerInner<R> {
             GroupReceiverStatus::INSERT_SUCCESS => {}
 
             GroupReceiverStatus::WAVE_COMPLETE(..) => {
-                // send wave ACK to update progress on adjacent node
-                send_wave_ack = true;
+                // The sender's progress, which leaves behind any group of its file still on its
+                // way to the backend.
+                let wave_ack = craft_wave_ack().map_err(|err| (err, ticket, object_id))?;
+                let to_backend = self
+                    .inbound_files
+                    .get(&file_key)
+                    .map(|fc| fc.to_backend.clone());
+                match to_backend {
+                    Some(to_backend) => to_backend
+                        .ack(wave_ack)
+                        .map_err(|err| (err, ticket, object_id))?,
+                    None => return Ok(PrimaryProcessorResult::ReplyToSender(wave_ack)),
+                }
             }
 
             res => {
@@ -565,24 +587,6 @@ impl<R: Ratchet> StateContainerInner<R> {
             log::trace!(target: "citadel", "Finished receiving file {file_key:?}");
             let _ = self.inbound_files.remove(&file_key);
             let _ = self.file_transfer_handles.remove(&file_key);
-        }
-
-        if send_wave_ack {
-            // only send a wave ack if incomplete, since the backend sync will send it
-            if !complete {
-                let wave_ack = packet_crafter::group::craft_wave_ack(
-                    hr,
-                    header.context_info.get().into(),
-                    get_resp_target_cid_from_header(header),
-                    header.group.get(),
-                    header.wave_id.get(),
-                    ts,
-                    None,
-                    header.security_level.into(),
-                )
-                .map_err(|err| (err, ticket, object_id))?;
-                return Ok(PrimaryProcessorResult::ReplyToSender(wave_ack));
-            }
         }
 
         Ok(PrimaryProcessorResult::Void)

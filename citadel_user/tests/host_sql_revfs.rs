@@ -7,7 +7,8 @@ mod sqlite_host;
 #[path = "common/revfs_support.rs"]
 mod support;
 
-use citadel_io::tokio::sync::mpsc::unbounded_channel;
+use citadel_io::tokio::sync::mpsc::error::TrySendError;
+use citadel_io::tokio::sync::mpsc::{channel, unbounded_channel};
 use citadel_io::{tokio, ErrorCode};
 use citadel_types::crypto::SecurityLevel;
 use citadel_types::proto::ObjectTransferStatus;
@@ -114,8 +115,9 @@ async fn a_failed_write_ends_the_upload_while_the_sender_is_open_and_keeps_the_o
 
     let groups = vec![bytes(10, 2), bytes(10, 3)];
     let meta = metadata("/a", &groups);
-    let (tx, rx) = unbounded_channel();
-    tx.send(groups[0].clone()).unwrap();
+    // Room for both groups, so a refused send below can only mean the stream was released.
+    let (tx, rx) = channel(groups.len());
+    tx.try_send(groups[0].clone()).unwrap();
     let (status_tx, _status_rx) = unbounded_channel();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -126,7 +128,7 @@ async fn a_failed_write_ends_the_upload_while_the_sender_is_open_and_keeps_the_o
     let err = result.unwrap_err();
     assert!(err.to_string().contains("refused"), "{err}");
     assert!(
-        tx.send(groups[1].clone()).is_err(),
+        matches!(tx.try_send(groups[1].clone()), Err(TrySendError::Closed(_))),
         "the stream was not released"
     );
 

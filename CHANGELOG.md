@@ -27,8 +27,17 @@
   on wasm32, where a node can now keep objects larger than 4 GB. The wire form is unchanged, and so
   are the TypeScript bindings; `@avarok/citadel-protocol-types` is 0.15.5 because the Rust types it
   is generated from changed.
+- `BackendConnection::stream_object_to_backend` and `stream_pulled_object_to_backend` take an
+  `ObjectGroups`, a bounded `tokio::sync::mpsc::Receiver<Vec<u8>>`, in place of an unbounded one.
+  A backend drains it as before; what feeds it now waits while the backend is behind.
 
 ### Fixed
+
+- **A receiver whose store is slower than the network holds at most a few groups for it, and the
+  sender goes at the store's pace.** Reassembled groups queued for the store without limit, and
+  each was acked before any of it was written. A group's acks now leave once it is with the
+  backend, and a sender that keeps sending past its acks fails with
+  `ErrorCode::FileTransferAheadOfStore` (667). Nothing on the wire changed.
 
 - **A request to register with someone who is away stands until they answer it.** It could be
   answered only while the asker stayed signed in, for an hour at most, and a ninth repeat came back

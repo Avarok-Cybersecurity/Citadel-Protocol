@@ -38,7 +38,7 @@
 //! * `AccountManager` - Uses backend storage
 //! * `PersistenceHandler` - Manages backend lifecycle
 
-use crate::backend::BackendConnection;
+use crate::backend::{BackendConnection, ObjectGroups};
 use crate::client_account::ClientNetworkAccount;
 use crate::misc::{AccountError, CNACMetadata};
 use crate::serialization::SyncIO;
@@ -49,7 +49,7 @@ use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user::MutualPeer;
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedSender;
 
 pub(crate) struct MemoryBackend<R: Ratchet, Fcm: Ratchet> {
     pub(crate) clients: RwLock<HashMap<u64, ClientNetworkAccount<R, Fcm>>>,
@@ -477,7 +477,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for MemoryBackend<R, Fc
 
     async fn stream_object_to_backend(
         &self,
-        source: UnboundedReceiver<Vec<u8>>,
+        source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError> {
@@ -486,7 +486,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for MemoryBackend<R, Fc
 }
 
 pub(crate) async fn no_backend_streaming(
-    mut source: UnboundedReceiver<Vec<u8>>,
+    mut source: ObjectGroups,
     _sink_metadata: &VirtualObjectMetadata,
     _status_tx: UnboundedSender<ObjectTransferStatus>,
 ) -> Result<(), AccountError> {

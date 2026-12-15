@@ -106,6 +106,7 @@ mod a_session_releases_what_it_held;
 mod a_session_survives_its_link_being_cut;
 mod a_slow_group_does_not_hold_another_groups_messages;
 mod a_slow_server_does_not_hold_up_other_connects;
+mod a_slow_store_paces_the_sender;
 mod a_stalled_transfer_does_not_hold_its_session;
 mod a_standing_request_is_answered_by_asking_back;
 mod a_tls_server_serves_on_a_listener_bound_before_it_starts;
