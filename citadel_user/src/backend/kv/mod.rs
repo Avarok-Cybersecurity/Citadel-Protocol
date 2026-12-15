@@ -21,6 +21,7 @@ macro_rules! for_the_file_backend {
 for_the_file_backend! {
     mod account_store;
     mod accounts;
+    mod accounts_removal;
     mod assemble;
     mod keys;
     mod migrate;

@@ -169,6 +169,7 @@ impl KvAccounts {
     /// Keeps `store`, just opened, as `cid`'s.
     pub(super) async fn adopt(&self, cid: u64, store: AccountStore) {
         *self.cell(cid).lock().await = Some(store);
+        let _ = self.removed.lock().remove(&cid);
     }
 
     /// Runs `cid` on its whole-account file for this start, and records why.

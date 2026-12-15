@@ -142,8 +142,9 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
 
     async fn purge(&self) -> Result<usize, AccountError> {
         let count = self.memory_backend.clients.write().drain().count();
-        // Closed first: a browser cannot remove a file a sync access handle holds.
-        self.kv.forget_all();
+        // Closed first, each after the write under way on it: nothing writes to a store once its
+        // files go, and a browser cannot remove a file a sync access handle holds.
+        self.kv.close_all().await;
         let home_dir = self.directory_store.as_ref().unwrap().home.as_str();
         self.file_io.remove_dir_all(home_dir).await?;
 
