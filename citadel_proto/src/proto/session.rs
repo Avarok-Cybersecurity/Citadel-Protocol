@@ -1874,6 +1874,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 key_cid,
                 groups_needed,
                 metadata,
+                ratchet_pin,
             ) = match virtual_target {
                 VirtualTargetType::LocalGroupServer { session_cid } => {
                     // if we are sending this just to the HyperLAN server (in the case of file uploads),
@@ -1951,6 +1952,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         timestamp,
                         local_encryption_level,
                     )?;
+                    // Every packet of the transfer, both ways, carries this version.
+                    let ratchet_pin = state_container
+                        .transfer_pins
+                        .pin(C2S_IDENTITY_CID, latest_hr.clone());
                     (
                         to_primary_stream,
                         file_header,
@@ -1959,6 +1964,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         session_cid,
                         groups_needed,
                         file_metadata,
+                        ratchet_pin,
                     )
                 }
 
@@ -2061,6 +2067,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         .incrementing_group_id_file_transfer
                         .fetch_add(amt_to_reserve as _, Ordering::Relaxed);
 
+                    // Every packet of the transfer, both ways, carries this version.
+                    let ratchet_pin = state_container
+                        .transfer_pins
+                        .pin(target_cid, latest_usable_ratchet.clone());
                     (
                         preferred_primary_stream,
                         file_header,
@@ -2069,6 +2079,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         target_cid,
                         groups_needed,
                         file_metadata,
+                        ratchet_pin,
                     )
                 }
 
@@ -2100,6 +2111,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 target_cid,
                 next_gs_alerter,
                 start: Some(start),
+                ratchet_pin,
             };
             let file_key = FileKey::new(object_id);
             let _ = state_container

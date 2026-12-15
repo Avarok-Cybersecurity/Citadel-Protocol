@@ -38,6 +38,7 @@ use crate::proto::packet_processor::header_to_response_vconn_type;
 use crate::proto::packet_processor::primary_group_packet::{
     get_orientation_safe_ratchet, get_resp_target_cid_from_header, ordered_channel_cid,
 };
+use crate::proto::state_container::transfer_pins::{get_transfer_safe_ratchet, pin_peer};
 use crate::proto::{get_file_primary_stream, send_with_error_logging};
 use citadel_crypt::ratchets::Ratchet;
 use citadel_types::proto::TransferType;
@@ -68,12 +69,16 @@ pub fn process_file_packet<R: Ratchet, T: PlatformOps>(
         as Ref<&[u8], HdpHeader>;
     let ratchet = {
         let state_container = inner_state!(session.state_container);
+        let version = header.entropy_bank_version.get();
+        // A transfer's later packets may carry a version only its pin still holds; a new
+        // transfer's header is sealed under the latest ratchet, so it never needs one.
         return_if_none!(
-            get_orientation_safe_ratchet(
-                header.entropy_bank_version.get(),
-                &state_container,
-                proxy_cid_info
-            ),
+            if header.cmd_aux == packet_flags::cmd::aux::file::FILE_HEADER {
+                get_orientation_safe_ratchet(version, &state_container, proxy_cid_info)
+            } else {
+                get_transfer_safe_ratchet(version, &state_container, proxy_cid_info)
+                    .map(|(ratchet, _)| ratchet)
+            },
             "Unable to get proper HR"
         )
     };
@@ -133,20 +138,17 @@ pub fn process_file_packet<R: Ratchet, T: PlatformOps>(
                             let vfm = payload.file_metadata;
                             let local_encryption_level = payload.local_encryption_level;
                             log::trace!(target: "citadel", "Declared local encryption level on file header: {local_encryption_level:?}");
-                            let (target_cid, v_target_flipped) = match v_target {
+                            let v_target_flipped = match v_target {
                                 VirtualConnectionType::LocalGroupPeer {
                                     session_cid,
                                     peer_cid: target_cid,
-                                } => (
-                                    session_cid,
-                                    VirtualConnectionType::LocalGroupPeer {
-                                        session_cid: target_cid,
-                                        peer_cid: session_cid,
-                                    },
-                                ),
+                                } => VirtualConnectionType::LocalGroupPeer {
+                                    session_cid: target_cid,
+                                    peer_cid: session_cid,
+                                },
 
                                 VirtualConnectionType::LocalGroupServer { session_cid } => {
-                                    (0, VirtualConnectionType::LocalGroupServer { session_cid })
+                                    VirtualConnectionType::LocalGroupServer { session_cid }
                                 }
 
                                 _ => {
@@ -194,7 +196,7 @@ pub fn process_file_packet<R: Ratchet, T: PlatformOps>(
                                     session.account_manager.get_persistence_handler(),
                                     session.state_container.clone(),
                                     ratchet,
-                                    target_cid,
+                                    pin_peer(proxy_cid_info),
                                     v_target_flipped,
                                     preferred_primary_stream,
                                     local_encryption_level,
