@@ -100,7 +100,7 @@ impl<R: Ratchet> StateContainerInner<R> {
         pers: &PersistenceHandler<R, R>,
         state_container: StateContainer<R>,
         ratchet: R,
-        _target_cid: u64,
+        pin_peer: u64,
         v_target_flipped: VirtualTargetType,
         preferred_primary_stream: OutboundPrimaryStreamSender,
         local_encryption_level: Option<SecurityLevel>,
@@ -137,6 +137,8 @@ impl<R: Ratchet> StateContainerInner<R> {
                 reception_complete_tx,
                 stream_to_hd,
                 local_encryption_level,
+                // Every later packet of the transfer, both ways, carries this version.
+                ratchet_pin: self.transfer_pins.pin(pin_peer, ratchet.clone()),
             };
 
             let (start_recv_tx, start_recv_rx) = if !is_revfs_pull {

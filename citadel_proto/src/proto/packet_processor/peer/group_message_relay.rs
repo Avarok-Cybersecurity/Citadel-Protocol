@@ -111,7 +111,7 @@ async fn fan_out<R: Ratchet, T: PlatformOps>(
             return Relay::Refused(GroupBroadcast::MessageRefused { key, refusal });
         }
     };
-    let mut book = peer_layer.group_order.clone().lock_owned().await;
+    let mut book = peer_layer.group_order.lock(key).await;
     match peer_layer
         .group_log_refuses(&mut book, key, message.len())
         .await

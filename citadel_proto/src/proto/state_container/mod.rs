@@ -167,6 +167,7 @@ mod stale_token;
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) mod test_support;
 mod transfer_error;
+pub(crate) mod transfer_pins;
 mod vconn_end;
 pub(crate) mod virtual_connections;
 pub(crate) use monitoring::server_keep_alive_timeout_ns;
@@ -193,6 +194,8 @@ pub struct StateContainerInner<R: Ratchet> {
     // inbound twin of the `outbound_transmitters` convoy fix — see bench/RESULTS.md "C8 gate").
     pub(super) inbound_files: DashMap<FileKey, InboundFileTransfer>,
     pub(super) outbound_files: HashMap<FileKey, OutboundFileTransfer>,
+    /// The ratchets the transfers in `inbound_files` and `outbound_files` were sealed under.
+    pub(crate) transfer_pins: transfer_pins::TransferPins<R>,
     pub(super) file_transfer_handles: DashMap<FileKey, UnboundedSender<ObjectTransferStatus>>,
     pub(super) inbound_groups: DashMap<GroupKey, GroupReceiverContainer>,
     // Concurrent map (per-entry shard locks): the sender registers a transmitter on send and removes
@@ -341,6 +344,8 @@ pub(crate) struct InboundFileTransfer {
     /// The header of the packet that completed the object, and the wave count of its group.
     pub reception_complete_tx: citadel_io::tokio::sync::oneshot::Sender<(HdpHeader, u32)>,
     pub local_encryption_level: Option<SecurityLevel>,
+    /// Keeps the ratchet the transfer was sealed under usable until this record goes.
+    pub ratchet_pin: transfer_pins::TransferPin,
 }
 
 #[allow(dead_code)]
@@ -356,6 +361,8 @@ pub(crate) struct OutboundFileTransfer {
     pub start: Option<citadel_io::tokio::sync::oneshot::Sender<bool>>,
     // This sends a shutdown signal to the async cryptscambler
     pub stop_tx: Option<citadel_io::tokio::sync::oneshot::Sender<()>>,
+    /// Keeps the ratchet the transfer was sealed under usable until this record goes.
+    pub ratchet_pin: transfer_pins::TransferPin,
 }
 
 impl GroupKey {
@@ -717,6 +724,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             peer_kem_states: HashMap::new(),
             inbound_files: DashMap::new(),
             outbound_files: HashMap::new(),
+            transfer_pins: Default::default(),
             adjacent_protocol_version: None,
             relay_index: crate::proto::traffic::relay_index::RelayIndex::new(),
             triggered_rekeys: Arc::new(Mutex::new(HashMap::new())),

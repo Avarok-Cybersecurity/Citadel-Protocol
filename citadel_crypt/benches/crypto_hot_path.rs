@@ -2,7 +2,9 @@
 //!
 //! Establishes the Phase-0 baseline for the optimization sweep:
 //! - `protect_message_packet` / `validate_message_packet` — the per-message AEAD+ratchet path
-//!   (AES-GCM, ChaCha20-Poly1305, Ascon-80pq), which dominates messaging throughput.
+//!   (AES-GCM, ChaCha20-Poly1305, Ascon-80pq; Standard and Extreme), which dominates messaging
+//!   throughput. Each iteration seals or opens its own packet.
+//! - `protect_message_packet_unsized` — the same seal of a packet with no room for the crypto.
 //! - `par_scramble_encrypt_group` — the per-wave file-transfer encrypt path, across payload sizes.
 //!
 //! Run: `cargo bench -p citadel_crypt --bench crypto_hot_path`
@@ -21,18 +23,24 @@ use criterion::{
 };
 
 const HEADER_LEN: usize = 50;
-/// A control packet, a typical chat message, and a file-sized packet.
-const MSG_LENS: [usize; 3] = [256, 1000, 16 * 1024];
+const MSG_LENS: [usize; 2] = [256, 1150];
 
-/// `[header | plaintext]` with generous capacity so the in-place AEAD seal never reallocates
-/// (we want to measure crypto, not allocator).
-fn plaintext_packet(msg_len: usize) -> BytesMut {
-    let mut p = BytesMut::with_capacity(HEADER_LEN + msg_len + 256);
+/// `[header | plaintext]` with the given capacity.
+fn plaintext_packet(msg_len: usize, capacity: usize) -> BytesMut {
+    let mut p = BytesMut::with_capacity(capacity);
     for x in 0..HEADER_LEN {
         p.put_u8(x as u8);
     }
     p.put_bytes(0xAB, msg_len);
     p
+}
+
+/// A packet sized as the crafters size one: room for every layer's PID, tag and nonce trailer.
+fn presized_packet(ratchet: &impl Ratchet, sec: SecurityLevel, msg_len: usize) -> BytesMut {
+    let capacity = ratchet
+        .protected_packet_capacity(Some(sec), HEADER_LEN, msg_len)
+        .unwrap();
+    plaintext_packet(msg_len, capacity)
 }
 
 const ALGOS: &[(&str, EncryptionAlgorithm)] = &[
@@ -41,60 +49,92 @@ const ALGOS: &[(&str, EncryptionAlgorithm)] = &[
     ("ascon80pq", EncryptionAlgorithm::Ascon80pq),
 ];
 
+const LEVELS: &[(&str, SecurityLevel)] = &[
+    ("standard", SecurityLevel::Standard),
+    ("extreme", SecurityLevel::Extreme),
+];
+
+/// Each iteration seals a freshly built packet, presized as the crafters build it, so the
+/// measurement is the seal and nothing the template's own allocation adds.
 fn bench_protect(c: &mut Criterion) {
-    let sec = SecurityLevel::Standard;
     let mut group = c.benchmark_group("protect_message_packet");
-    for (name, enc) in ALGOS {
-        let (alice, _bob) = make_ratchets(*enc, sec);
-        for msg_len in MSG_LENS {
-            let template = plaintext_packet(msg_len);
-            group.throughput(Throughput::Bytes(msg_len as u64));
-            group.bench_function(BenchmarkId::new(*name, msg_len), |b| {
-                b.iter_batched(
-                    || template.clone(),
-                    |mut pkt| {
-                        alice
-                            .protect_message_packet(Some(sec), HEADER_LEN, &mut pkt)
-                            .unwrap();
-                        black_box(pkt)
-                    },
-                    BatchSize::SmallInput,
-                )
-            });
+    for (level_name, sec) in LEVELS {
+        for (name, enc) in ALGOS {
+            let (alice, _bob) = make_ratchets(*enc, *sec);
+            for msg_len in MSG_LENS {
+                group.throughput(Throughput::Bytes(msg_len as u64));
+                let id = BenchmarkId::new(format!("{name}/{level_name}"), msg_len);
+                group.bench_function(id, |b| {
+                    b.iter_batched(
+                        || presized_packet(&alice, *sec, msg_len),
+                        |mut pkt| {
+                            alice
+                                .protect_message_packet(Some(*sec), HEADER_LEN, &mut pkt)
+                                .unwrap();
+                            black_box(pkt)
+                        },
+                        BatchSize::SmallInput,
+                    )
+                });
+            }
         }
     }
     group.finish();
 }
 
-/// The receiver's anti-replay window refuses a packet it has already opened, so every iteration
-/// validates a packet sealed for it alone: the seal runs in the untimed setup, in send order, and
-/// only the open is timed. (Validating one packet repeatedly failed on the second iteration.)
-fn bench_validate(c: &mut Criterion) {
+/// The seal of a packet built with room for its header and payload only, as most crafters built
+/// them before they were presized: whatever the seal then reallocates is in this number.
+fn bench_protect_unsized(c: &mut Criterion) {
     let sec = SecurityLevel::Standard;
+    let mut group = c.benchmark_group("protect_message_packet_unsized");
+    let (alice, _bob) = make_ratchets(EncryptionAlgorithm::AES_GCM_256, sec);
+    for msg_len in MSG_LENS {
+        group.throughput(Throughput::Bytes(msg_len as u64));
+        group.bench_function(BenchmarkId::new("aes_gcm_256", msg_len), |b| {
+            b.iter_batched(
+                || plaintext_packet(msg_len, HEADER_LEN + msg_len),
+                |mut pkt| {
+                    alice
+                        .protect_message_packet(Some(sec), HEADER_LEN, &mut pkt)
+                        .unwrap();
+                    black_box(pkt)
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
+    group.finish();
+}
+
+/// Each iteration opens a packet sealed for it in the untimed setup: the receiver's anti-replay
+/// window accepts a packet id once, so opening one sealed packet again would be refused.
+fn bench_validate(c: &mut Criterion) {
     let mut group = c.benchmark_group("validate_message_packet");
-    for (name, enc) in ALGOS {
-        let (alice, bob) = make_ratchets(*enc, sec);
-        for msg_len in MSG_LENS {
-            let template = plaintext_packet(msg_len);
-            group.throughput(Throughput::Bytes(msg_len as u64));
-            group.bench_function(BenchmarkId::new(*name, msg_len), |b| {
-                b.iter_batched(
-                    || {
-                        let mut p = template.clone();
-                        alice
-                            .protect_message_packet(Some(sec), HEADER_LEN, &mut p)
-                            .unwrap();
-                        let header = p.split_to(HEADER_LEN);
-                        (header, p)
-                    },
-                    |(header, mut payload)| {
-                        bob.validate_message_packet(Some(sec), &header[..], &mut payload)
-                            .unwrap();
-                        black_box(payload)
-                    },
-                    BatchSize::SmallInput,
-                )
-            });
+    for (level_name, sec) in LEVELS {
+        for (name, enc) in ALGOS {
+            let (alice, bob) = make_ratchets(*enc, *sec);
+            for msg_len in MSG_LENS {
+                group.throughput(Throughput::Bytes(msg_len as u64));
+                let id = BenchmarkId::new(format!("{name}/{level_name}"), msg_len);
+                group.bench_function(id, |b| {
+                    b.iter_batched(
+                        || {
+                            let mut p = presized_packet(&alice, *sec, msg_len);
+                            alice
+                                .protect_message_packet(Some(*sec), HEADER_LEN, &mut p)
+                                .unwrap();
+                            let header = p.split_to(HEADER_LEN);
+                            (header, p)
+                        },
+                        |(header, mut payload)| {
+                            bob.validate_message_packet(Some(*sec), &header[..], &mut payload)
+                                .unwrap();
+                            black_box(payload)
+                        },
+                        BatchSize::SmallInput,
+                    )
+                });
+            }
         }
     }
     group.finish();
@@ -134,5 +174,11 @@ fn bench_scramble(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_protect, bench_validate, bench_scramble);
+criterion_group!(
+    benches,
+    bench_protect,
+    bench_protect_unsized,
+    bench_validate,
+    bench_scramble
+);
 criterion_main!(benches);

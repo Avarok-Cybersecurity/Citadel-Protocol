@@ -63,7 +63,7 @@ use crate::proto::misc::dual_late_init::DualLateInit;
 use crate::proto::misc::dual_rwlock::DualRwLock;
 use crate::proto::session_resume::HeldSessionResume;
 use crate::proto::session_send::{reject_pending_message, send_ratchet_message};
-use crate::proto::session_unsent::drain_after_stop;
+use crate::proto::session_unsent::stop_sender;
 //use futures_codec::Framed;
 use crate::proto::disconnect_tracker::{DisconnectSignalTracker, DisconnectToken};
 use crate::proto::node_result::{ConnectFail, Disconnect, InternalServerError, NodeResult};
@@ -1874,6 +1874,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 key_cid,
                 groups_needed,
                 metadata,
+                ratchet_pin,
             ) = match virtual_target {
                 VirtualTargetType::LocalGroupServer { session_cid } => {
                     // if we are sending this just to the HyperLAN server (in the case of file uploads),
@@ -1951,6 +1952,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         timestamp,
                         local_encryption_level,
                     )?;
+                    // Every packet of the transfer, both ways, carries this version.
+                    let ratchet_pin = state_container
+                        .transfer_pins
+                        .pin(C2S_IDENTITY_CID, latest_hr.clone());
                     (
                         to_primary_stream,
                         file_header,
@@ -1959,6 +1964,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         session_cid,
                         groups_needed,
                         file_metadata,
+                        ratchet_pin,
                     )
                 }
 
@@ -2061,6 +2067,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         .incrementing_group_id_file_transfer
                         .fetch_add(amt_to_reserve as _, Ordering::Relaxed);
 
+                    // Every packet of the transfer, both ways, carries this version.
+                    let ratchet_pin = state_container
+                        .transfer_pins
+                        .pin(target_cid, latest_usable_ratchet.clone());
                     (
                         preferred_primary_stream,
                         file_header,
@@ -2069,6 +2079,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         target_cid,
                         groups_needed,
                         file_metadata,
+                        ratchet_pin,
                     )
                 }
 
@@ -2100,6 +2111,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 target_cid,
                 next_gs_alerter,
                 start: Some(start),
+                ratchet_pin,
             };
             let file_key = FileKey::new(object_id);
             let _ = state_container
@@ -2342,17 +2354,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 citadel_io::tokio::select! {
                     // Stopped on purpose: what was accepted is sent, not refused.
                     res = stopper_rx.recv() => {
-                        if res.is_ok() {
-                            // A caller's channel is closed first, so nothing lands after the drain
-                            // and goes unanswered: a later send fails, and is reported undelivered.
-                            // A hop hands over what it holds, then ends the feed itself.
-                            if matches!(feed, crate::proto::session_unsent::Feed::HeldByCaller) {
-                                rx_session_requests.close();
-                            }
-                            // No answer will come now: a sender waiting for a place is refused.
-                            this.group_send_window.close();
-                            drain_after_stop(this, virtual_connection_type, &mut rx_session_requests).await;
-                        }
+                        stop_sender(this, &feed, virtual_connection_type, &mut rx_session_requests, res.is_ok()).await;
                         break Ok::<(), NetworkError>(());
                     }
 
@@ -2361,25 +2363,47 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                             Some(request) => {
                                 match request {
                                     SessionRequest::SendMessage(other) => {
-                                        // Read guard on the hot messaging path (unchanged behaviour).
-                                        let state_container = inner_state!(this.state_container);
-                                        if let Err((err, ticket_opt, payload_opt)) = send_ratchet_message(
-                                            this,
-                                            &state_container,
-                                            other,
-                                            virtual_connection_type,
-                                        ) {
-                                            if let Some(ticket) = ticket_opt {
-                                                reject_pending_message(to_kernel_tx, ticket, payload_opt.as_ref());
-                                            }
+                                        let weight = crate::proto::send_credit::weight(&other);
+                                        // Queued only once the stream is within its flow window, so a
+                                        // peer that reads slowly holds the application's sends back.
+                                        let stream = inner_state!(this.state_container)
+                                            .get_preferred_stream(virtual_connection_type.get_target_cid())
+                                            .cloned();
+                                        let stopped = match stream {
+                                            Some(stream) => citadel_io::tokio::select! {
+                                                biased;
+                                                res = stopper_rx.recv() => Some(res.is_ok()),
+                                                _ = stream.room() => None,
+                                            },
+                                            None => None,
+                                        };
+                                        {
+                                            // Read guard on the hot messaging path (unchanged behaviour).
+                                            let state_container = inner_state!(this.state_container);
+                                            if let Err((err, ticket_opt, payload_opt)) = send_ratchet_message(
+                                                this,
+                                                &state_container,
+                                                other,
+                                                virtual_connection_type,
+                                            ) {
+                                                if let Some(ticket) = ticket_opt {
+                                                    reject_pending_message(to_kernel_tx, ticket, payload_opt.as_ref());
+                                                }
 
-                                            to_kernel_tx
-                                                .unbounded_send(NodeResult::InternalServerError(InternalServerError {
-                                                    ticket_opt,
-                                                    cid_opt: this.session_cid.get(),
-                                                    message: err.into_string(),
-                                                }))
-                                                .map_err(|err| NetworkError::generic(err.to_string()))?;
+                                                to_kernel_tx
+                                                    .unbounded_send(NodeResult::InternalServerError(InternalServerError {
+                                                        ticket_opt,
+                                                        cid_opt: this.session_cid.get(),
+                                                        message: err.into_string(),
+                                                    }))
+                                                    .map_err(|err| NetworkError::generic(err.to_string()))?;
+                                            }
+                                        }
+                                        feed.release(weight);
+                                        // Stopped while it waited: it was accepted, so it went out first.
+                                        if let Some(on_purpose) = stopped {
+                                            stop_sender(this, &feed, virtual_connection_type, &mut rx_session_requests, on_purpose).await;
+                                            break Ok(());
                                         }
                                     }
 

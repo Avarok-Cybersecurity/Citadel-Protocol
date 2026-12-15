@@ -53,7 +53,7 @@ pub(crate) async fn resume<R: Ratchet, T: PlatformOps>(
     security_level: SecurityLevel,
 ) -> Result<(), NetworkError> {
     let peer_layer = &session.hypernode_peer_layer;
-    let _ordered = peer_layer.group_order.clone().lock_owned().await;
+    let _ordered = peer_layer.group_order.lock(key).await;
     if !peer_layer.mark_resumed(key, member).await {
         log::warn!(target: "citadel", "Not resuming {key:?} for {member}: not a member");
         return Ok(());
@@ -134,7 +134,7 @@ pub(crate) async fn refounded<R: Ratchet, T: PlatformOps>(
     security_level: SecurityLevel,
 ) {
     let peer_layer = &session.hypernode_peer_layer;
-    let _ordered = peer_layer.group_order.clone().lock_owned().await;
+    let _ordered = peer_layer.group_order.lock(key).await;
     let Some((tree, owner, members)) = peer_layer.refound_tree(key).await else {
         return;
     };

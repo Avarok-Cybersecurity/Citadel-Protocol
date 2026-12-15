@@ -193,8 +193,7 @@ impl<R: Ratchet> ObjectTransmitter<R> {
             for packet in packets {
                 // Send header + ciphertext-slice as two buffers; the vectored wire writer
                 // emits them without concatenating, eliminating the per-chunk payload copy.
-                if let Err(err) =
-                    to_primary_stream.unbounded_send_split(packet.header, packet.payload)
+                if let Err(err) = to_primary_stream.send_file_payload(packet.header, packet.payload)
                 {
                     log::error!(target: "citadel", "[FILE] to_primary_stream died {err:?}");
                 }
@@ -355,8 +354,11 @@ pub(crate) mod group {
             object_id,
         };
 
-        let mut packet =
-            BytesMut::with_capacity(GROUP_HEADER_ACK_LEN + header_ack.serialized_size().unwrap());
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            GROUP_HEADER_ACK_LEN - HDP_HEADER_BYTE_LEN + header_ack.serialized_size().unwrap(),
+        );
         header.inscribe_into(&mut packet);
 
         header_ack.serialize_into_buf(&mut packet).unwrap();
@@ -428,8 +430,11 @@ pub(crate) mod group {
         };
 
         let wave_ack = WaveAck { range };
-        let mut packet =
-            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + wave_ack.serialized_size().unwrap());
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            wave_ack.serialized_size().unwrap(),
+        );
         header.inscribe_into(&mut packet);
         wave_ack.serialize_into_buf(&mut packet).unwrap();
 
@@ -509,8 +514,11 @@ pub(crate) mod do_connect {
             resume_request,
         };
 
-        let mut packet =
-            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + payload.serialized_size().unwrap());
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap(),
+        );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
@@ -617,8 +625,11 @@ pub(crate) mod do_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet =
-            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + payload.serialized_size().unwrap());
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap(),
+        );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
@@ -652,7 +663,8 @@ pub(crate) mod do_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
 
         ratchet
@@ -704,7 +716,9 @@ pub(crate) mod keep_alive {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
             .unwrap();
@@ -841,12 +855,15 @@ pub(crate) mod do_register {
             target_cid: U64::new(0),
         };
 
-        let total_len = HDP_HEADER_BYTE_LEN;
-        let mut packet = BytesMut::with_capacity(total_len);
         let payload = DoRegisterStage2Packet {
             credentials: credentials.clone(),
             pq,
         };
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
@@ -881,7 +898,11 @@ pub(crate) mod do_register {
             target_cid: U64::new(0),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + success_message_len);
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            success_message_len,
+        );
         header.inscribe_into(&mut packet);
         packet.put(success_message);
 
@@ -958,7 +979,9 @@ pub(crate) mod do_disconnect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
             .unwrap();
@@ -989,7 +1012,9 @@ pub(crate) mod do_disconnect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
 
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1027,7 +1052,9 @@ pub(crate) mod do_deregister {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
 
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1065,7 +1092,9 @@ pub(crate) mod do_deregister {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
 
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1139,10 +1168,7 @@ pub(crate) mod pre_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
-
-        SynPacket::<R> {
+        let payload = SynPacket::<R> {
             transfer,
             session_security_settings,
             peer_only_connect_protocol,
@@ -1150,9 +1176,14 @@ pub(crate) mod pre_connect {
             udp_mode,
             keep_alive_timeout,
             nat_type,
-        }
-        .serialize_into_buf(&mut packet)
-        .unwrap();
+        };
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            static_aux_hr,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
+        payload.serialize_into_buf(&mut packet).unwrap();
 
         static_aux_hr
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1191,12 +1222,14 @@ pub(crate) mod pre_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
+        let payload = SynAckPacket::<R> { transfer, nat_type };
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            static_aux_hr,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
         header.inscribe_into(&mut packet);
-
-        SynAckPacket::<R> { transfer, nat_type }
-            .serialize_into_buf(&mut packet)
-            .unwrap();
+        payload.serialize_into_buf(&mut packet).unwrap();
 
         static_aux_hr
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1234,12 +1267,14 @@ pub(crate) mod pre_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = BytesMut::new();
+        let payload = PreConnectStage0 { node_type };
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
         header.inscribe_into(&mut packet);
-
-        PreConnectStage0 { node_type }
-            .serialize_into_buf(&mut packet)
-            .unwrap();
+        payload.serialize_into_buf(&mut packet).unwrap();
 
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
 
@@ -1282,7 +1317,9 @@ pub(crate) mod pre_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
 
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
         Ok(packet)
@@ -1310,7 +1347,9 @@ pub(crate) mod pre_connect {
             target_cid: U64::new(0),
         };
 
-        let mut packet = header.as_packet();
+        let mut packet =
+            crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
+        header.inscribe_into(&mut packet);
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
         Ok(packet)
     }
@@ -1350,7 +1389,6 @@ pub(crate) mod peer_cmd {
     use crate::proto::remote::Ticket;
     use bytes::BytesMut;
     use citadel_crypt::ratchets::Ratchet;
-    use citadel_crypt::scramble::crypt_splitter::AES_GCM_GHASH_OVERHEAD;
     use citadel_types::crypto::SecurityLevel;
     use citadel_user::serialization::SyncIO;
     use serde::Serialize;
@@ -1406,8 +1444,10 @@ pub(crate) mod peer_cmd {
         };
 
         let peer_cmd_serialized_len = peer_command.serialized_size().unwrap();
-        let mut packet = BytesMut::with_capacity(
-            HDP_HEADER_BYTE_LEN + peer_cmd_serialized_len + AES_GCM_GHASH_OVERHEAD,
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            peer_cmd_serialized_len,
         );
         header.inscribe_into(&mut packet);
         peer_command.serialize_into_buf(&mut packet).unwrap();
@@ -1444,8 +1484,10 @@ pub(crate) mod peer_cmd {
         };
 
         let peer_cmd_serialized_len = peer_command.serialized_size().unwrap();
-        let mut packet = BytesMut::with_capacity(
-            HDP_HEADER_BYTE_LEN + peer_cmd_serialized_len + AES_GCM_GHASH_OVERHEAD,
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            peer_cmd_serialized_len,
         );
         header.inscribe_into(&mut packet);
         peer_command.serialize_into_buf(&mut packet).unwrap();
@@ -1483,8 +1525,11 @@ pub(crate) mod peer_cmd {
         };
         let serialized_len = payload.serialized_size().unwrap();
 
-        let mut packet =
-            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + serialized_len + AES_GCM_GHASH_OVERHEAD);
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            serialized_len,
+        );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
@@ -1505,7 +1550,54 @@ pub(crate) mod peer_cmd {
         timestamp: i64,
         security_level: SecurityLevel,
     ) -> Result<BytesMut, NetworkError> {
-        let header = HdpHeader {
+        let header =
+            group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
+        let serialized_len = payload.serialized_size().unwrap();
+
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            serialized_len,
+        );
+        header.inscribe_into(&mut packet);
+        payload.serialize_into_buf(&mut packet).unwrap();
+
+        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
+        Ok(packet)
+    }
+
+    /// [`craft_group_message_packet`] for a broadcast already serialized: a fan-out serializes it
+    /// once and seals it for each member.
+    pub(crate) fn craft_serialized_group_message_packet<R: Ratchet>(
+        ratchet: &R,
+        serialized: &[u8],
+        ticket: Ticket,
+        proxy_target_cid: u64,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> Result<BytesMut, NetworkError> {
+        let header =
+            group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            serialized.len(),
+        );
+        header.inscribe_into(&mut packet);
+        packet.extend_from_slice(serialized);
+
+        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
+        Ok(packet)
+    }
+
+    fn group_message_header<R: Ratchet>(
+        ratchet: &R,
+        ticket: Ticket,
+        proxy_target_cid: u64,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> HdpHeader {
+        HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::PEER_CMD,
             cmd_aux: packet_flags::cmd::aux::peer_cmd::GROUP_BROADCAST,
@@ -1518,16 +1610,7 @@ pub(crate) mod peer_cmd {
             entropy_bank_version: U32::new(ratchet.version()),
             timestamp: I64::new(timestamp),
             target_cid: U64::new(proxy_target_cid),
-        };
-        let serialized_len = payload.serialized_size().unwrap();
-
-        let mut packet =
-            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + serialized_len + AES_GCM_GHASH_OVERHEAD);
-        header.inscribe_into(&mut packet);
-        payload.serialize_into_buf(&mut packet).unwrap();
-
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        }
     }
 }
 
@@ -1578,13 +1661,17 @@ pub(crate) mod file {
             target_cid: U64::new(virtual_target.get_target_cid()),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
         let payload = FileTransferErrorPacket {
             error_message,
             object_id,
         };
 
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
@@ -1626,14 +1713,18 @@ pub(crate) mod file {
             target_cid: U64::new(virtual_target.get_target_cid()),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
         let payload = FileHeaderPacket {
             file_metadata,
             virtual_target,
             local_encryption_level,
         };
 
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
@@ -1677,9 +1768,6 @@ pub(crate) mod file {
             target_cid: U64::new(target_cid),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
-
         let payload = FileHeaderAckPacket {
             success,
             virtual_target,
@@ -1687,6 +1775,12 @@ pub(crate) mod file {
             transfer_type,
         };
 
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
         ratchet
@@ -1728,15 +1822,18 @@ pub(crate) mod file {
             target_cid: U64::new(target_cid),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
-
         let payload = ReVFSPullPacket {
             virtual_path,
             delete_on_pull,
             security_level,
         };
 
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
 
@@ -1772,11 +1869,14 @@ pub(crate) mod file {
             target_cid: U64::new(target_cid),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
-
         let payload = ReVFSDeletePacket { virtual_path };
 
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
 
@@ -1813,12 +1913,15 @@ pub(crate) mod file {
             target_cid: U64::new(target_cid),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
-        header.inscribe_into(&mut packet);
-
         let success = error_msg.is_none();
         let payload = ReVFSAckPacket { success, error_msg };
 
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
+        header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1857,9 +1960,12 @@ pub(crate) mod file {
             target_cid: U64::new(target_cid),
         };
 
-        let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN);
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            payload.serialized_size().unwrap_or(0),
+        );
         header.inscribe_into(&mut packet);
-
         payload.serialize_into_buf(&mut packet).unwrap();
         ratchet
             .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
@@ -1963,7 +2069,11 @@ pub(crate) mod hole_punch {
             target_cid: U64::new(target_cid),
         };
 
-        let mut packet = BytesMut::new();
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            plaintext.len(),
+        );
         header.inscribe_into(&mut packet);
         packet.put(plaintext);
 
