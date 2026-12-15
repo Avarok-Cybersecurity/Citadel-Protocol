@@ -117,6 +117,11 @@ pub trait Ratchet:
         packet: &mut T,
     ) -> Result<(), CryptError> {
         let idx = self.verify_level(security_level)?;
+        let payload_len = packet.len().saturating_sub(header_len_bytes);
+        let needed =
+            self.protected_packet_capacity(security_level, header_len_bytes, payload_len)?;
+        // One growth for every layer, if the caller left too little room, instead of one per append.
+        packet.reserve(needed.saturating_sub(packet.len()));
 
         for n in 0..=idx {
             let (pqc, entropy_bank) = self.get_message_pqc_and_entropy_bank_at_layer(Some(n))?;

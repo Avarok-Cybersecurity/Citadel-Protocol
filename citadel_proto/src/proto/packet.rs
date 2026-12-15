@@ -216,6 +216,20 @@ pub(crate) mod packet_sizes {
         ratchet.protected_packet_capacity(Some(level), HDP_HEADER_BYTE_LEN, payload_len)
     }
 
+    /// An empty buffer with room for the HDP header, `payload_len` payload bytes and the seal of
+    /// every layer `level` applies, so `protect_message_packet` never grows it. A `level` the
+    /// ratchet does not support is refused by that seal; the buffer is then sized for the header
+    /// and payload alone.
+    pub(crate) fn sealed_packet_buffer<R: citadel_crypt::ratchets::Ratchet>(
+        ratchet: &R,
+        level: citadel_types::crypto::SecurityLevel,
+        payload_len: usize,
+    ) -> bytes::BytesMut {
+        let capacity = protected_packet_capacity(ratchet, level, payload_len)
+            .unwrap_or(HDP_HEADER_BYTE_LEN + payload_len);
+        bytes::BytesMut::with_capacity(capacity)
+    }
+
     /// Per-layer wire overhead summed over the layers that `level` implies.
     pub(crate) const fn protection_overhead(layers: usize) -> usize {
         layers * MESSAGE_PACKET_PER_LAYER_OVERHEAD

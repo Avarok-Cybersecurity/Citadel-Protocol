@@ -683,28 +683,25 @@ impl PostQuantumContainer {
         )
     }
 
+    /// Appends the next anti-replay PID to `full_packet[header_len..]` and seals that in place,
+    /// authenticating `full_packet[..header_len]`. The packet is never split: with room for the
+    /// PID and the tag (see [`Self::protected_payload_len`]) nothing is copied or allocated.
     pub fn protect_packet_in_place<T: EzBuffer, R: AsRef<[u8]>>(
         &self,
         header_len: usize,
         full_packet: &mut T,
         nonce: R,
     ) -> Result<(), Error> {
-        let nonce = nonce.as_ref();
-        let mut payload = full_packet.split_off(header_len);
-        let header = full_packet;
-
-        // next, push the ARA-generated PID
-        payload.put_u64(self.anti_replay_attack.get_next_pid());
-
-        if let Some(symmetric_key) = self.get_encryption_key() {
-            symmetric_key
-                .encrypt_in_place(nonce, header.subset(0..header_len), &mut payload)
-                .map_err(|_| Error::encryption_failure())?;
-            header.unsplit(payload);
-            Ok(())
-        } else {
-            Err(Error::shared_secret_not_loaded())
+        let symmetric_key = self
+            .get_encryption_key()
+            .ok_or_else(Error::shared_secret_not_loaded)?;
+        if header_len > full_packet.len() {
+            return Err(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange));
         }
+        full_packet.put_u64(self.anti_replay_attack.get_next_pid());
+        symmetric_key
+            .seal_after_header(nonce.as_ref(), header_len, full_packet)
+            .map_err(|_| Error::encryption_failure())
     }
 
     /// Validates the AAD (header) and produces the plaintext given the input of ciphertext
