@@ -80,6 +80,7 @@ mod a_joiner_reads_everything_sent_after_its_channel_opens;
 mod a_key_round_above_the_maximum_is_not_built;
 mod a_late_credentialed_login_is_a_timeout;
 mod a_level_above_the_maximum_is_refused;
+mod a_login_reports_success_with_its_peers_in_place;
 mod a_lost_direct_route_is_not_a_disconnect;
 mod a_lost_position_is_fetched;
 mod a_managed_pair_keeps_its_direct_route;
