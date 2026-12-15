@@ -33,11 +33,14 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 .unwrap()
                 .starts_with(".store-copy")
             {
+                // `/`-joined, as the store names files, whatever the OS separator.
                 let rel = path
                     .strip_prefix(root)
                     .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
+                    .iter()
+                    .map(|part| part.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 let _ = out.insert(rel, std::fs::read(&path).unwrap());
             }
         }
