@@ -64,6 +64,11 @@ tokio = { workspace = true, features = ["test-util"] }
 rtp = "0.17"
 webrtc-srtp = { version = "0.17", default-features = false }
 
+# Instruction counts for the crypto_instructions bench (Valgrind, so Linux only). The runner binary
+# CI installs (`gungraun-runner`) must be this exact version: .github/workflows/bench.yml reads it here.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gungraun = "=0.20.1"
+
 [dev-dependencies]
 citadel_logging = { workspace = true }
 rstest = { workspace = true }
@@ -83,6 +88,11 @@ doctest = false
 
 [[bench]]
 name = "crypto_hot_path"
+harness = false
+
+# B1: the same hot paths plus ML-KEM and ML-DSA as instruction counts, gated on every PR (Linux).
+[[bench]]
+name = "crypto_instructions"
 harness = false
 
 # Citadel UDP media crypto (protect/validate, 64 B header + 1150 B payload) vs SRTP AEAD-AES-128-GCM.

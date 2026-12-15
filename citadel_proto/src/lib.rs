@@ -56,7 +56,9 @@
 //!
 //! ## Feature Flags
 //!
-//! - `multi-threaded`: Enables multi-threaded support
+//! - `multi-threaded`: sessions run on a multi-threaded runtime (futures are `Send`). On by
+//!   default in `citadel_sdk`; without it a node runs single-threaded (`spawn_local` in a
+//!   `LocalSet`), as every wasm32 build does.
 //!
 //! ## Version Compatibility
 //!
@@ -96,6 +98,14 @@ pub const fn build_tag() -> &'static str {
 pub const fn build_tag() -> &'static str {
     "Multi-Threaded"
 }
+
+// `multi-threaded` is a default of citadel_sdk for native nodes only. A browser node runs on one
+// thread; this names the fix when a wasm build takes the defaults, among the errors that follow.
+#[cfg(all(feature = "multi-threaded", target_family = "wasm"))]
+compile_error!(
+    "`multi-threaded` (a citadel_sdk default) is native-only: build citadel_sdk for wasm32 with \
+     `default-features = false` and the browser features you need"
+);
 
 #[cfg(not(feature = "multi-threaded"))]
 #[macro_use]

@@ -185,11 +185,15 @@ jobs:
       # only under multi-threaded cannot go unnoticed.
       - run: cargo check --locked --workspace --benches --features=citadel_sdk/localhost-testing,citadel_sdk/multi-threaded
         if: ${{ !cancelled() }}
-      - run: cargo check --locked --workspace --benches --features=citadel_sdk/localhost-testing
+      - run: cargo check --locked --package citadel_sdk --benches --no-default-features --features=std,filesystem,localhost-testing
         if: ${{ !cancelled() }}
       # Clippy is a superset of `cargo check`, so the wasm32 build checks this job once ran
       # (citadel_pqcrypto without default features, citadel_sdk, citadel_media, the browser
       # security-key backend) are the configurations the script lints.
+      # citadel_sdk is multi-threaded by default, single-threaded through the documented opt-out,
+      # and single-threaded in every browser build (cargo's resolved features; nothing compiles).
+      - name: The SDK's thread model per build
+        run: python3 ci/sdk_threading_gate.py .
       - name: Clippy for wasm32, warnings denied, every browser feature set
         if: ${{ !cancelled() }}
         run: ci/wasm-clippy.sh
@@ -336,12 +340,12 @@ jobs:
       - name: Fetch media test fixtures
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         id: macos_fixtures
-        run: cargo nextest run --locked --package citadel_sdk --features="localhost-testing$VENDORED" --test it -E 'test(/^media_fixtures::/)' --run-ignored only
+        run: cargo nextest run --locked --package citadel_sdk --no-default-features --features="std,filesystem,localhost-testing$VENDORED" --test it -E 'test(/^media_fixtures::/)' --run-ignored only
       - name: citadel_sdk single-threaded testing
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.macos_fixtures.outcome == 'success' }}
         env:
           CITADEL_OFFLINE: "1"
-        run: cargo nextest run --locked --package citadel_sdk --features="localhost-testing$VENDORED"
+        run: cargo nextest run --locked --package citadel_sdk --no-default-features --features="std,filesystem,localhost-testing$VENDORED"
 
   citadel_sdk:
     needs: [static_gates, clippy]
@@ -360,21 +364,25 @@ jobs:
         include:
           - os: ubuntu-latest
             threading: single-threaded
-            features: localhost-testing
+            default_features: --no-default-features
+            features: std,filesystem,localhost-testing
             targets: wasm32-unknown-unknown
             tools: nextest,make,wasm-pack
           - os: ubuntu-latest
             threading: multi-threaded
+            default_features: ""
             features: multi-threaded,localhost-testing
             targets: ""
             tools: nextest
           - os: windows-latest
             threading: single-threaded
-            features: localhost-testing
+            default_features: --no-default-features
+            features: std,filesystem,localhost-testing
             targets: ""
             tools: nextest
           - os: windows-latest
             threading: multi-threaded
+            default_features: ""
             features: multi-threaded,localhost-testing
             targets: ""
             tools: nextest
@@ -403,11 +411,11 @@ jobs:
       # The suite reads the media fixtures from disk only (CITADEL_OFFLINE); this step fetches
       # them, so a network failure fails here and never inside a media test (run 44263624976).
       - name: Fetch media test fixtures
-        run: cargo nextest run --locked --package citadel_sdk --features="${{ matrix.features }}$VENDORED" --test it -E 'test(/^media_fixtures::/)' --run-ignored only
+        run: cargo nextest run --locked --package citadel_sdk ${{ matrix.default_features }} --features="${{ matrix.features }}$VENDORED" --test it -E 'test(/^media_fixtures::/)' --run-ignored only
       - name: ${{ matrix.threading }} testing
         env:
           CITADEL_OFFLINE: "1"
-        run: cargo nextest run --locked --package citadel_sdk --features="${{ matrix.features }}$VENDORED"
+        run: cargo nextest run --locked --package citadel_sdk ${{ matrix.default_features }} --features="${{ matrix.features }}$VENDORED"
       # Blocking. It ran with continue-on-error, so a failure could never turn the run red; the
       # last runs before this change all passed (0 failures in 10 iterations each).
       - name: Ratchet stability test
@@ -450,7 +458,7 @@ jobs:
       # assert "no regression with the feature enabled" rather than io_uring-specific behavior.
       - name: Build with io_uring (single-threaded)
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
-        run: cargo build --locked --package citadel_sdk --features=localhost-testing,io-uring
+        run: cargo build --locked --package citadel_sdk --no-default-features --features=std,filesystem,localhost-testing,io-uring
       - name: Build with io_uring (multi-threaded)
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
         run: cargo build --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring
@@ -494,11 +502,11 @@ jobs:
       # As in the citadel_sdk job: fetched here, read from disk by the suite.
       - name: Fetch media test fixtures
         id: fixtures
-        run: cargo nextest run --locked --package citadel_sdk --features=localhost-testing --release --test it -E 'test(/^media_fixtures::/)' --run-ignored only
+        run: cargo nextest run --locked --package citadel_sdk --no-default-features --features=std,filesystem,localhost-testing --release --test it -E 'test(/^media_fixtures::/)' --run-ignored only
       - name: single-threaded testing
         env:
           CITADEL_OFFLINE: "1"
-        run: cargo nextest run --locked --package citadel_sdk --features=localhost-testing --release
+        run: cargo nextest run --locked --package citadel_sdk --no-default-features --features=std,filesystem,localhost-testing --release
       - name: Fetch media test fixtures (multi-threaded build)
         if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
         run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing --release --test it -E 'test(/^media_fixtures::/)' --run-ignored only

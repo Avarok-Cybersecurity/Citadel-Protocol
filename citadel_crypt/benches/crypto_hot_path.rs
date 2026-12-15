@@ -21,16 +21,17 @@ use criterion::{
 };
 
 const HEADER_LEN: usize = 50;
-const MSG_LEN: usize = 256;
+/// A control packet, a typical chat message, and a file-sized packet.
+const MSG_LENS: [usize; 3] = [256, 1000, 16 * 1024];
 
 /// `[header | plaintext]` with generous capacity so the in-place AEAD seal never reallocates
 /// (we want to measure crypto, not allocator).
-fn plaintext_packet() -> BytesMut {
-    let mut p = BytesMut::with_capacity(HEADER_LEN + MSG_LEN + 256);
+fn plaintext_packet(msg_len: usize) -> BytesMut {
+    let mut p = BytesMut::with_capacity(HEADER_LEN + msg_len + 256);
     for x in 0..HEADER_LEN {
         p.put_u8(x as u8);
     }
-    p.put_bytes(0xAB, MSG_LEN);
+    p.put_bytes(0xAB, msg_len);
     p
 }
 
@@ -43,51 +44,58 @@ const ALGOS: &[(&str, EncryptionAlgorithm)] = &[
 fn bench_protect(c: &mut Criterion) {
     let sec = SecurityLevel::Standard;
     let mut group = c.benchmark_group("protect_message_packet");
-    group.throughput(Throughput::Bytes(MSG_LEN as u64));
     for (name, enc) in ALGOS {
         let (alice, _bob) = make_ratchets(*enc, sec);
-        let template = plaintext_packet();
-        group.bench_function(*name, |b| {
-            b.iter_batched(
-                || template.clone(),
-                |mut pkt| {
-                    alice
-                        .protect_message_packet(Some(sec), HEADER_LEN, &mut pkt)
-                        .unwrap();
-                    black_box(pkt)
-                },
-                BatchSize::SmallInput,
-            )
-        });
+        for msg_len in MSG_LENS {
+            let template = plaintext_packet(msg_len);
+            group.throughput(Throughput::Bytes(msg_len as u64));
+            group.bench_function(BenchmarkId::new(*name, msg_len), |b| {
+                b.iter_batched(
+                    || template.clone(),
+                    |mut pkt| {
+                        alice
+                            .protect_message_packet(Some(sec), HEADER_LEN, &mut pkt)
+                            .unwrap();
+                        black_box(pkt)
+                    },
+                    BatchSize::SmallInput,
+                )
+            });
+        }
     }
     group.finish();
 }
 
+/// The receiver's anti-replay window refuses a packet it has already opened, so every iteration
+/// validates a packet sealed for it alone: the seal runs in the untimed setup, in send order, and
+/// only the open is timed. (Validating one packet repeatedly failed on the second iteration.)
 fn bench_validate(c: &mut Criterion) {
     let sec = SecurityLevel::Standard;
     let mut group = c.benchmark_group("validate_message_packet");
-    group.throughput(Throughput::Bytes(MSG_LEN as u64));
     for (name, enc) in ALGOS {
         let (alice, bob) = make_ratchets(*enc, sec);
-        let mut protected = plaintext_packet();
-        alice
-            .protect_message_packet(Some(sec), HEADER_LEN, &mut protected)
-            .unwrap();
-        group.bench_function(*name, |b| {
-            b.iter_batched(
-                || {
-                    let mut p = protected.clone();
-                    let header = p.split_to(HEADER_LEN);
-                    (header, p)
-                },
-                |(header, mut payload)| {
-                    bob.validate_message_packet(Some(sec), &header[..], &mut payload)
-                        .unwrap();
-                    black_box(payload)
-                },
-                BatchSize::SmallInput,
-            )
-        });
+        for msg_len in MSG_LENS {
+            let template = plaintext_packet(msg_len);
+            group.throughput(Throughput::Bytes(msg_len as u64));
+            group.bench_function(BenchmarkId::new(*name, msg_len), |b| {
+                b.iter_batched(
+                    || {
+                        let mut p = template.clone();
+                        alice
+                            .protect_message_packet(Some(sec), HEADER_LEN, &mut p)
+                            .unwrap();
+                        let header = p.split_to(HEADER_LEN);
+                        (header, p)
+                    },
+                    |(header, mut payload)| {
+                        bob.validate_message_packet(Some(sec), &header[..], &mut payload)
+                            .unwrap();
+                        black_box(payload)
+                    },
+                    BatchSize::SmallInput,
+                )
+            });
+        }
     }
     group.finish();
 }

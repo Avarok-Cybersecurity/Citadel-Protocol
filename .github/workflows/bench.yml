@@ -1,0 +1,135 @@
+name: Benchmarks (regression)
+
+# The regression bench suite (bench/RESULTS.md, "Regression suite"):
+# - instructions (every pull request): B1, the crypto hot paths plus ML-KEM and ML-DSA counted by
+#   Callgrind. The merge-base is measured first and saved as the baseline, then the head is compared
+#   with it in the same job, on the same machine: a rise over 3% in any benchmark fails the job.
+#   Instruction counts do not move with load, so a shared runner can gate on them.
+# - end-to-end (nightly and by hand): B2 messaging, B3 connect, B4 rekey, B5 sign-in (with its cost
+#   floor) and B6 wasm, appended to bench/history.jsonl. The history lives in this runner class's
+#   cache, and ci/bench_compare.py compares each run with the previous one from the same runner
+#   class; a regression fails the run, which is the alert. Wall-clock numbers on a shared runner
+#   are noisy, so their limits are wide (10-20%) and only the nightly run judges them.
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_MIN_STACK: 40971520
+  IN_CI: "true"
+
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+jobs:
+  instructions:
+    name: B1 crypto instruction counts (merge-base vs head)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Callgrind finds a benchmark by its symbol: no LTO (it inlines the benchmark away), symbols
+      # kept. Both builds share this target directory, where gungraun keeps the saved baseline.
+      CARGO_PROFILE_BENCH_LTO: "off"
+      CARGO_PROFILE_BENCH_STRIP: "false"
+      CARGO_PROFILE_BENCH_DEBUG: "true"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: bench-instructions
+          cache-on-failure: "false"
+          targets: ""
+          components: ""
+          tools: ""
+      - name: Valgrind, and the gungraun runner at the version citadel_crypt pins
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind
+          version=$(sed -n 's/^gungraun = "=\(.*\)"$/\1/p' citadel_crypt/Cargo.toml)
+          test -n "$version"
+          cargo install --locked gungraun-runner --version "$version"
+      - name: The merge-base, saved as the baseline
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          git worktree add "$RUNNER_TEMP/base" "$base"
+          if [ ! -f "$RUNNER_TEMP/base/citadel_crypt/benches/crypto_instructions.rs" ]; then
+            echo "The merge-base has no crypto_instructions bench: nothing to compare against."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          (cd "$RUNNER_TEMP/base" && cargo bench --locked -p citadel_crypt --bench crypto_instructions -- --save-baseline=base)
+          echo "present=true" >> "$GITHUB_OUTPUT"
+      - name: The head, compared with the merge-base (fails on +3% instructions)
+        run: |
+          if [ "${{ steps.base.outputs.present }}" = "true" ]; then
+            cargo bench --locked -p citadel_crypt --bench crypto_instructions -- --baseline=base --callgrind-limits='ir=3%'
+          else
+            cargo bench --locked -p citadel_crypt --bench crypto_instructions
+          fi
+
+  end-to-end:
+    name: B2-B6 end-to-end, sign-in and wasm (nightly, compared per runner)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BENCH_RUNNER: github-ubuntu-24.04-x64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: bench-e2e
+          cache-on-failure: "false"
+          targets: wasm32-unknown-unknown
+          components: ""
+          tools: wasm-pack
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: binaryen (wasm-opt) at ci/wasm-tools.env's release, and brotli
+        run: |
+          . ci/wasm-tools.env
+          tarball="binaryen-version_${WASM_OPT_VERSION}-x86_64-linux.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_${WASM_OPT_VERSION}/$tarball"
+          echo "$WASM_OPT_LINUX_X86_64_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${WASM_OPT_VERSION}/bin" >> "$GITHUB_PATH"
+          command -v brotli >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q brotli; }
+      # The history of this runner class: restored from the newest earlier run, saved under this
+      # run's id at the end, so every night extends it.
+      - uses: actions/cache@v5
+        with:
+          path: bench/history.jsonl
+          key: bench-history-${{ env.BENCH_RUNNER }}-${{ github.run_id }}
+          restore-keys: bench-history-${{ env.BENCH_RUNNER }}-
+      - name: B2-B4 messaging, connect and rekey (built as shipped, bench-harness)
+        run: cargo bench --locked -p citadel_sdk --features bench-harness --bench e2e_c2s
+      - name: B5 sign-in cost and its cost floor
+        run: cargo bench --locked -p citadel_sdk --bench sign_in_cost
+      - name: B6 wasm crypto in Node and the artefact's size
+        run: ci/wasm-bench.sh
+      - name: Compare with this runner's previous run
+        run: python3 ci/bench_compare.py --history bench/history.jsonl --runner "$BENCH_RUNNER" --head "$GITHUB_SHA"
+      - name: Upload the history
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: bench-history
+          path: bench/history.jsonl
+          if-no-files-found: ignore

@@ -14,7 +14,12 @@ license = "MIT OR Apache-2.0"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["filesystem", "std"]
+# Multi-threaded by default: one session's work spreads across the runtime's worker threads
+# (measured 13.3k -> 30.5k msgs/s from 1 to 16 threads). The single-threaded build (spawn_local
+# inside a LocalSet) is the opt-out: `default-features = false, features = ["std", "filesystem"]`.
+# Browser (wasm32) builds already take `default-features = false` (`std` cannot build there), so
+# this default never reaches them; ci/sdk_threading_gate.py holds all three cases.
+default = ["filesystem", "std", "multi-threaded"]
 filesystem = ["citadel_proto/filesystem", "dirs2"]
 opfs = ["citadel_proto/opfs"]
 multi-threaded = ["citadel_proto/multi-threaded"]
@@ -37,6 +42,10 @@ localhost-testing = [
     "citadel_proto/localhost-testing",
     "tracing",
 ]
+# The regression benches' harness (a loopback server per bench) without what `localhost-testing`
+# compiles into the protocol: tracing spans on every packet processor and the test hooks on the send
+# path. Benches built with it measure the code that ships. Never enable it in a product.
+bench-harness = []
 # Opt-in parking_lot deadlock detector. Decoupled from `localhost-testing` because it registers EVERY
 # parking_lot lock (incl. DashMap shards) with a process-global tracker on every lock/unlock — a giant
 # multi-core serialization point that confounds throughput benchmarks (and slows the whole test suite).
@@ -126,6 +135,19 @@ wasm-bindgen-futures = { workspace = true }
 # Custom harness (own main). Requires --features localhost-testing,multi-threaded to do real work.
 [[bench]]
 name = "macro_throughput"
+harness = false
+
+# The end-to-end regression benches B2-B4 (messaging, connect, rekey), built as the SDK ships:
+# --features bench-harness, never localhost-testing. Appends to bench/history.jsonl.
+[[bench]]
+name = "e2e_c2s"
+path = "benches/e2e_c2s/main.rs"
+harness = false
+
+# B5: the client's sign-in hash at the shipped Argon2 cost, and the guard that fails if that cost
+# is ever lowered. Appends to bench/history.jsonl.
+[[bench]]
+name = "sign_in_cost"
 harness = false
 
 # Multi-session contention bench (server-side concurrency scaling; gates the StateContainer work).
