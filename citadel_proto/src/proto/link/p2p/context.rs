@@ -16,9 +16,9 @@ use crate::proto::peer::peer_layer::PeerConnectionType;
 use crate::proto::remote::Ticket;
 use crate::proto::session::CitadelSessionInner;
 
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 pub(crate) type WeakSession<R, T> = std::sync::Weak<CitadelSessionInner<R, T>>;
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 pub(crate) type WeakSession<R, T> = std::rc::Weak<CitadelSessionInner<R, T>>;
 
 /// One pair's facts. Every field is fixed for the pair's connection (PCND: no defaults).

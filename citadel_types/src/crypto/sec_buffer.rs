@@ -5,17 +5,19 @@
 //! that shrank still holds its old bytes. A buffer only ever grows through [`SecBuffer::reserve`],
 //! which wipes the old allocation before freeing it. Pages are locked through a count shared by
 //! every buffer (`utils::page_locks`), so one buffer releasing a page never unlocks a neighbour's.
+//! A buffer copied from bytes it fits in a small allocation kept locked by its thread
+//! (`sec_buffer_pool`), and goes back there, wiped, when it drops.
 
 use crate::utils;
-use bytes::{BufMut, Bytes, BytesMut};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use bytes::{Bytes, BytesMut};
 use std::fmt::{Debug, Formatter};
-use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A memory-secure wrapper for shipping around Bytes
 pub struct SecBuffer {
     inner: BytesMut,
+    /// Whether `inner` came from `sec_buffer_pool`, and goes back there when this drops.
+    pooled: bool,
 }
 
 /// Set once the OS first refuses to lock a buffer, so the refusal is reported once, not per buffer.
@@ -34,7 +36,24 @@ impl SecBuffer {
     /// Returns the inner element without wiping it: the caller takes over its secrecy.
     pub fn into_buffer(mut self) -> BytesMut {
         self.unlock();
+        self.pooled = false;
         std::mem::take(&mut self.inner)
+    }
+
+    /// A copy of `bytes`, in a kept allocation when one fits them (see `sec_buffer_pool`).
+    fn copied(bytes: &[u8]) -> Self {
+        let Some((inner, fresh)) = super::sec_buffer_pool::take(bytes.len()) else {
+            return Self::from(BytesMut::from(bytes));
+        };
+        let mut this = Self {
+            inner,
+            pooled: true,
+        };
+        if fresh {
+            this.lock();
+        }
+        this.inner.extend_from_slice(bytes);
+        this
     }
 
     /// For changing the contents. Growth goes through [`Self::reserve`].
@@ -56,17 +75,10 @@ impl SecBuffer {
         (self.inner.as_ptr(), self.inner.capacity())
     }
 
-    /// Locks the allocation's pages out of swap. When the OS refuses (past `RLIMIT_MEMLOCK`, or on
-    /// a system that does not allow it), the buffer is used anyway: the refusal is logged once per
-    /// process and the node carries on. This is the chosen behaviour, not a fallback: failing would
-    /// take a node down over an OS limit, and the buffer is still wiped on every path.
+    /// Locks the allocation's pages out of swap (see [`lock_region`]).
     fn lock(&self) {
         let (ptr, capacity) = self.region();
-        if let Err(code) = utils::mem::lock(ptr, capacity) {
-            if !LOCK_REFUSAL_REPORTED.swap(true, Ordering::Relaxed) {
-                log::warn!(target: "citadel", "The OS refused to lock secret memory (error {code}); secrets may reach swap. Raise the memory-lock limit (RLIMIT_MEMLOCK) to keep them out.");
-            }
-        }
+        lock_region(ptr, capacity)
     }
 
     fn unlock(&self) {
@@ -98,49 +110,20 @@ impl SecBuffer {
         self.unlock();
         self.wipe();
         self.inner = grown;
+        self.pooled = false;
         self.lock();
     }
 }
 
-/// Mutable access to a [`SecBuffer`]. It can change bytes and the length, and it grows the
-/// buffer only through [`SecBuffer::reserve`].
-pub struct SecureBufMutHandle<'a> {
-    inner: &'a mut SecBuffer,
-}
-
-impl SecureBufMutHandle<'_> {
-    pub fn extend_from_slice(&mut self, extend: &[u8]) {
-        self.inner.reserve(extend.len());
-        self.inner.inner.extend_from_slice(extend);
-    }
-
-    pub fn put_bytes(&mut self, val: u8, count: usize) {
-        self.inner.reserve(count);
-        self.inner.inner.put_bytes(val, count);
-    }
-
-    /// Shortens the buffer. The bytes past the new length stay in the allocation until the
-    /// buffer drops, which wipes them.
-    pub fn truncate(&mut self, len: usize) {
-        self.inner.inner.truncate(len);
-    }
-
-    pub fn clear(&mut self) {
-        self.truncate(0);
-    }
-}
-
-impl Deref for SecureBufMutHandle<'_> {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner.inner[..]
-    }
-}
-
-impl DerefMut for SecureBufMutHandle<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner.inner[..]
+/// Locks `[ptr, ptr + capacity)` out of swap. When the OS refuses (past `RLIMIT_MEMLOCK`, or on a
+/// system that does not allow it), the buffer is used anyway: the refusal is logged once per
+/// process and the node carries on. This is the chosen behaviour, not a fallback: failing would
+/// take a node down over an OS limit, and the buffer is still wiped on every path.
+fn lock_region(ptr: *const u8, capacity: usize) {
+    if let Err(code) = utils::mem::lock(ptr, capacity) {
+        if !LOCK_REFUSAL_REPORTED.swap(true, Ordering::Relaxed) {
+            log::warn!(target: "citadel", "The OS refused to lock secret memory (error {code}); secrets may reach swap. Raise the memory-lock limit (RLIMIT_MEMLOCK) to keep them out.");
+        }
     }
 }
 
@@ -164,7 +147,10 @@ impl From<Vec<u8>> for SecBuffer {
 
 impl From<BytesMut> for SecBuffer {
     fn from(inner: BytesMut) -> Self {
-        let this = Self { inner };
+        let this = Self {
+            inner,
+            pooled: false,
+        };
         this.lock();
         this
     }
@@ -186,20 +172,28 @@ impl<const N: usize> From<[u8; N]> for SecBuffer {
 
 impl From<&[u8]> for SecBuffer {
     fn from(this: &[u8]) -> Self {
-        Self::from(BytesMut::from(this))
+        Self::copied(this)
     }
 }
 
 impl From<&str> for SecBuffer {
     fn from(this: &str) -> Self {
-        Self::from(BytesMut::from(this))
+        Self::copied(this.as_bytes())
     }
 }
 
 impl Drop for SecBuffer {
+    /// Wipes, then keeps the allocation locked for reuse if it is a kept one with room on this
+    /// thread, and otherwise unlocks it and lets it go.
     fn drop(&mut self) {
-        self.unlock();
         self.wipe();
+        if self.pooled {
+            match super::sec_buffer_pool::give_back(std::mem::take(&mut self.inner)) {
+                Ok(()) => return,
+                Err(inner) => self.inner = inner,
+            }
+        }
+        self.unlock();
     }
 }
 
@@ -218,27 +212,13 @@ impl<T: AsRef<[u8]>> PartialEq<T> for SecBuffer {
 
 impl Clone for SecBuffer {
     fn clone(&self) -> Self {
-        SecBuffer::from(&self.inner[..])
+        Self::copied(&self.inner[..])
     }
 }
 
-impl Serialize for SecBuffer {
-    fn serialize<S>(&self, serializer: S) -> Result<<S as Serializer>::Ok, <S as Serializer>::Error>
-    where
-        S: Serializer,
-    {
-        self.inner.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for SecBuffer {
-    fn deserialize<D>(deserializer: D) -> Result<Self, <D as Deserializer<'de>>::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Ok(Self::from(BytesMut::deserialize(deserializer)?))
-    }
-}
+#[path = "sec_buffer_handle.rs"]
+mod handle;
+pub use handle::SecureBufMutHandle;
 
 #[cfg(test)]
 #[path = "sec_buffer_tests.rs"]

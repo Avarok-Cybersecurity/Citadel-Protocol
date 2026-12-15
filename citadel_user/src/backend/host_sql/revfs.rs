@@ -11,10 +11,11 @@ use super::{
     op_error, read_integer, schema, text_value, HostSqlBackend, SqlStatement, SqlValue,
     StorageQuota,
 };
+use crate::backend::ObjectGroups;
 use crate::misc::AccountError;
 use crate::serialization::SyncIO;
 use citadel_crypt::ratchets::Ratchet;
-use citadel_io::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use citadel_io::tokio::sync::mpsc::UnboundedSender;
 use citadel_io::ErrorCode;
 use citadel_types::proto::{ObjectTransferStatus, TransferType, VirtualObjectMetadata};
 use std::path::PathBuf;
@@ -35,7 +36,7 @@ impl<R: Ratchet, Fcm: Ratchet> HostSqlBackend<R, Fcm> {
     /// Stores the object `source` streams, one received group at a time.
     pub(super) async fn store_object(
         &self,
-        source: UnboundedReceiver<Vec<u8>>,
+        source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError> {
@@ -86,7 +87,7 @@ impl<R: Ratchet, Fcm: Ratchet> HostSqlBackend<R, Fcm> {
 
     async fn stage_and_commit(
         &self,
-        mut source: UnboundedReceiver<Vec<u8>>,
+        mut source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         key: &ObjectKey,
         upload: &str,

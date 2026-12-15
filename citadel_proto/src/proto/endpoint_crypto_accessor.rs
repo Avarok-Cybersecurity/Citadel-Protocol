@@ -49,10 +49,10 @@ impl<R: Ratchet> EndpointCryptoAccessor<R> {
         let mut state_container = inner_mut_state!(state_container);
         state_container
             .get_virtual_connection_crypto(peer_cid)
-            .ok_or(error!(ErrorCode::EndpointPeerCryptoMissing))?
+            .ok_or_else(|| error!(ErrorCode::EndpointPeerCryptoMissing))?
             .get_ratchet(vers)
             .map(|hr| access(&hr, &mut state_container))
-            .ok_or(error!(ErrorCode::EndpointRatchetMissing))
+            .ok_or_else(|| error!(ErrorCode::EndpointRatchetMissing))
     }
 
     pub fn get_target_cid(&self) -> u64 {

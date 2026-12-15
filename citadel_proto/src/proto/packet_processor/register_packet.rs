@@ -162,13 +162,14 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                                         transfer,
                                         session_password.as_ref(),
                                     )
-                                    .ok_or(error!(ErrorCode::RegisterBadBobTransfer))?;
+                                    .ok_or_else(|| error!(ErrorCode::RegisterBadBobTransfer))?;
                                 let transfer_out = bob_constructor
                                     .stage0_bob()
-                                    .ok_or(error!(ErrorCode::RegisterStage0BobFailed))?;
-                                let finished_ratchet = bob_constructor
-                                    .finish()
-                                    .ok_or(error!(ErrorCode::RegisterBobConstructorFinishFailed))?;
+                                    .ok_or_else(|| error!(ErrorCode::RegisterStage0BobFailed))?;
+                                let finished_ratchet =
+                                    bob_constructor.finish().ok_or_else(|| {
+                                        error!(ErrorCode::RegisterBobConstructorFinishFailed)
+                                    })?;
                                 Ok::<_, NetworkError>((transfer_out, finished_ratchet))
                             })
                             .await
@@ -262,7 +263,7 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                             .map_err(|err| NetworkError::generic(err.to_string()))?;
                         alice_constructor
                             .finish()
-                            .ok_or(error!(ErrorCode::RegisterAliceConstructorFinishFailed))
+                            .ok_or_else(|| error!(ErrorCode::RegisterAliceConstructorFinishFailed))
                     })
                     .await
                     .map_err(|err| error!(ErrorCode::TaskJoinFailed, err.to_string()))??;

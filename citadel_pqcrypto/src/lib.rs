@@ -46,7 +46,7 @@
 //! // Now both parties can communicate securely
 //! ```
 
-use crate::bytes_in_place::{EzBuffer, InPlaceBuffer};
+use crate::bytes_in_place::EzBuffer;
 use crate::constructor_opts::{ConstructorOpts, RecursiveChain};
 use crate::encryption::AeadModule;
 use crate::export::keys_to_aead_store;
@@ -68,13 +68,29 @@ pub use crate::functions::signature_sign;
 /// Verifies a detached signature (ML-DSA pure mode, empty context) by an encoded public key.
 pub use crate::functions::signature_verify;
 pub use crate::replay_attack_container::AntiReplayAttackContainer;
-pub use crate::seeded_signature::ml_dsa65_keypair_from_seed;
+pub use crate::seeded_signature::{
+    ml_dsa65_keypair_from_seed, ml_dsa65_prepared_keypair_from_seed,
+};
 
 pub mod prelude {
     pub use crate::{EncryptionAlgorithmExt, PQNode, PostQuantumContainer, PostQuantumMeta};
 }
 
 pub mod bytes_in_place;
+
+mod ml_dsa65;
+/// Signature keys decoded once
+pub mod prepared_sig;
+pub use prepared_sig::{PreparedSigningKey, PreparedVerifyingKey};
+
+/// The symmetric AEAD layers
+pub mod symmetric;
+
+pub mod chacha_batched;
+#[cfg(test)]
+mod chacha_batched_tests;
+
+mod basic_modules;
 
 /// For handling serialization/deserialization
 pub mod export;
@@ -87,6 +103,8 @@ pub mod encryption;
 
 pub mod constructor_opts;
 
+#[cfg(test)]
+mod aead_kat_tests;
 #[cfg(test)]
 mod aead_zeroize_tests;
 /// The validity check on encapsulation keys received from elsewhere
@@ -102,6 +120,10 @@ mod kdf;
 
 #[cfg(test)]
 mod hybrid_decrypt_fuzz_tests;
+
+/// The anti-replay packet id [`PostQuantumContainer::protect_packet_in_place`] seals with every
+/// payload, a big-endian `u64`.
+pub const ANTI_REPLAY_PID_LEN: usize = 8;
 
 pub const fn build_tag() -> &'static str {
     "ordered"
@@ -172,26 +194,8 @@ pub(crate) mod functions {
         message: impl AsRef<[u8]>,
         secret_key: impl AsRef<[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        use ml_dsa::signature::Signer;
-        use ml_dsa::{ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa65, Signature};
-
-        let sk_bytes = secret_key.as_ref();
-        let encoded_sk = ExpandedSigningKeyBytes::<MlDsa65>::try_from(sk_bytes).map_err(|_| {
-            citadel_io::error!(
-                citadel_io::ErrorCode::SigKeyDeserializeFailed,
-                "ML-DSA",
-                "secret key"
-            )
-        })?;
-        // ml-dsa 0.1 made the 32-byte seed the canonical `SigningKey` and deprecated the 4032-byte
-        // expanded form in favour of it. We are pinned to the expanded form: `sk_bytes` is the
-        // persisted/on-wire secret key (FIPS 204 Alg. 24 skEncode), so switching to seeds would be a
-        // breaking format change. `from_expanded` is Alg. 25 skDecode, byte-identical to the
-        // `SigningKey::decode` this replaces.
-        #[allow(deprecated)]
-        let sk = ExpandedSigningKey::<MlDsa65>::from_expanded(&encoded_sk);
-        let sig: Signature<MlDsa65> = sk.sign(message.as_ref());
-        Ok(sig.encode().as_slice().to_vec())
+        let sk = crate::ml_dsa65::decode_signing_key(secret_key.as_ref())?;
+        Ok(crate::ml_dsa65::sign_with(&sk, message.as_ref()))
     }
 
     fn ml_dsa_verify(
@@ -199,33 +203,8 @@ pub(crate) mod functions {
         signature: impl AsRef<[u8]>,
         public_key: impl AsRef<[u8]>,
     ) -> Result<(), Error> {
-        use ml_dsa::signature::Verifier;
-        use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
-
-        let encoded_pk =
-            EncodedVerifyingKey::<MlDsa65>::try_from(public_key.as_ref()).map_err(|_| {
-                citadel_io::error!(
-                    citadel_io::ErrorCode::SigKeyDeserializeFailed,
-                    "ML-DSA",
-                    "public key"
-                )
-            })?;
-        let pk = VerifyingKey::<MlDsa65>::decode(&encoded_pk);
-        let encoded_sig =
-            EncodedSignature::<MlDsa65>::try_from(signature.as_ref()).map_err(|_| {
-                citadel_io::error!(
-                    citadel_io::ErrorCode::SigKeyDeserializeFailed,
-                    "ML-DSA",
-                    "signature"
-                )
-            })?;
-        let sig = Signature::decode(&encoded_sig).ok_or(citadel_io::error!(
-            citadel_io::ErrorCode::SigDecodeFailed,
-            "ML-DSA",
-            "signature"
-        ))?;
-        pk.verify(message.as_ref(), &sig)
-            .map_err(|_| citadel_io::error!(citadel_io::ErrorCode::SigVerificationFailed, "ML-DSA"))
+        let pk = crate::ml_dsa65::decode_verifying_key(public_key.as_ref())?;
+        crate::ml_dsa65::verify_with(&pk, message.as_ref(), signature.as_ref())
     }
 
     fn ml_dsa_keypair() -> Result<(PublicKeyType, SecretKeyType), Error> {
@@ -268,11 +247,13 @@ pub(crate) mod functions {
                 citadel_io::ErrorCode::FalconKeyLengthInvalid
             ));
         }
-        let mut sk = SigningKey512::decode(sk_bytes).ok_or(citadel_io::error!(
-            citadel_io::ErrorCode::SigDecodeFailed,
-            "Falcon",
-            "signing key"
-        ))?;
+        let mut sk = SigningKey512::decode(sk_bytes).ok_or_else(|| {
+            citadel_io::error!(
+                citadel_io::ErrorCode::SigDecodeFailed,
+                "Falcon",
+                "signing key"
+            )
+        })?;
 
         let mut sig_buf = vec![0u8; signature_size(FN_DSA_LOGN_512)];
         let mut rng = rand::thread_rng();
@@ -293,11 +274,13 @@ pub(crate) mod functions {
     ) -> Result<(), Error> {
         use fn_dsa::{VerifyingKey as _, VerifyingKey512, DOMAIN_NONE, HASH_ID_RAW};
 
-        let pk = VerifyingKey512::decode(public_key.as_ref()).ok_or(citadel_io::error!(
-            citadel_io::ErrorCode::SigDecodeFailed,
-            "Falcon",
-            "verifying key"
-        ))?;
+        let pk = VerifyingKey512::decode(public_key.as_ref()).ok_or_else(|| {
+            citadel_io::error!(
+                citadel_io::ErrorCode::SigDecodeFailed,
+                "Falcon",
+                "verifying key"
+            )
+        })?;
         if pk.verify(
             signature.as_ref(),
             &DOMAIN_NONE,
@@ -661,31 +644,36 @@ impl PostQuantumContainer {
         }
     }
 
+    /// The length a payload of `payload_len` bytes has once [`Self::protect_packet_in_place`]
+    /// seals it: the anti-replay PID plus the cipher's expansion. Exact for the symmetric ciphers,
+    /// an upper bound for [`EncryptionAlgorithm::MlKemHybrid`].
+    pub fn protected_payload_len(&self, payload_len: usize) -> usize {
+        self.params.encryption_algorithm.max_ciphertext_len(
+            payload_len + ANTI_REPLAY_PID_LEN,
+            self.params.kem_algorithm,
+            self.params.sig_algorithm,
+        )
+    }
+
+    /// Appends the next anti-replay PID to `full_packet[header_len..]` and seals that in place,
+    /// authenticating `full_packet[..header_len]`. The packet is never split: with room for the
+    /// PID and the tag (see [`Self::protected_payload_len`]) nothing is copied or allocated.
     pub fn protect_packet_in_place<T: EzBuffer, R: AsRef<[u8]>>(
         &self,
         header_len: usize,
         full_packet: &mut T,
         nonce: R,
     ) -> Result<(), Error> {
-        let nonce = nonce.as_ref();
-        let mut payload = full_packet.split_off(header_len);
-        let header = full_packet;
-
-        // next, push the ARA-generated PID
-        payload.put_u64(self.anti_replay_attack.get_next_pid());
-        let payload_len = payload.len();
-
-        let mut in_place_payload = InPlaceBuffer::new(&mut payload, 0..payload_len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
-        if let Some(symmetric_key) = self.get_encryption_key() {
-            symmetric_key
-                .encrypt_in_place(nonce, header.subset(0..header_len), &mut in_place_payload)
-                .map_err(|_| Error::encryption_failure())?;
-            header.unsplit(payload);
-            Ok(())
-        } else {
-            Err(Error::shared_secret_not_loaded())
+        let symmetric_key = self
+            .get_encryption_key()
+            .ok_or_else(Error::shared_secret_not_loaded)?;
+        if header_len > full_packet.len() {
+            return Err(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange));
         }
+        full_packet.put_u64(self.anti_replay_attack.get_next_pid());
+        symmetric_key
+            .seal_after_header(nonce.as_ref(), header_len, full_packet)
+            .map_err(|_| Error::encryption_failure())
     }
 
     /// Validates the AAD (header) and produces the plaintext given the input of ciphertext
@@ -697,13 +685,9 @@ impl PostQuantumContainer {
     ) -> Result<(), Error> {
         let nonce = nonce.as_ref();
         let header = header.as_ref();
-        let payload_len = payload.len();
-
-        let mut in_place_payload = InPlaceBuffer::new(payload, 0..payload_len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_decryption_key() {
             symmetric_key
-                .decrypt_in_place(nonce, header, &mut in_place_payload)
+                .decrypt_in_place(nonce, header, payload)
                 .and_then(|_| {
                     // get the last 8 bytes of the payload
                     let end_idx = payload.len();
@@ -743,12 +727,9 @@ impl PostQuantumContainer {
         nonce: R,
     ) -> Result<(), Error> {
         let nonce = nonce.as_ref();
-        let len = buf.len();
-        let mut in_place = InPlaceBuffer::new(buf, 0..len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_encryption_key() {
             symmetric_key
-                .encrypt_in_place(nonce, aad, &mut in_place)
+                .encrypt_in_place(nonce, aad, buf)
                 .map_err(|_| Error::encryption_failure())
         } else {
             Err(Error::shared_secret_not_loaded())
@@ -766,12 +747,9 @@ impl PostQuantumContainer {
         nonce: R,
     ) -> Result<(), Error> {
         let nonce = nonce.as_ref();
-        let len = buf.len();
-        let mut in_place = InPlaceBuffer::new(buf, 0..len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         if let Some(symmetric_key) = self.get_decryption_key() {
             symmetric_key
-                .decrypt_in_place(nonce, aad, &mut in_place)
+                .decrypt_in_place(nonce, aad, buf)
                 .map_err(|_| Error::decryption_failure())
         } else {
             Err(Error::shared_secret_not_loaded())
@@ -1296,77 +1274,6 @@ impl EncryptionAlgorithmExt for EncryptionAlgorithm {
             Self::MlKemHybrid => None,
         }
     }
-}
-
-#[macro_export]
-macro_rules! impl_basic_aead_module {
-    ($val:ty, $nonce_len:expr) => {
-        impl AeadModule for $val {
-            fn encrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // Take only the required nonce length, handling cases where provided nonce is longer
-                let nonce_slice = if nonce.len() >= $nonce_len {
-                    &nonce[..$nonce_len]
-                } else {
-                    return Err(citadel_io::error!(citadel_io::ErrorCode::NonceTooShort));
-                };
-
-                self.aead
-                    .encrypt_in_place(GenericArray::from_slice(nonce_slice), ad, input)
-                    .map_err(|err| {
-                        log::error!(target: "citadel", "AEAD encrypt_in_place failed: {:?}", err);
-                        Error::encryption_failure()
-                    })
-            }
-
-            fn decrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // Take only the required nonce length, handling cases where provided nonce is longer
-                let nonce_slice = if nonce.len() >= $nonce_len {
-                    &nonce[..$nonce_len]
-                } else {
-                    return Err(citadel_io::error!(citadel_io::ErrorCode::NonceTooShort));
-                };
-
-                self.aead
-                    .decrypt_in_place(GenericArray::from_slice(nonce_slice), ad, input)
-                    .map_err(|err| {
-                        log::error!(target: "citadel", "AEAD decrypt_in_place failed: {:?}", err);
-                        Error::encryption_failure()
-                    })
-            }
-
-            fn local_user_encrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // For non-Kyber algorithms, local encryption is just regular encryption
-                // Only KyberModule should use the special PKE-based local encryption
-                self.encrypt_in_place(nonce, ad, input)
-            }
-
-            fn local_user_decrypt_in_place(
-                &self,
-                nonce: &[u8],
-                ad: &[u8],
-                input: &mut dyn Buffer,
-            ) -> Result<(), Error> {
-                // For non-Kyber algorithms, local decryption is just regular decryption
-                // Only KyberModule should use the special PKE-based local decryption
-                self.decrypt_in_place(nonce, ad, input)
-            }
-        }
-    };
 }
 
 #[cfg(test)]

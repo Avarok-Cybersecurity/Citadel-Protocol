@@ -33,7 +33,7 @@ pub(crate) fn spawn<R: Ratchet, T: PlatformOps>(
     let task = async move {
         let (listener, udp_sender_future, stopper_rx) = {
             let this = CitadelSession::upgrade_weak(&this_weak)
-                .ok_or(error!(ErrorCode::UdpHdpSessionGone))?;
+                .ok_or_else(|| error!(ErrorCode::UdpHdpSessionGone))?;
 
             let sess = this;
             let hole_punched_socket = addr.receive_address;
@@ -69,7 +69,7 @@ pub(crate) fn spawn<R: Ratchet, T: PlatformOps>(
             }
 
             let sess = CitadelSession::upgrade_weak(&this_weak)
-                .ok_or(error!(ErrorCode::UdpHdpSessionGone))?;
+                .ok_or_else(|| error!(ErrorCode::UdpHdpSessionGone))?;
 
             let accessor = match v_target {
                 VirtualConnectionType::LocalGroupServer { session_cid: _ } => {

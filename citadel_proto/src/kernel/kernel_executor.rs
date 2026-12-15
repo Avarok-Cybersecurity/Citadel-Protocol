@@ -65,9 +65,9 @@ pub struct KernelExecutor<K: NetKernel<R>, R: Ratchet> {
     kernel: K,
 }
 
-#[cfg(not(feature = "multi-threaded"))]
+#[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
 pub type LocalSet = citadel_io::tokio::task::LocalSet;
-#[cfg(feature = "multi-threaded")]
+#[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
 pub type LocalSet = ();
 
 type KernelContext = (RuntimeHandle, Pin<Box<dyn RuntimeFuture>>, Option<LocalSet>);

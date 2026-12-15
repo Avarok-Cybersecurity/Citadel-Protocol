@@ -31,7 +31,7 @@
 //!
 
 use crate::backend::memory::no_backend_streaming;
-use crate::backend::{BackendConnection, BackendType};
+use crate::backend::{BackendConnection, BackendType, ObjectGroups};
 use crate::client_account::ClientNetworkAccount;
 use crate::misc::{AccountError, CNACMetadata};
 use crate::prelude::HYPERLAN_IDX;
@@ -40,7 +40,7 @@ use async_trait::async_trait;
 use citadel_crypt::ratchets::mono::MonoRatchet;
 use citadel_crypt::ratchets::stacked::StackedRatchet;
 use citadel_crypt::ratchets::Ratchet;
-use citadel_io::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use citadel_io::tokio::sync::mpsc::UnboundedSender;
 use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user::MutualPeer;
 use itertools::Itertools;
@@ -970,7 +970,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for SqlBackend<R, Fcm> 
 
     async fn stream_object_to_backend(
         &self,
-        source: UnboundedReceiver<Vec<u8>>,
+        source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError> {

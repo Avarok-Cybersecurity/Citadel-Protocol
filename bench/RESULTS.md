@@ -218,7 +218,18 @@ crypto/serde paths), so the profiles reflect production hot code.
   msgs/sec + p50/p99 snapshots. This is the authoritative environment for the PGO/BOLT win (the
   laptop's thermal noise can't resolve it; CI can).
 
-PGO measured win: **to be measured in CI** (Linux). Local validation on this aarch64 box ran the
+**Correction (2026-12-14): CI never measured PGO or BOLT.** The weekly job stayed green while doing
+neither. (1) The profile guard used `ls *.profraw *.profdata`, which fails when either glob is empty,
+and `.profdata` exists only after `cargo pgo optimize`, so every real profile was refused: run
+49427928980 logged "no profiles" beside a real `default_…_0.profraw`. (2) The steps ran
+`cargo make … | tee` without `pipefail`, so the job took `tee`'s status and passed. (3) It installed
+Ubuntu's `bolt`, the Thunderbolt daemon, so `llvm-bolt` was never present. Fixed: the guard tests
+`*.profraw` only, the workflow runs `bash -eo pipefail`, and it installs LLVM's `bolt-18` and fails
+without it. The training and measuring workload is now the e2e bench built as shipped
+(`--features bench-harness`), not the instrumented macro bench. No PGO number exists yet; the first
+fixed run is the first measurement.
+
+PGO measured win (earlier local attempt, kept for its finding): Local validation on this aarch64 box ran the
 full pipeline end-to-end (instrument build 2m11s → instrumented training run of all 3 configs →
 optimize step, exit 0) but the instrumented binary emitted **no profiles** —
 `LLVM Profile Error: Runtime and instrumentation version mismatch : expected 10, but get 8`. The
@@ -442,8 +453,8 @@ unvalidatable change unsafe on the just-stabilized datapath. Recorded so they ca
   CI-validated by the new `io_uring` job.
 
 ## Needs CI / its own environment to MEASURE (code is landed)
-- **PGO/BOLT win** — run `.github/workflows/release-optimized.yml` on x86-64 Linux (the local
-  toolchain can't emit profiles; see [[pgo-local-llvm22-profile-mismatch]] equivalent note above).
+- **PGO/BOLT win** — run `.github/workflows/release-optimized.yml` on x86-64 Linux. Before
+  2026-12-14 that workflow could not produce one (see the correction in Phase 4).
 - **QUIC/UDP + nonce + mimalloc deltas** — the macro bench in CI (thermal-stable) + the docker NAT
   16/16 matrix for the transport change (consensus-neutral by construction, but confirm in CI).
 
@@ -549,3 +560,48 @@ policy; applications that need every datagram must pace to the link (the media l
 Conditions: Apple M3 Max (12P+4E), loopback, `localhost-testing,multi-threaded` (tracing fields
 on), MTU 1280, 1000 B fragments, P2P QUIC datagram path. Artifacts:
 `bench/udp_media_results.json` (last run), scratchpad `after_unpaced.json`/`after_paced5k.json`.
+
+## Regression suite (B1-B7)
+
+Every number below goes to `bench/history.jsonl` (git-ignored; CI keeps it per runner class in its
+cache) as `{suite, case, p50, p99, p999, unit, commit, runner, load, ts}`, and only when
+`BENCH_RUNNER` names the machine. `ci/bench_compare.py` compares a commit with the base only on the
+same runner. Workflow: `.github/workflows/bench.yml`.
+
+| ID | What | Bench | When | Fails on |
+|---|---|---|---|---|
+| B1 | AEAD seal/open x {AES-GCM, ChaCha, Ascon} x {256 B, 1000 B, 16 KiB}, scramble 1 MiB, ML-KEM-768 encaps/decaps, ML-DSA-65 sign/verify, as Callgrind instruction counts | `citadel_crypt --bench crypto_instructions` (gungraun; Linux) | every PR: merge-base then head, same job | +3% instructions |
+| B1 (local) | the same AEAD paths in wall time | `citadel_crypt --bench crypto_hot_path` (criterion) | by hand | - |
+| B2 | C2S msgs/s and RTT p50/p99/p999 at 64 B, 4 KiB, 64 KiB; BestEffort and Perfect; built without instrumentation | `citadel_sdk --features bench-harness --bench e2e_c2s` | nightly | -10% msgs/s; +10% p50, +20% p99 RTT |
+| B3 | cold connect (node start, TLS, PQ handshake) | same | nightly | +15% |
+| B4 | C2S `rekey()` | same | nightly | +15% |
+| B5 | client sign-in hash at the shipped Argon2 cost; the cost floor | `citadel_sdk --bench sign_in_cost` | nightly | +15%; a p50 that halves; parameters below 64 MiB/t10/l8 |
+| B6 | wasm (simd128) AEAD 1000 B, Argon2 serial, in Node; artefact raw / `wasm-opt -Oz` / brotli | `ci/wasm-bench.sh` | nightly | +15% time; +2% size |
+| B7 | B2-B4 as plain, PGO, PGO+BOLT | `release-optimized.yml` | weekly | report only |
+
+`bench-harness` is the harness without what `localhost-testing` compiles into the protocol (tracing
+spans on every packet processor, test hooks on the send path); `e2e_c2s` refuses to run in a
+`localhost-testing` build. The e2e bench answers its nodes' STUN requests on loopback: without that,
+every connect waited out the 3 s NAT-identification timeout (measured: cold connect p50 3007 ms
+without, 180 ms with).
+
+### First numbers (2026-12-14, M3 Max dev Mac, shared and loaded: load average 13-38)
+
+Indicative only: the machine was running other agents' builds. Raw logs stay with the lane.
+
+- **B2-B4** (system allocator, 4 runs, median p50): AES-GCM BestEffort 64 B 36.6k msgs/s, RTT 193 us;
+  4 KiB 12.1k msgs/s (6.0k-22.0k across runs), RTT 287 us; 64 KiB 2.6k msgs/s, RTT 1.12 ms;
+  ChaCha 4 KiB 19.4k msgs/s; Perfect 4 KiB 1.06k msgs/s, RTT 530 us; rekey 382 us; cold connect 186 ms.
+- **B5**: client sign-in hash at the shipped cost 108 ms p50 (10 hashes, load 18).
+- **B6** wasm, Node 22: seal/open 1000 B ChaCha 3.0 us, AES-GCM 11.5 us; Argon2 serial 448-480 ms.
+- **simd128 on wasm32** (3 alternating runs each, load 14-20): ChaCha seal 2.75/3.13/3.00 us vs
+  3.04/3.17/3.29 without (about 7% faster); AES-GCM seal 11.5/12.0/11.5 vs 14.3/14.4/14.9 (about 20%
+  faster); Argon2 448/481/462 ms vs 471/859/517. Size: 2,219,523 B raw (1,969,806 without, +12.7%),
+  2,196,366 after `wasm-opt -Oz --strip-debug` (1,744,177 without, +25.9%), 388,311 brotli (374,596
+  without, +3.7%). The speed-up costs 13.7 KB over the wire. `wasm-opt -Oz` saves only 1% on the
+  SIMD build against 11% without: binaryen keeps most SIMD code as it is.
+- **mimalloc** (`--features mimalloc`, 4 alternating runs each, load 17-27): **no conclusion**.
+  AES-GCM 4 KiB throughput was 23.6k vs 12.1k median, and the RTT tails were tighter. But ChaCha
+  4 KiB came out -1%, Perfect 4 KiB RTT p50 got 54% worse (815 vs 530 us), and the system allocator's
+  spread (6.0k-22.0k on one case) is larger than any difference. It needs a quiet machine before
+  anyone claims a win; the nightly job does not build with it.

@@ -33,14 +33,15 @@ use citadel_types::prelude::HeaderObfuscatorSettings;
 use citadel_types::proto::SessionSecuritySettings;
 
 /// The cryptography of a session whose application names none: ML-KEM-1024 (FIPS 203, category 5)
-/// with AES-256-GCM and no per-packet signature. This is the only place a session's KEM is chosen
-/// for it; everywhere else the KEM is named by the caller.
+/// with [`EncryptionAlgorithm::PROPOSED_BY_DEFAULT`] (AES-256-GCM natively, ChaCha20-Poly1305 on
+/// wasm32) and no per-packet signature. This is the only place a session's KEM is chosen for it;
+/// everywhere else the KEM is named by the caller.
 ///
 /// Both ends of a session agree on its suite from what the initiator sends. To run ML-KEM-768
 /// instead, name [`KemAlgorithm::MlKem768Fips203`] with
 /// [`SessionSecuritySettingsBuilder::with_crypto_params`].
 pub const DEFAULT_SESSION_CRYPTO_PARAMS: CryptoParameters = CryptoParameters::new(
-    EncryptionAlgorithm::AES_GCM_256,
+    EncryptionAlgorithm::PROPOSED_BY_DEFAULT,
     KemAlgorithm::MlKem1024Fips203,
     SigAlgorithm::None,
 );

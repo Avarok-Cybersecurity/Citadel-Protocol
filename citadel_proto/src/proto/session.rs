@@ -63,7 +63,7 @@ use crate::proto::misc::dual_late_init::DualLateInit;
 use crate::proto::misc::dual_rwlock::DualRwLock;
 use crate::proto::session_resume::HeldSessionResume;
 use crate::proto::session_send::{reject_pending_message, send_ratchet_message};
-use crate::proto::session_unsent::drain_after_stop;
+use crate::proto::session_unsent::stop_sender;
 //use futures_codec::Framed;
 use crate::proto::disconnect_tracker::{DisconnectSignalTracker, DisconnectToken};
 use crate::proto::node_result::{ConnectFail, Disconnect, InternalServerError, NodeResult};
@@ -125,9 +125,9 @@ use zerocopy::AsBytes;
 /// Allows a connection stream to be worked on by a single worker
 #[derive(Clone)]
 pub struct CitadelSession<R: Ratchet, T: PlatformOps> {
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     pub inner: std::rc::Rc<CitadelSessionInner<R, T>>,
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     pub inner: std::sync::Arc<CitadelSessionInner<R, T>>,
 }
 
@@ -169,33 +169,33 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     }
 
     pub fn strong_count(&self) -> usize {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             std::rc::Rc::strong_count(&self.inner)
         }
 
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             std::sync::Arc::strong_count(&self.inner)
         }
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     pub fn as_weak(&self) -> std::rc::Weak<CitadelSessionInner<R, T>> {
         std::rc::Rc::downgrade(&self.inner)
     }
 
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     pub fn as_weak(&self) -> std::sync::Weak<CitadelSessionInner<R, T>> {
         std::sync::Arc::downgrade(&self.inner)
     }
 
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     pub fn upgrade_weak(this: &std::sync::Weak<CitadelSessionInner<R, T>>) -> Option<Self> {
         this.upgrade().map(|inner| Self { inner })
     }
 
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     pub fn upgrade_weak(this: &std::rc::Weak<CitadelSessionInner<R, T>>) -> Option<Self> {
         this.upgrade().map(|inner| Self { inner })
     }
@@ -208,9 +208,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
 }
 
 pub(crate) struct SessionAliveTracker<R: Ratchet, T: PlatformOps> {
-    #[cfg(not(feature = "multi-threaded"))]
+    #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
     weak: std::rc::Weak<CitadelSessionInner<R, T>>,
-    #[cfg(feature = "multi-threaded")]
+    #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
     weak: std::sync::Weak<CitadelSessionInner<R, T>>,
 }
 
@@ -233,14 +233,14 @@ impl<R: Ratchet, T: PlatformOps> SessionAliveTracker<R, T> {
 
 impl<R: Ratchet, T: PlatformOps> From<CitadelSessionInner<R, T>> for CitadelSession<R, T> {
     fn from(inner: CitadelSessionInner<R, T>) -> Self {
-        #[cfg(not(feature = "multi-threaded"))]
+        #[cfg(any(not(feature = "multi-threaded"), target_arch = "wasm32"))]
         {
             Self {
                 inner: std::rc::Rc::new(inner),
             }
         }
 
-        #[cfg(feature = "multi-threaded")]
+        #[cfg(all(feature = "multi-threaded", not(target_arch = "wasm32")))]
         {
             Self {
                 inner: std::sync::Arc::new(inner),
@@ -518,7 +518,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                                 let cnac = client_init_settings
                                     .cnac
                                     .clone()
-                                    .ok_or(error!(ErrorCode::SessionClientNotLoaded))?;
+                                    .ok_or_else(|| error!(ErrorCode::SessionClientNotLoaded))?;
                                 let cid = cnac.get_cid();
                                 (Some(cnac), SessionState::NeedsConnect, Some(cid))
                             }
@@ -955,13 +955,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     .connect_state
                     .proposed_credentials
                     .as_ref()
-                    .ok_or(error!(ErrorCode::SessionProposedCredentialsNotLoaded))?
+                    .ok_or_else(|| error!(ErrorCode::SessionProposedCredentialsNotLoaded))?
                     .username();
                 let proposed_cid = persistence_handler.get_cid_by_username(proposed_username);
                 let passwordless = state_container
                     .register_state
                     .transient_mode
-                    .ok_or(error!(ErrorCode::SessionPasswordlessStateNotLoaded))?;
+                    .ok_or_else(|| error!(ErrorCode::SessionPasswordlessStateNotLoaded))?;
                 // we supply 0,0 for cid and new entropy_bank vers by default, even though it will be reset by bob
                 let alice_constructor =
                     <R::Constructor as EndpointRatchetConstructor<R>>::new_alice(
@@ -972,13 +972,13 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         proposed_cid,
                         0,
                     )
-                    .ok_or(error!(ErrorCode::SessionAliceRatchetConstructionFailed))?;
+                    .ok_or_else(|| error!(ErrorCode::SessionAliceRatchetConstructionFailed))?;
 
                 state_container.register_state.last_packet_time = Some(Instant::now());
                 log::trace!(target: "citadel", "Running stage0 alice");
                 let transfer = alice_constructor
                     .stage0_alice()
-                    .ok_or(error!(ErrorCode::SessionAliceToBobTransferFailed))?;
+                    .ok_or_else(|| error!(ErrorCode::SessionAliceToBobTransferFailed))?;
 
                 let stage0_register_packet = packet_crafter::do_register::craft_stage0::<R>(
                     session_security_settings.crypto_params.into(),
@@ -1031,7 +1031,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         log::trace!(target: "citadel", "Beginning pre-connect subroutine");
         session.state.set(SessionState::NeedsConnect);
         let connect_mode = (*inner!(session.connect_mode))
-            .ok_or(error!(ErrorCode::SessionConnectModeNotLoaded))?;
+            .ok_or_else(|| error!(ErrorCode::SessionConnectModeNotLoaded))?;
         let mut state_container = inner_mut_state!(session.state_container);
         state_container.store_session_password(C2S_IDENTITY_CID, session.session_password.clone());
 
@@ -1061,10 +1061,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             .collect();
         let alice_constructor =
             <R::Constructor as EndpointRatchetConstructor<R>>::new_alice(opts, cnac.get_cid(), 0)
-                .ok_or(error!(ErrorCode::SessionAliceRatchetConstructionFailed))?;
+                .ok_or_else(|| error!(ErrorCode::SessionAliceRatchetConstructionFailed))?;
         let transfer = alice_constructor
             .stage0_alice()
-            .ok_or(error!(ErrorCode::SessionAliceToBobTransferFailed))?;
+            .ok_or_else(|| error!(ErrorCode::SessionAliceToBobTransferFailed))?;
         let nat_type = session.local_nat_type.clone();
 
         if udp_mode == UdpMode::Enabled {
@@ -1139,7 +1139,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         mut writer: misc::PrimaryStreamWriter<S>,
         mut header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
-        mut journal: Option<crate::proto::link::journal::WriterJournal<'_>>,
+        mut journal: Option<crate::proto::link::journal::WriterJournal>,
     ) -> Result<(), NetworkError> {
         let to_net_err = |err: std::io::Error| NetworkError::generic(err.to_string());
 
@@ -1194,13 +1194,16 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 .write_packet(packet, &header_obfuscator)
                 .await
                 .map_err(to_net_err)?;
-            // Drain a bounded burst of already-queued packets before a single flush, to
-            // batch writes the way the old `forward`-into-codec path did.
+            // Drain a bounded burst of already-queued packets before a single flush: the
+            // writer stages the burst and writes it to the socket once, at the flush.
             let mut burst = 0usize;
             while burst < OUTBOUND_FLUSH_BURST {
                 match rx.next().now_or_never() {
                     Some(Some(next)) => {
                         if fenced(&next) {
+                            // The frames of this burst taken before the fence go out, as they
+                            // did when each frame was written as it was taken.
+                            let _ = writer.flush().await;
                             return std::future::pending().await;
                         }
                         meter.sent(&next);
@@ -1874,6 +1877,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 key_cid,
                 groups_needed,
                 metadata,
+                ratchet_pin,
             ) = match virtual_target {
                 VirtualTargetType::LocalGroupServer { session_cid } => {
                     // if we are sending this just to the HyperLAN server (in the case of file uploads),
@@ -1951,6 +1955,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         timestamp,
                         local_encryption_level,
                     )?;
+                    // Every packet of the transfer, both ways, carries this version.
+                    let ratchet_pin = state_container
+                        .transfer_pins
+                        .pin(C2S_IDENTITY_CID, latest_hr.clone());
                     (
                         to_primary_stream,
                         file_header,
@@ -1959,6 +1967,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         session_cid,
                         groups_needed,
                         file_metadata,
+                        ratchet_pin,
                     )
                 }
 
@@ -2061,6 +2070,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         .incrementing_group_id_file_transfer
                         .fetch_add(amt_to_reserve as _, Ordering::Relaxed);
 
+                    // Every packet of the transfer, both ways, carries this version.
+                    let ratchet_pin = state_container
+                        .transfer_pins
+                        .pin(target_cid, latest_usable_ratchet.clone());
                     (
                         preferred_primary_stream,
                         file_header,
@@ -2069,6 +2082,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                         target_cid,
                         groups_needed,
                         file_metadata,
+                        ratchet_pin,
                     )
                 }
 
@@ -2100,6 +2114,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 target_cid,
                 next_gs_alerter,
                 start: Some(start),
+                ratchet_pin,
             };
             let file_key = FileKey::new(object_id);
             let _ = state_container
@@ -2342,17 +2357,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 citadel_io::tokio::select! {
                     // Stopped on purpose: what was accepted is sent, not refused.
                     res = stopper_rx.recv() => {
-                        if res.is_ok() {
-                            // A caller's channel is closed first, so nothing lands after the drain
-                            // and goes unanswered: a later send fails, and is reported undelivered.
-                            // A hop hands over what it holds, then ends the feed itself.
-                            if matches!(feed, crate::proto::session_unsent::Feed::HeldByCaller) {
-                                rx_session_requests.close();
-                            }
-                            // No answer will come now: a sender waiting for a place is refused.
-                            this.group_send_window.close();
-                            drain_after_stop(this, virtual_connection_type, &mut rx_session_requests).await;
-                        }
+                        stop_sender(this, &feed, virtual_connection_type, &mut rx_session_requests, res.is_ok()).await;
                         break Ok::<(), NetworkError>(());
                     }
 
@@ -2361,25 +2366,47 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                             Some(request) => {
                                 match request {
                                     SessionRequest::SendMessage(other) => {
-                                        // Read guard on the hot messaging path (unchanged behaviour).
-                                        let state_container = inner_state!(this.state_container);
-                                        if let Err((err, ticket_opt, payload_opt)) = send_ratchet_message(
-                                            this,
-                                            &state_container,
-                                            other,
-                                            virtual_connection_type,
-                                        ) {
-                                            if let Some(ticket) = ticket_opt {
-                                                reject_pending_message(to_kernel_tx, ticket, payload_opt.as_ref());
-                                            }
+                                        let weight = crate::proto::send_credit::weight(&other);
+                                        // Queued only once the stream is within its flow window, so a
+                                        // peer that reads slowly holds the application's sends back.
+                                        let stream = inner_state!(this.state_container)
+                                            .get_preferred_stream(virtual_connection_type.get_target_cid())
+                                            .cloned();
+                                        let stopped = match stream {
+                                            Some(stream) => citadel_io::tokio::select! {
+                                                biased;
+                                                res = stopper_rx.recv() => Some(res.is_ok()),
+                                                _ = stream.room() => None,
+                                            },
+                                            None => None,
+                                        };
+                                        {
+                                            // Read guard on the hot messaging path (unchanged behaviour).
+                                            let state_container = inner_state!(this.state_container);
+                                            if let Err((err, ticket_opt, payload_opt)) = send_ratchet_message(
+                                                this,
+                                                &state_container,
+                                                other,
+                                                virtual_connection_type,
+                                            ) {
+                                                if let Some(ticket) = ticket_opt {
+                                                    reject_pending_message(to_kernel_tx, ticket, payload_opt.as_ref());
+                                                }
 
-                                            to_kernel_tx
-                                                .unbounded_send(NodeResult::InternalServerError(InternalServerError {
-                                                    ticket_opt,
-                                                    cid_opt: this.session_cid.get(),
-                                                    message: err.into_string(),
-                                                }))
-                                                .map_err(|err| NetworkError::generic(err.to_string()))?;
+                                                to_kernel_tx
+                                                    .unbounded_send(NodeResult::InternalServerError(InternalServerError {
+                                                        ticket_opt,
+                                                        cid_opt: this.session_cid.get(),
+                                                        message: err.into_string(),
+                                                    }))
+                                                    .map_err(|err| NetworkError::generic(err.to_string()))?;
+                                            }
+                                        }
+                                        feed.release(weight);
+                                        // Stopped while it waited: it was accepted, so it went out first.
+                                        if let Some(on_purpose) = stopped {
+                                            stop_sender(this, &feed, virtual_connection_type, &mut rx_session_requests, on_purpose).await;
+                                            break Ok(());
                                         }
                                     }
 

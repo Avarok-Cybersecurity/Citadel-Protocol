@@ -184,3 +184,31 @@ async fn positions_never_repeat_after_the_owner_changes_and_the_creators_account
     .await);
     assert!(next > last, "{next} repeats or goes back from {last}");
 }
+
+/// A group's order lock goes with the group: the server keeps no entry per group it ever relayed.
+#[tokio::test]
+async fn an_ended_groups_order_lock_is_dropped() {
+    let g = group().await;
+    {
+        let mut book = g.layer.group_order.lock(g.key).await;
+        let _ = position(
+            &g.layer,
+            &mut book,
+            g.key,
+            g.creator,
+            GroupMessageId::random(),
+        )
+        .await;
+    }
+    assert_eq!(
+        g.layer.group_order.len(),
+        1,
+        "a live group's loaded order is kept"
+    );
+    assert!(g.layer.remove_message_group(g.key).await.is_some());
+    assert_eq!(
+        g.layer.group_order.len(),
+        0,
+        "the ended group's lock stayed"
+    );
+}

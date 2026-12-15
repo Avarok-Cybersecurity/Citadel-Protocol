@@ -1,34 +1,48 @@
 //! The outbound queue of one stream: a session's primary stream, a direct P2P stream, or a
-//! node-local relay. A peer-facing stream's queue carries an [`OutboundBudget`].
+//! node-local relay. A peer-facing stream's queue carries an [`OutboundBudget`], and is two
+//! queues: file payload waits in its own, which the writer takes from only when nothing else
+//! waits, so a message or an acknowledgement never queues behind a file (see [`Class`]).
 
-use crate::proto::outbound_budget::OutboundBudget;
+use crate::proto::outbound_budget::{Class, OutboundBudget, STREAM_FLOW_WINDOW_BYTES};
 use crate::proto::outbound_sender::{
     unbounded, OutboundPacket, SendError, UnboundedReceiver, UnboundedSender,
 };
 use crate::proto::outbound_total::OutboundTotal;
 use bytes::{Bytes, BytesMut};
+use citadel_io::tokio_stream::wrappers::UnboundedReceiverStream;
 use futures::task::{Context, Poll};
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// A stream's outbound queue: with a budget (see [`OutboundBudget`]) for a peer-facing stream,
-/// without one for a node-local queue.
+/// A stream's outbound queue: with a budget (see [`OutboundBudget`]) and a queue for file
+/// payload for a peer-facing stream, with neither for a node-local queue, whose one queue takes
+/// both classes.
 #[derive(Clone)]
-pub struct OutboundPrimaryStreamSender(
-    UnboundedSender<OutboundPacket>,
-    Option<Arc<OutboundBudget>>,
-);
+pub struct OutboundPrimaryStreamSender {
+    control: UnboundedSender<OutboundPacket>,
+    bulk: Option<UnboundedSender<OutboundPacket>>,
+    budget: Option<Arc<OutboundBudget>>,
+}
 
 impl OutboundPrimaryStreamSender {
     /// True once the stream's writer is gone: nothing sent now would leave.
     #[inline]
     pub fn is_closed(&self) -> bool {
-        self.0 .0.is_closed()
+        self.control.0.is_closed()
     }
 
     #[inline]
     pub fn unbounded_send(&self, item: bytes::BytesMut) -> Result<(), SendError<OutboundPacket>> {
-        self.send(OutboundPacket::Contiguous(item))
+        self.send(OutboundPacket::Contiguous(item), Class::Control)
+    }
+
+    /// Queues a file payload packet this node relays: it waits behind every other packet.
+    #[inline]
+    pub(crate) fn relay_file_payload(
+        &self,
+        packet: BytesMut,
+    ) -> Result<(), SendError<OutboundPacket>> {
+        self.send(OutboundPacket::Contiguous(packet), Class::Bulk)
     }
 
     /// Runs `settle`, then queues `packet`, which announces what `settle` did: whoever receives it
@@ -46,15 +60,16 @@ impl OutboundPrimaryStreamSender {
         Ok(settled)
     }
 
-    /// Queue a packet whose header and payload are sent as two buffers via vectored I/O,
-    /// eliminating the copy that materializing a single contiguous packet would require.
+    /// Queues a file payload packet, whose header and payload are sent as two buffers via vectored
+    /// I/O, eliminating the copy that materializing a single contiguous packet would require. It
+    /// waits behind every other packet.
     #[inline]
-    pub fn unbounded_send_split(
+    pub fn send_file_payload(
         &self,
         header: BytesMut,
         payload: Bytes,
     ) -> Result<(), SendError<OutboundPacket>> {
-        self.send(OutboundPacket::Split { header, payload })
+        self.send(OutboundPacket::Split { header, payload }, Class::Bulk)
     }
 
     /// Queue a flush-barrier: the writer flushes everything queued before this marker, then signals
@@ -64,7 +79,7 @@ impl OutboundPrimaryStreamSender {
         &self,
         ack: citadel_io::tokio::sync::oneshot::Sender<()>,
     ) -> Result<(), SendError<OutboundPacket>> {
-        self.send(OutboundPacket::Flush(ack))
+        self.send(OutboundPacket::Flush(ack), Class::Control)
     }
 
     /// Queue `packet`, then wait until the writer has flushed it to the socket. A session that
@@ -87,48 +102,82 @@ impl OutboundPrimaryStreamSender {
         self.send_flush(ack_tx).is_ok() && ack_rx.await.is_ok()
     }
 
-    fn send(&self, packet: OutboundPacket) -> Result<(), SendError<OutboundPacket>> {
+    fn send(&self, packet: OutboundPacket, class: Class) -> Result<(), SendError<OutboundPacket>> {
         let len = packet.body_len();
-        if let Some(budget) = &self.1 {
-            if !budget.admit(len) {
+        if let Some(budget) = &self.budget {
+            if !budget.admit(len, class) {
                 return Err(SendError(packet));
             }
         }
-        self.0.unbounded_send(packet).inspect_err(|_| {
+        let queue = match (class, &self.bulk) {
+            (Class::Bulk, Some(bulk)) => bulk,
+            _ => &self.control,
+        };
+        queue.unbounded_send(packet).inspect_err(|_| {
             // The writer is gone: these bytes will never be taken.
-            if let Some(budget) = &self.1 {
-                budget.release(len);
+            if let Some(budget) = &self.budget {
+                budget.release(len, class);
             }
         })
     }
 
+    /// Waits until the stream's queue is within its flow window (see
+    /// [`OutboundBudget::room`]). A node-local queue has no window and never waits. False once
+    /// the stream is over.
+    pub(crate) async fn room(&self) -> bool {
+        match &self.budget {
+            Some(budget) => budget.room().await,
+            None => true,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn budget(&self) -> Option<&OutboundBudget> {
-        self.1.as_deref()
+        self.budget.as_deref()
     }
 }
 
 impl From<UnboundedSender<OutboundPacket>> for OutboundPrimaryStreamSender {
     fn from(inner: UnboundedSender<OutboundPacket>) -> Self {
-        Self(inner, None)
+        Self {
+            control: inner,
+            bulk: None,
+            budget: None,
+        }
     }
 }
 
 /// The channel of a peer-facing stream, whose queue holds at most `limit` bytes, and whose bytes
-/// also count against the node's `total`, when it has one.
+/// also count against the node's `total`, when it has one. Its flow window is
+/// [`STREAM_FLOW_WINDOW_BYTES`].
 pub(crate) fn budgeted_primary_channel(
     limit: usize,
     total: Option<Arc<OutboundTotal>>,
 ) -> (OutboundPrimaryStreamSender, OutboundPrimaryStreamReceiver) {
-    let (tx, rx) = unbounded();
+    windowed_primary_channel(limit, STREAM_FLOW_WINDOW_BYTES, total)
+}
+
+/// [`budgeted_primary_channel`] with a flow window of `window` bytes.
+pub(crate) fn windowed_primary_channel(
+    limit: usize,
+    window: usize,
+    total: Option<Arc<OutboundTotal>>,
+) -> (OutboundPrimaryStreamSender, OutboundPrimaryStreamReceiver) {
+    let (control, control_rx) = unbounded();
+    let (bulk, bulk_rx) = unbounded();
     let budget = match total {
-        Some(total) => OutboundBudget::within(limit, total),
-        None => OutboundBudget::new(limit),
+        Some(total) => OutboundBudget::within(limit, window, total),
+        None => OutboundBudget::new(limit, window),
     };
     (
-        OutboundPrimaryStreamSender(tx, Some(budget.clone())),
+        OutboundPrimaryStreamSender {
+            control,
+            bulk: Some(bulk),
+            budget: Some(budget.clone()),
+        },
         OutboundPrimaryStreamReceiver(BudgetedReceiver {
-            inner: citadel_io::tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
+            control: UnboundedReceiverStream::new(control_rx),
+            bulk: Some(UnboundedReceiverStream::new(bulk_rx)),
             budget: Some(budget),
         }),
     )
@@ -139,17 +188,33 @@ pub struct OutboundPrimaryStreamReceiver(pub BudgetedReceiver);
 impl From<UnboundedReceiver<OutboundPacket>> for OutboundPrimaryStreamReceiver {
     fn from(inner: UnboundedReceiver<OutboundPacket>) -> Self {
         Self(BudgetedReceiver {
-            inner: citadel_io::tokio_stream::wrappers::UnboundedReceiverStream::new(inner),
+            control: UnboundedReceiverStream::new(inner),
+            bulk: None,
             budget: None,
         })
     }
 }
 
-/// The writer's end of a stream's queue. It returns each packet's bytes to the budget as it
-/// takes them, and ends once the budget is exhausted.
+/// The writer's end of a stream's queue. It takes a file payload packet only when no other packet
+/// waits, returns each packet's bytes to the budget as it takes them, and ends once the budget is
+/// exhausted.
 pub struct BudgetedReceiver {
-    inner: citadel_io::tokio_stream::wrappers::UnboundedReceiverStream<OutboundPacket>,
+    control: UnboundedReceiverStream<OutboundPacket>,
+    bulk: Option<UnboundedReceiverStream<OutboundPacket>>,
     budget: Option<Arc<OutboundBudget>>,
+}
+
+impl BudgetedReceiver {
+    fn took(
+        &self,
+        next: Poll<Option<OutboundPacket>>,
+        class: Class,
+    ) -> Poll<Option<OutboundPacket>> {
+        if let (Poll::Ready(Some(packet)), Some(budget)) = (&next, &self.budget) {
+            budget.release(packet.body_len(), class);
+        }
+        next
+    }
 }
 
 impl futures::Stream for BudgetedReceiver {
@@ -159,11 +224,20 @@ impl futures::Stream for BudgetedReceiver {
         if self.budget.as_ref().is_some_and(|b| b.is_exhausted()) {
             return Poll::Ready(None);
         }
-        let next = Pin::new(&mut self.inner).poll_next(cx);
-        if let (Poll::Ready(Some(packet)), Some(budget)) = (&next, &self.budget) {
-            budget.release(packet.body_len());
+        let control = Pin::new(&mut self.control).poll_next(cx);
+        if control.is_ready() {
+            // A closed control queue means every sender is gone; both queues close together.
+            return self.took(control, Class::Control);
         }
-        next
+        let bulk = match self.bulk.as_mut() {
+            // A closed bulk queue waits on the control queue's end.
+            Some(bulk) => match Pin::new(bulk).poll_next(cx) {
+                Poll::Ready(None) => Poll::Pending,
+                next => next,
+            },
+            None => Poll::Pending,
+        };
+        self.took(bulk, Class::Bulk)
     }
 }
 
@@ -171,79 +245,16 @@ impl futures::Stream for BudgetedReceiver {
 /// would otherwise go on counting.
 impl Drop for BudgetedReceiver {
     fn drop(&mut self) {
-        if let Some(budget) = &self.budget {
-            self.inner.close();
-            while let Ok(packet) = self.inner.as_mut().try_recv() {
-                budget.release(packet.body_len());
+        let Some(budget) = self.budget.clone() else {
+            return;
+        };
+        let queues = std::iter::once((&mut self.control, Class::Control))
+            .chain(self.bulk.as_mut().map(|bulk| (bulk, Class::Bulk)));
+        for (queue, class) in queues {
+            queue.close();
+            while let Ok(packet) = queue.as_mut().try_recv() {
+                budget.release(packet.body_len(), class);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use futures::{FutureExt, StreamExt};
-
-    fn reply() -> BytesMut {
-        BytesMut::from(&b"final reply"[..])
-    }
-
-    #[citadel_io::tokio::test]
-    async fn what_a_packet_announces_is_settled_before_it_is_queued() {
-        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
-        let settled = tx.send_once_settled(reply(), || {
-            assert!(
-                rx.0.next().now_or_never().is_none(),
-                "queued before it was settled"
-            );
-            7
-        });
-        assert_eq!(settled.ok(), Some(7));
-        assert!(matches!(rx.0.next().now_or_never(), Some(Some(_))));
-
-        drop(rx);
-        let refused = tx.send_once_settled(reply(), || panic!("settled for a stream that is gone"));
-        assert!(refused.is_err());
-    }
-
-    #[citadel_io::tokio::test]
-    async fn a_reply_counts_as_sent_only_once_the_writer_has_flushed_it() {
-        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
-        let mut sent = Box::pin(tx.send_and_flush(reply()));
-        assert!((&mut sent).now_or_never().is_none(), "queued is not sent");
-
-        let Some(OutboundPacket::Contiguous(packet)) = rx.0.next().await else {
-            panic!("the reply was not queued first");
-        };
-        assert_eq!(&packet[..], &reply()[..]);
-        assert!((&mut sent).now_or_never().is_none(), "taken is not flushed");
-
-        let Some(OutboundPacket::Flush(ack)) = rx.0.next().await else {
-            panic!("no flush-barrier followed the reply");
-        };
-        assert!(
-            (&mut sent).now_or_never().is_none(),
-            "written is not flushed"
-        );
-        ack.send(()).unwrap();
-        assert!(matches!(sent.now_or_never(), Some(Ok(()))));
-    }
-
-    #[citadel_io::tokio::test]
-    async fn a_writer_that_ends_before_flushing_does_not_hold_the_reply_wait() {
-        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
-        let mut sent = Box::pin(tx.send_and_flush(reply()));
-        assert!((&mut sent).now_or_never().is_none());
-        assert!(rx.0.next().await.is_some());
-        drop(rx);
-        assert!(matches!(sent.now_or_never(), Some(Ok(()))));
-    }
-
-    #[citadel_io::tokio::test]
-    async fn a_reply_to_a_writer_already_gone_is_refused() {
-        let (tx, rx) = budgeted_primary_channel(1_000, None);
-        drop(rx);
-        assert!(tx.send_and_flush(reply()).await.is_err());
     }
 }

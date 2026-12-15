@@ -20,3 +20,5 @@ bench/multi_session_results.json
 /citadel_user/tests/browser/node_modules/
 # Python bytecode from the ci/ gates and their tests.
 __pycache__/
+# Benchmark history (appended by the regression benches; CI keeps it per runner in its cache)
+bench/history.jsonl

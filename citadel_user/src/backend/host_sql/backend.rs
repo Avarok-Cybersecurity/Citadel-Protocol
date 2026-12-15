@@ -2,13 +2,13 @@
 //! built in `accounts`, `peers`, `bytemap` or `revfs`; this file only routes to them.
 
 use super::{schema, HostSqlHandle, SqlRow, SqlStatement, SqlValue, StorageQuota};
-use crate::backend::BackendConnection;
+use crate::backend::{BackendConnection, ObjectGroups};
 use crate::client_account::ClientNetworkAccount;
 use crate::misc::{AccountError, CNACMetadata};
 use async_trait::async_trait;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_crypt::scramble::streaming_crypt_scrambler::ObjectSource;
-use citadel_io::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use citadel_io::tokio::sync::mpsc::UnboundedSender;
 use citadel_types::proto::{ObjectTransferStatus, VirtualObjectMetadata};
 use citadel_types::user::MutualPeer;
 use std::collections::HashMap;
@@ -288,7 +288,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for HostSqlBackend<R, F
 
     async fn stream_object_to_backend(
         &self,
-        source: UnboundedReceiver<Vec<u8>>,
+        source: ObjectGroups,
         sink_metadata: &VirtualObjectMetadata,
         status_tx: UnboundedSender<ObjectTransferStatus>,
     ) -> Result<(), AccountError> {

@@ -1,7 +1,7 @@
 //! A node that objects are sent to, over whichever store it keeps files in.
 
 use citadel_crypt::ratchets::stacked::StackedRatchet;
-use citadel_io::tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use citadel_io::tokio::sync::mpsc::{channel, unbounded_channel, UnboundedReceiver};
 use citadel_types::proto::{
     object_length, ObjectId, ObjectTransferStatus, TransferType, VirtualObjectMetadata,
 };
@@ -34,9 +34,10 @@ impl Node {
         expected: usize,
     ) -> Result<PathBuf, AccountError> {
         let metadata = announced(transfer_type, name, groups, expected);
-        let (groups_tx, groups_rx) = unbounded_channel();
+        // Room for every group: the object is queued whole before the backend starts reading.
+        let (groups_tx, groups_rx) = channel(groups.len().max(1));
         for group in groups {
-            groups_tx.send(group.clone()).unwrap();
+            groups_tx.try_send(group.clone()).unwrap();
         }
         drop(groups_tx);
         let (status_tx, mut status_rx) = unbounded_channel();

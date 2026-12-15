@@ -11,7 +11,7 @@ use crate::keys::KeyPackage;
 use crate::path::{apply_update_path, generate_update_path, HpkeCiphertext};
 use crate::replay::OpenedFrames;
 use crate::schedule::EpochSecrets;
-use crate::signing::{leaf_signature_keys, verify_frame, LeafSigningKey};
+use crate::signing::{leaf_signature_keys, verify_frame, LeafSigningKey, VerifierCache};
 use crate::tree::math::{direct_path, leaf_to_node, LeafIndex, NodeIndex};
 use crate::tree::node::LeafNode;
 use crate::tree::ratchet_tree::RatchetTree;
@@ -58,6 +58,8 @@ pub struct GroupState {
     pub(crate) readable_past_epochs: Vec<(u64, Secret)>,
     /// This member's leaf signing key (see [`crate::signing`]).
     pub(crate) signing_key: LeafSigningKey,
+    /// The senders' verifying keys, decoded once each (see [`crate::signing`]).
+    pub(crate) verifiers: VerifierCache,
     /// The frames this member has opened, so none is opened twice.
     pub(crate) opened: OpenedFrames,
     /// This state's incarnation (see [`AppCiphertext::incarnation`]): 0 for a state made here,
@@ -88,6 +90,7 @@ impl GroupState {
             send_generation: 0,
             readable_past_epochs: Vec::new(),
             signing_key: leaf_signature_keys(&own_leaf_secret).1,
+            verifiers: VerifierCache::default(),
             opened: OpenedFrames::default(),
             incarnation: 0,
         }
@@ -319,6 +322,7 @@ impl GroupState {
             send_generation: 0,
             readable_past_epochs: Vec::new(),
             signing_key: leaf_signature_keys(&own_leaf_secret).1,
+            verifiers: VerifierCache::default(),
             opened: OpenedFrames::default(),
             incarnation: 0,
         })
@@ -417,7 +421,7 @@ impl GroupState {
             crate::tree::node::Node::Leaf(leaf) => leaf,
             _ => return Err(Error::generic("treekem: the frame names no member")),
         };
-        verify_frame(&leaf.sig_public, frame, body, signature)?;
+        verify_frame(&self.verifiers, &leaf.sig_public, frame, body, signature)?;
         if !self.opened.is_fresh(frame) {
             return Err(Error::generic("treekem: the frame was already opened"));
         }

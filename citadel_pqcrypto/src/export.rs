@@ -1,3 +1,4 @@
+use crate::chacha_batched::ChaCha20Poly1305Batched;
 /// Module for handling key store serialization and deserialization.
 ///
 /// This module provides functionality for exporting and importing key stores,
@@ -140,6 +141,11 @@ impl TryFrom<KeyStoreIntermediate> for KeyStore {
 
 type Key = GenericArray<u8, generic_array::typenum::U32>;
 
+/// The key as the array the 0.11 cipher crates take, borrowed (never copied out of the store).
+fn key32(key: &Key) -> &[u8; 32] {
+    key.as_ref()
+}
+
 fn wipe(alice_key: &mut Key, bob_key: &mut Key) {
     use zeroize::Zeroize;
     alice_key.as_mut_slice().zeroize();
@@ -182,12 +188,12 @@ pub(crate) fn keys_to_aead_store(
     Ok(match params.encryption_algorithm {
         EncryptionAlgorithm::AES_GCM_256 => {
             let symmetric_key_local = Box::new(AesModule {
-                aead: aes_gcm::Aes256Gcm::new(alice),
+                aead: aes_gcm::Aes256Gcm::new(key32(alice).into()),
                 kex: kex.clone(),
             });
 
             let symmetric_key_remote = Box::new(AesModule {
-                aead: aes_gcm::Aes256Gcm::new(bob),
+                aead: aes_gcm::Aes256Gcm::new(key32(bob).into()),
                 kex: kex.clone(),
             });
 
@@ -195,11 +201,11 @@ pub(crate) fn keys_to_aead_store(
         }
         EncryptionAlgorithm::ChaCha20Poly_1305 => (
             Some(Box::new(ChaChaModule {
-                aead: chacha20poly1305::ChaCha20Poly1305::new(alice),
+                aead: ChaCha20Poly1305Batched::new(key32(alice).into()),
                 kex: kex.clone(),
             })),
             Some(Box::new(ChaChaModule {
-                aead: chacha20poly1305::ChaCha20Poly1305::new(bob),
+                aead: ChaCha20Poly1305Batched::new(key32(bob).into()),
                 kex: kex.clone(),
             })),
         ),
@@ -208,11 +214,11 @@ pub(crate) fn keys_to_aead_store(
             let bob_key = ascon_aead::Key::<ascon_aead::Ascon80pq>::from_slice(&bob[..20]);
             (
                 Some(Box::new(AsconModule {
-                    aead: ascon_aead::Ascon80pq::new(alice_key),
+                    aead: <ascon_aead::Ascon80pq as ascon_aead::aead::KeyInit>::new(alice_key),
                     kex: kex.clone(),
                 })),
                 Some(Box::new(AsconModule {
-                    aead: ascon_aead::Ascon80pq::new(bob_key),
+                    aead: <ascon_aead::Ascon80pq as ascon_aead::aead::KeyInit>::new(bob_key),
                     kex: kex.clone(),
                 })),
             )
@@ -231,11 +237,19 @@ pub(crate) fn keys_to_aead_store(
             let (symmetric_key_local, symmetric_key_remote) =
                 generate_symmetric_aes_module(pq_node, alice, bob, kex);
 
+            let signer = crate::PreparedSigningKey::from_encoded(&sig.sig_private_key, sig_alg)?;
+            let remote_verifier = sig
+                .remote_sig_public_key
+                .as_ref()
+                .map(|pk| crate::PreparedVerifyingKey::from_encoded(pk, sig_alg))
+                .transpose()?;
             let keys = Box::new(KyberModule {
                 kem_alg,
                 sig_alg,
                 kex: kex.clone(),
                 sig,
+                signer,
+                remote_verifier,
                 symmetric_key_local,
                 symmetric_key_remote,
             }) as Box<dyn AeadModule>;
@@ -266,22 +280,22 @@ fn generate_symmetric_aes_module(
 ) -> (Box<dyn AeadModule>, Box<dyn AeadModule>) {
     let symmetric_key_local = match pq_node {
         PQNode::Alice => Box::new(AesModule {
-            aead: aes_gcm::Aes256Gcm::new(alice),
+            aead: aes_gcm::Aes256Gcm::new(key32(alice).into()),
             kex: kex.clone(),
         }),
         PQNode::Bob => Box::new(AesModule {
-            aead: aes_gcm::Aes256Gcm::new(bob),
+            aead: aes_gcm::Aes256Gcm::new(key32(bob).into()),
             kex: kex.clone(),
         }),
     };
 
     let symmetric_key_remote = match pq_node {
         PQNode::Alice => Box::new(AesModule {
-            aead: aes_gcm::Aes256Gcm::new(bob),
+            aead: aes_gcm::Aes256Gcm::new(key32(bob).into()),
             kex: kex.clone(),
         }),
         PQNode::Bob => Box::new(AesModule {
-            aead: aes_gcm::Aes256Gcm::new(alice),
+            aead: aes_gcm::Aes256Gcm::new(key32(alice).into()),
             kex: kex.clone(),
         }),
     };

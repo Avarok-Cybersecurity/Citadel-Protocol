@@ -11,8 +11,7 @@
 //! # Examples
 //!
 //! ```
-//! use citadel_pqcrypto::bytes_in_place::{InPlaceBuffer, EzBuffer};
-//! use aes_gcm::aead::Buffer;
+//! use citadel_pqcrypto::bytes_in_place::{AeadBuffer, InPlaceBuffer, EzBuffer};
 //!
 //! // Create a buffer with window-based access
 //! let mut data = vec![0u8; 32];
@@ -20,7 +19,7 @@
 //! let mut buffer = InPlaceBuffer::new(&mut data, window).unwrap();
 //!
 //! // Perform operations only on the windowed portion
-//! Buffer::extend_from_slice(&mut buffer, &[1, 2, 3]).unwrap();
+//! buffer.append(&[1, 2, 3]).unwrap();
 //!
 //! // Use EzBuffer trait for efficient operations
 //! let mut buf = vec![0u8; 32];
@@ -32,12 +31,67 @@
 //! - All buffer operations are bounds-checked
 //! - Window-based access prevents buffer overflow
 //! - In-place operations minimize data copying
-//! - Memory is properly managed to prevent leaks
 use std::ops::Range;
 
-use aes_gcm::aead::{Buffer, Error as AesError};
 use bytes::{BufMut, BytesMut};
 use citadel_types::errors::Error;
+
+/// A buffer an AEAD seals or opens in place: the bytes, room to append what the cipher adds, and a
+/// truncate to take it off again. Defined here, so no cipher crate's version decides its shape.
+pub trait AeadBuffer: AsRef<[u8]> + AsMut<[u8]> {
+    fn len_bytes(&self) -> usize {
+        self.as_ref().len()
+    }
+    fn append(&mut self, other: &[u8]) -> Result<(), Error>;
+    /// Like `Vec::truncate`: a length past the end leaves the buffer as it is.
+    fn truncate_to(&mut self, len: usize);
+}
+
+impl<T: EzBuffer> AeadBuffer for T {
+    fn append(&mut self, other: &[u8]) -> Result<(), Error> {
+        EzBuffer::extend_from_slice(self, other)
+    }
+
+    fn truncate_to(&mut self, len: usize) {
+        EzBuffer::truncate(self, len)
+    }
+}
+
+/// The bytes of `inner` from `start` on, as a buffer of their own: what an AEAD seals when the
+/// bytes before `start` are its associated data.
+pub struct SuffixBuffer<'a> {
+    inner: &'a mut dyn AeadBuffer,
+    start: usize,
+}
+
+impl<'a> SuffixBuffer<'a> {
+    /// `None` when `start` is past the end of `inner`.
+    pub fn new(inner: &'a mut dyn AeadBuffer, start: usize) -> Option<Self> {
+        (start <= inner.len_bytes()).then_some(Self { inner, start })
+    }
+}
+
+impl AsRef<[u8]> for SuffixBuffer<'_> {
+    fn as_ref(&self) -> &[u8] {
+        &self.inner.as_ref()[self.start..]
+    }
+}
+
+impl AsMut<[u8]> for SuffixBuffer<'_> {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.inner.as_mut()[self.start..]
+    }
+}
+
+impl AeadBuffer for SuffixBuffer<'_> {
+    fn append(&mut self, other: &[u8]) -> Result<(), Error> {
+        self.inner.append(other)
+    }
+
+    fn truncate_to(&mut self, len: usize) {
+        self.inner.truncate_to(self.start + len)
+    }
+}
 
 pub struct InPlaceBuffer<'a, T> {
     inner: &'a mut T,
@@ -55,22 +109,21 @@ impl<'a, T: EzBuffer> InPlaceBuffer<'a, T> {
     }
 }
 
-impl<T: EzBuffer> Buffer for InPlaceBuffer<'_, T> {
-    fn len(&self) -> usize {
+impl<T: EzBuffer> AeadBuffer for InPlaceBuffer<'_, T> {
+    fn len_bytes(&self) -> usize {
         self.inner.len()
     }
 
-    fn extend_from_slice(&mut self, other: &[u8]) -> Result<(), AesError> {
+    fn append(&mut self, other: &[u8]) -> Result<(), Error> {
         let start = self.window.start;
         let new_end = self.window.end + other.len();
         self.window = start..new_end;
-        self.inner.extend_from_slice(other).map_err(|_| AesError)?;
-        Ok(())
+        self.inner.extend_from_slice(other)
     }
 
     /// Like `Vec::truncate`, a length past the end leaves the buffer as it is, so the window never
     /// reaches past the bytes it views.
-    fn truncate(&mut self, len: usize) {
+    fn truncate_to(&mut self, len: usize) {
         let start = self.window.start;
         let end = len.min(self.inner.len()).max(start);
         self.window = start..end;
@@ -99,6 +152,8 @@ pub trait EzBuffer: AsRef<[u8]> + AsMut<[u8]> + BufMut {
     fn split_off(&mut self, idx: usize) -> Self;
     fn unsplit(&mut self, other: Self);
     fn split_to(&mut self, idx: usize) -> Self;
+    /// Makes room for at least `additional` more bytes.
+    fn reserve(&mut self, additional: usize);
 
     fn subset(&self, range: Range<usize>) -> &[u8] {
         &self.as_ref()[range]
@@ -147,6 +202,10 @@ impl EzBuffer for Vec<u8> {
         self.extend_from_slice(other.as_slice());
     }
 
+    fn reserve(&mut self, additional: usize) {
+        self.reserve(additional)
+    }
+
     fn split_to(&mut self, idx: usize) -> Self {
         let mut tail = self.split_off(idx);
         // swap head into tail
@@ -183,5 +242,9 @@ impl EzBuffer for BytesMut {
 
     fn split_to(&mut self, idx: usize) -> Self {
         self.split_to(idx)
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.reserve(additional)
     }
 }

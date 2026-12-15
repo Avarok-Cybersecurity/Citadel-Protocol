@@ -244,7 +244,7 @@ The Citadel Protocol implements a novel multi-layered security approach that goe
 
 The Citadel Protocol provides flexible threading configurations to accommodate different performance requirements and use cases:
 
-### Single-Threaded Mode (Default)
+### Single-Threaded Mode
 - 🚀 Optimized for low-latency and minimal resource usage
 - 📉 Extremely low memory footprint
 - ⚡ Rapid message processing with zero thread context switching
@@ -254,7 +254,7 @@ The Citadel Protocol provides flexible threading configurations to accommodate d
   - Memory-constrained environments
   - Applications prioritizing consistent low latency
 
-### Multi-Threaded Mode
+### Multi-Threaded Mode (Default)
 - 🔄 Parallel processing for high-throughput scenarios
 - 🌐 Enhanced scalability for concurrent connections
 - 💪 Optimal CPU utilization across multiple cores
@@ -264,12 +264,15 @@ The Citadel Protocol provides flexible threading configurations to accommodate d
   - CPU-intensive processing tasks
   - Systems requiring maximum throughput
 
-Enable multi-threaded mode by setting the appropriate feature flag:
+Multi-threaded mode is on by default (the `multi-threaded` feature). To run single-threaded,
+turn the default features off and name the others you need:
 
 ```toml
 [dependencies]
-citadel_sdk = { version = "0.15", features = ["multi-threaded"] }
+citadel_sdk = { version = "0.15", default-features = false, features = ["std", "filesystem"] }
 ```
+
+Browser (wasm32) builds always run single-threaded; they take `default-features = false` already.
 
 ## 📂 Remote Encrypted Virtual Filesystem
 

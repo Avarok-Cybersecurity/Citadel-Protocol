@@ -10,7 +10,10 @@
 //! lets the kernel futures be `Send` so we can run them on a multi-thread runtime).
 //!
 //! Run: `cargo bench -p citadel_sdk --features localhost-testing,multi-threaded --bench macro_throughput`
-//! Env overrides: `BENCH_MSGS` (throughput message count), `BENCH_LAT_ROUNDS` (latency ping-pongs).
+//! Env overrides: `BENCH_MSGS` (throughput message count), `BENCH_LAT_ROUNDS` (latency ping-pongs),
+//! `BENCH_ONLY` (run only the configs whose name contains it, e.g. `perfect`, so a process's memory
+//! is one config's), `BENCH_RECV_AFTER_SEND` (the client reads no echo until it has sent every
+//! message: what the receive side holds for an application that reads slower than its peer sends).
 
 // Opt-in mimalloc global allocator (run with `--features mimalloc` to measure its effect under the
 // bench's multi-session allocation load). A bench binary is the correct place for #[global_allocator]
@@ -159,7 +162,13 @@ mod imp {
             }
             Ok::<_, NetworkError>(rx)
         };
-        let (tx_res, rx_res) = futures::future::join(sender, receiver).await;
+        let (tx_res, rx_res) = if std::env::var_os("BENCH_RECV_AFTER_SEND").is_some() {
+            let tx_res = sender.await;
+            mark!("[client] all sent; reading now");
+            (tx_res, receiver.await)
+        } else {
+            futures::future::join(sender, receiver).await
+        };
         let (mut tx, mut rx) = (tx_res?, rx_res?);
         let throughput_secs = t0.elapsed().as_secs_f64();
         mark!("[client] throughput done in {throughput_secs:.3}s; latency phase ({lat_rounds})");
@@ -307,8 +316,12 @@ mod imp {
             .enable_all()
             .build()
             .unwrap();
+        let only = std::env::var("BENCH_ONLY").ok();
         let mut reports = Vec::new();
-        for cfg in CONFIGS {
+        for cfg in CONFIGS
+            .iter()
+            .filter(|cfg| only.as_deref().is_none_or(|only| cfg.name.contains(only)))
+        {
             mark!("=== config: {} ===", cfg.name);
             reports.push(rt.block_on(run_config(cfg, msgs, lat_rounds)));
             mark!("=== config done: {} ===", cfg.name);

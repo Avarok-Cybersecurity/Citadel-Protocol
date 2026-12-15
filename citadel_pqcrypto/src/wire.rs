@@ -40,7 +40,7 @@
 //! - [`citadel_pqcrypto::bytes_in_place`] - In-place buffer operations
 //! - [`citadel_pqcrypto::key_store`] - Secure key storage functionality
 
-use aes_gcm::aead::Buffer;
+use crate::bytes_in_place::AeadBuffer;
 use citadel_types::crypto::{KemAlgorithm, SigAlgorithm};
 use citadel_types::errors::Error;
 use rand::RngCore;
@@ -97,15 +97,14 @@ impl<const BLOCK_SIZE: usize> ScramCryptDictionary<BLOCK_SIZE> {
         Some(Self { mapping })
     }
 
-    pub fn scramble_in_place<T: Buffer + ?Sized>(&self, buf: &mut T) -> Result<(), Error> {
+    pub fn scramble_in_place<T: AeadBuffer + ?Sized>(&self, buf: &mut T) -> Result<(), Error> {
         if buf.as_mut().len() % BLOCK_SIZE != 0 || buf.as_mut().is_empty() {
             // pad with random bytes
             let diff = BLOCK_SIZE - (buf.as_mut().len() % BLOCK_SIZE);
             let mut rand = rand::thread_rng();
             let mut zeroed_buffer = vec![0u8; diff];
             rand.fill_bytes(zeroed_buffer.as_mut_slice());
-            buf.extend_from_slice(zeroed_buffer.as_slice())
-                .map_err(|err| Error::generic(err.to_string()))?;
+            buf.append(zeroed_buffer.as_slice())?;
         }
 
         // The buffer was padded to a BLOCK_SIZE multiple above, so the remainder is empty.

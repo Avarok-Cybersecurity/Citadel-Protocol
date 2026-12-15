@@ -8,6 +8,14 @@ use zeroize::Zeroizing;
 /// The encoded verifying key and the expanded signing key (the encoding
 /// [`crate::signature_sign`] takes) for `seed`.
 pub fn ml_dsa65_keypair_from_seed(seed: &[u8; 32]) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+    let (public, secret, _) = ml_dsa65_prepared_keypair_from_seed(seed);
+    (public, secret)
+}
+
+/// [`ml_dsa65_keypair_from_seed`], and the signing key decoded, made from the one key generation.
+pub fn ml_dsa65_prepared_keypair_from_seed(
+    seed: &[u8; 32],
+) -> (Vec<u8>, Zeroizing<Vec<u8>>, crate::PreparedSigningKey) {
     use ml_dsa::{ExpandedSigningKey, MlDsa65, Seed};
     let mut ml_seed = Seed::default();
     ml_seed.copy_from_slice(seed);
@@ -17,7 +25,7 @@ pub fn ml_dsa65_keypair_from_seed(seed: &[u8; 32]) -> (Vec<u8>, Zeroizing<Vec<u8
     // The expanded encoding is what `signature_sign` reads (see `functions::ml_dsa_sign`).
     #[allow(deprecated)]
     let secret = Zeroizing::new(sk.to_expanded().as_slice().to_vec());
-    (public, secret)
+    (public, secret, crate::PreparedSigningKey::from_ml_dsa65(sk))
 }
 
 #[cfg(test)]

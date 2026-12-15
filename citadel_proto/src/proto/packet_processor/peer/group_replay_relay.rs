@@ -44,7 +44,7 @@ pub(super) async fn enable<R: Ratchet, T: PlatformOps>(
         });
     };
     let server = manager.server_load().and_then(|load| load.group_log);
-    let mut book = peer_layer.group_order.clone().lock_owned().await;
+    let mut book = peer_layer.group_order.lock(key).await;
     let now_ns = session.time_tracker.get_global_time_ns();
     let enabled = peer_layer
         .enable_group_replay(&mut book, key, owner, limits, server, now_ns)
@@ -85,7 +85,7 @@ pub(super) async fn fetch<R: Ratchet, T: PlatformOps>(
         .await
         .is_some_and(|(_, members)| members.contains(&member));
     let read = if is_member {
-        let mut book = peer_layer.group_order.clone().lock_owned().await;
+        let mut book = peer_layer.group_order.lock(key).await;
         peer_layer
             .read_group_log(&mut book, key, after, until)
             .await?
@@ -139,7 +139,7 @@ pub(crate) async fn resume<R: Ratchet, T: PlatformOps>(
     let mut cursor = after.unwrap_or_default();
     let mut first = true;
     loop {
-        let mut book = peer_layer.group_order.clone().lock_owned().await;
+        let mut book = peer_layer.group_order.lock(key).await;
         if std::mem::take(&mut first) {
             if !peer_layer.group_keeps_log(&mut book, key).await? {
                 return Ok(false);

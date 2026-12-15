@@ -7,6 +7,7 @@ use crate::prelude::GroupBroadcast;
 use crate::proto::node_result::{NodeResult, OutboundRequestRejected};
 use crate::proto::outbound_sender::{channel, unbounded, UnboundedReceiver};
 use crate::proto::remote::Ticket;
+use crate::proto::send_credit::{SendCredit, SEND_CREDIT_BYTES};
 use crate::proto::session::{Group, SessionRequest, UserMessage};
 use crate::proto::session_unsent::{forward_to_sender, reject_unsent, report_handed_back};
 use crate::proto::state_container::VirtualConnectionType;
@@ -38,7 +39,7 @@ fn user_message(ticket: u128) -> UserMessage {
 }
 
 /// The messenger numbers its messages itself; its wire form is the only way to set the id here.
-fn message(ticket: u128) -> Out {
+pub(crate) fn message(ticket: u128) -> Out {
     #[derive(serde::Serialize, serde::Deserialize)]
     struct Ordered {
         id: u64,
@@ -52,6 +53,10 @@ fn message(ticket: u128) -> Out {
     RatchetMessage::JustMessage(
         MessengerLayerOrderedMessage::deserialize_from_vector(&ordered).unwrap(),
     )
+}
+
+fn credit() -> std::sync::Arc<SendCredit> {
+    SendCredit::new(SEND_CREDIT_BYTES)
 }
 
 fn ticket_of(request: &SessionRequest) -> Option<u128> {
@@ -94,7 +99,14 @@ async fn a_stopped_hop_hands_over_every_message_it_holds_in_order() {
     }
     stop.send(()).unwrap();
     // The ratchet manager outlives the stop: the hop must end on the stop, not on its input.
-    let hop = forward_to_sender(from_ratchet, to_sender, stopper, kernel_tx, V_CONN);
+    let hop = forward_to_sender(
+        from_ratchet,
+        to_sender,
+        stopper,
+        kernel_tx,
+        V_CONN,
+        credit(),
+    );
     tokio::time::timeout(Duration::from_secs(5), hop)
         .await
         .expect("a stopped hop did not end while its input was still open");
@@ -122,7 +134,14 @@ async fn a_hop_whose_sender_is_gone_reports_each_message_it_held_rejected() {
     // No user message: nothing to report.
     to_hop.send(RatchetMessage::Truncate(0)).unwrap();
     to_hop.send(message(8)).unwrap();
-    let hop = forward_to_sender(from_ratchet, to_sender, stopper, kernel_tx, V_CONN);
+    let hop = forward_to_sender(
+        from_ratchet,
+        to_sender,
+        stopper,
+        kernel_tx,
+        V_CONN,
+        credit(),
+    );
     tokio::time::timeout(Duration::from_secs(5), hop)
         .await
         .expect("a hop whose sender is gone did not end");

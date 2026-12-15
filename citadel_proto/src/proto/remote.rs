@@ -63,7 +63,6 @@ use citadel_wire::hypernode_type::NodeType;
 use serde::{Deserialize, Serialize};
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// allows convenient communication with the server
 #[derive(Clone)]
@@ -247,7 +246,7 @@ impl<R: Ratchet> NodeRemote<R> {
     // Note: when two nodes create a ticket, there may be equivalent values
     // Thus, use UUID's instead
     pub fn get_next_ticket(&self) -> Ticket {
-        uuid::Uuid::new_v4().as_u128().into()
+        citadel_crypt::random_id::random_id().into()
     }
 
     #[allow(clippy::result_large_err)]
@@ -312,7 +311,7 @@ impl From<usize> for Ticket {
 
 impl Default for Ticket {
     fn default() -> Self {
-        Self::from(Uuid::new_v4().as_u128())
+        Self::from(citadel_crypt::random_id::random_id())
     }
 }
 
