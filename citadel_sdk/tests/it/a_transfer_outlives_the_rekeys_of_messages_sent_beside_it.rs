@@ -18,7 +18,7 @@ mod tests {
     use citadel_sdk::test_common::{server_info, wait_for_peers, TestBarrier};
     use citadel_types::crypto::{EncryptionAlgorithm, KemAlgorithm, SecrecyMode};
     use futures::stream::FuturesUnordered;
-    use futures::{SinkExt, StreamExt, TryStreamExt};
+    use futures::{StreamExt, TryStreamExt};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;

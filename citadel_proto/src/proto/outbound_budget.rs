@@ -181,7 +181,7 @@ impl OutboundBudget {
 }
 
 /// Takes up to `len` from `counter`, never below zero: (what it held, what was taken).
-fn take_up_to(counter: &AtomicUsize, len: usize) -> (usize, usize) {
+pub(crate) fn take_up_to(counter: &AtomicUsize, len: usize) -> (usize, usize) {
     let mut held = counter.load(Ordering::Acquire);
     loop {
         let taken = held.min(len);

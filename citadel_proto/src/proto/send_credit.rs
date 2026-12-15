@@ -66,11 +66,7 @@ impl SendCredit {
 
     /// `weight` bytes charged for one message have reached the stream, or will never leave.
     pub(crate) fn release(&self, weight: usize) {
-        let _ = self
-            .charged
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |charged| {
-                Some(charged.saturating_sub(weight))
-            });
+        let _ = crate::proto::outbound_budget::take_up_to(&self.charged, weight);
         self.waiting.wake();
     }
 
