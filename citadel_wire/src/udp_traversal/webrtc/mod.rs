@@ -9,6 +9,7 @@
 //! [`RtcLink`] that comes out yields the channels. [`connection`] holds the protocol and does no
 //! I/O; [`paths`] owns the sockets and the relay; [`driver`] joins them.
 
+mod addresses;
 mod channel;
 mod connection;
 mod connection_send;
@@ -21,6 +22,7 @@ mod peer;
 mod route;
 mod send_window;
 
+pub use addresses::{local_ips, local_ips_from, AddressSource, InterfaceAddr, SystemAddresses};
 pub use channel::RtcChannel;
-pub use gather::{local_ips, RelaySource, RtcReach};
+pub use gather::{RelaySource, RtcReach};
 pub use peer::{RtcLink, RtcPeer, RtcPeerSpec};
