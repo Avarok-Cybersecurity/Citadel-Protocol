@@ -2,13 +2,14 @@
 
 use crate::codec::{encode_frame, parse_frame, Header, HEADER_LEN};
 use crate::index::Index;
-use crate::{BlockIo, Error, Op, Store};
+use crate::{BlockIo, Error, Op, Purge, Store};
 use alloc::vec;
 use alloc::vec::Vec;
 
 impl<I: BlockIo> Store<I> {
-    /// Rewrites the live records into the other slot and switches to it. A crash at any point
-    /// leaves the old slot in force or the new one complete. Any failure poisons the store.
+    /// Rewrites the live records into the other slot and switches to it, and empties the old one.
+    /// A crash at any point leaves the old slot in force or the new one complete. Any failure
+    /// poisons the store. One durability barrier, on the new slot.
     pub fn compact(&mut self) -> Result<(), Error> {
         self.guard()?;
         let outcome = self.compact_into(1 - self.active);
@@ -44,7 +45,9 @@ impl<I: BlockIo> Store<I> {
             })?;
         }
         writer.emit()?;
-        writer.dest.flush()?;
+        // One barrier for the snapshot and its header: a header made durable without all of its
+        // snapshot fails the scan (every snapshot frame must verify, numbered past any sequence an
+        // earlier generation of the slot used), so the old slot, not yet emptied, stays in force.
         let header = Header {
             generation: self.generation + 1,
             base_seq: self.next_seq,
@@ -59,8 +62,10 @@ impl<I: BlockIo> Store<I> {
         self.end = end;
         self.next_seq = next_seq;
         self.index = index;
+        // Emptied, without a barrier of its own: every reader of the file sees it empty from here,
+        // and if a power loss brings its bytes back, the store empties it as it next opens (a
+        // store with a purge compacts then). The medium may keep the freed blocks either way.
         self.slots[old].set_len(0)?;
-        self.slots[old].flush()?;
         Ok(())
     }
 }
@@ -92,7 +97,8 @@ impl<I: BlockIo> SnapshotWriter<'_, I> {
         let frame = encode_frame(self.seq, &self.ops)?;
         let parsed = parse_frame(&frame, 0, self.seq).ok_or(Error::TooLarge)?;
         self.dest.write_at(self.pos, &frame)?;
-        self.index.apply(self.pos, &parsed.ops);
+        // A snapshot holds each live record once: it replaces nothing.
+        let _ = self.index.apply(self.pos, &parsed.ops, Purge::Nothing);
         self.pos += frame.len() as u64;
         self.seq += 1;
         self.ops.clear();

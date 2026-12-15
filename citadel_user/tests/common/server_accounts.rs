@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 //! Server-side accounts for the account-layer tests: an account manager with explicit, cheap
 //! Argon2 settings, and accounts registered on it.
-use citadel_crypt::argon::argon_container::ArgonDefaultServerSettings;
+use citadel_crypt::argon::argon_container::{
+    ArgonDefaultServerSettings, ArgonSettings, ARGON_FLOOR_LANES, ARGON_FLOOR_MEM_COST,
+    ARGON_FLOOR_TIME_COST,
+};
 use citadel_crypt::endpoint_crypto_container::{EndpointRatchetConstructor, PeerSessionCrypto};
 use citadel_crypt::prelude::{ConstructorOpts, Toolset};
 use citadel_crypt::ratchets::stacked::constructor::StackedRatchetConstructor;
@@ -25,13 +28,39 @@ pub fn cheap_argon() -> ArgonDefaultServerSettings {
     }
 }
 
+/// Exactly the floor: the cheapest settings a node can use and still re-hash.
+pub fn floor_argon() -> ArgonDefaultServerSettings {
+    ArgonDefaultServerSettings {
+        lanes: ARGON_FLOOR_LANES,
+        hash_length: 32,
+        mem_cost: ARGON_FLOOR_MEM_COST,
+        time_cost: ARGON_FLOOR_TIME_COST,
+        secret: vec![],
+    }
+}
+
+/// A legacy (Argon2) login to `cid` with `password`, as a client holding `client` makes it.
+pub async fn login(mgr: &Manager, cid: u64, client: &ArgonSettings, password: &str) -> bool {
+    let cnac = mgr.get_client_by_cid(cid).await.unwrap().unwrap();
+    let creds = ProposedCredentials::new_connect(
+        "Full Name",
+        cnac.get_username(),
+        SecBuffer::from(password),
+        client.clone(),
+    )
+    .await
+    .unwrap();
+    mgr.verify_legacy_login(&cnac, creds).await.is_ok()
+}
+
 pub async fn manager(backend: BackendType, argon: ArgonDefaultServerSettings) -> Manager {
     Manager::new(backend, Some(argon), None, None)
         .await
         .unwrap()
 }
 
-fn crypto(cid: u64) -> PeerSessionCrypto<StackedRatchet> {
+/// A fresh toolset for `cid`: new key material, as a session's start installs.
+pub fn toolset(cid: u64) -> Toolset<StackedRatchet> {
     let opts = ConstructorOpts::new_vec_init(
         KemAlgorithm::MlKem768Fips203 + EncryptionAlgorithm::AES_GCM_256,
         Default::default(),
@@ -47,7 +76,11 @@ fn crypto(cid: u64) -> PeerSessionCrypto<StackedRatchet> {
     alice
         .stage1_alice::<Vec<u8>>(bob.stage0_bob().unwrap(), &[])
         .unwrap();
-    PeerSessionCrypto::new(Toolset::new(cid, bob.finish().unwrap()), false)
+    Toolset::new(cid, bob.finish().unwrap())
+}
+
+fn crypto(cid: u64) -> PeerSessionCrypto<StackedRatchet> {
+    PeerSessionCrypto::new(toolset(cid), false)
 }
 
 /// The address recorded with an account registered here; nothing binds or dials it.

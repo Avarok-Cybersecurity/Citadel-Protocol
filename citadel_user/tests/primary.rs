@@ -521,12 +521,14 @@ mod tests {
         let (client, _server) = container.create_cnac(USERNAME, PASSWORD, FULL_NAME).await;
         let cid = client.get_cid();
 
-        /// The bytes in this CID's record store under `home`, wherever the layout puts it.
+        /// The bytes of this CID's record store under `home`, wherever the layout puts it: both
+        /// slots, in path order. A write changes them; a store that purges a removal's dead
+        /// bytes shrinks, so their length alone would not show it.
         ///
         /// Named by CID: the SDK also keeps the shared local-only account (CID 0, the node's
         /// KV store) in a store of its own beside it.
-        fn store_len(home: &str, cid: u64) -> u64 {
-            fn walk(dir: &std::path::Path, cid: u64, out: &mut Vec<u64>) {
+        fn store_bytes(home: &str, cid: u64) -> Vec<u8> {
+            fn walk(dir: &std::path::Path, cid: u64, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
                 let Ok(entries) = std::fs::read_dir(dir) else {
                     return;
                 };
@@ -537,7 +539,7 @@ mod tests {
                     } else if path.extension().is_some_and(|e| e == "ckv0" || e == "ckv1")
                         && path.file_stem().and_then(|e| e.to_str()) == Some(&cid.to_string())
                     {
-                        out.push(entry.metadata().unwrap().len());
+                        out.push((path.clone(), std::fs::read(&path).unwrap()));
                     }
                 }
             }
@@ -548,58 +550,59 @@ mod tests {
                 2,
                 "expected the two slots of {cid}'s store: {found:?}"
             );
-            found.iter().sum()
+            found.sort();
+            found.into_iter().flat_map(|(_, bytes)| bytes).collect()
         }
         let value = Vec::from("a value");
-        let wrote = |before: u64| store_len(&home, cid) > before;
+        let wrote = |before: &[u8]| store_bytes(&home, cid) != before;
 
         // A store of a NEW value must write: without this the assertions below pass on a
         // backend that never persists anything at all.
-        let len = store_len(&home, cid);
+        let len = store_bytes(&home, cid);
         pers.store_byte_map_value(cid, 1234, "k", "sub", value.clone())
             .await?;
-        assert!(wrote(len), "storing a new value must persist it");
+        assert!(wrote(&len), "storing a new value must persist it");
 
-        let len = store_len(&home, cid);
+        let len = store_bytes(&home, cid);
         pers.store_byte_map_value(cid, 1234, "k", "sub", value.clone())
             .await?;
         assert!(
-            !wrote(len),
+            !wrote(&len),
             "re-storing an identical value wrote the account"
         );
         pers.get_byte_map_value(cid, 1234, "k", "sub").await?;
-        assert!(!wrote(len), "get_byte_map_value wrote the account");
+        assert!(!wrote(&len), "get_byte_map_value wrote the account");
         let listed = pers.get_byte_map_values_by_key(cid, 1234, "k").await?;
         assert_eq!(listed.get("sub"), Some(&value), "the read must still read");
-        assert!(!wrote(len), "get_byte_map_values_by_key wrote the account");
+        assert!(!wrote(&len), "get_byte_map_values_by_key wrote the account");
         pers.remove_byte_map_value(cid, 1234, "k", "absent").await?;
         assert!(
-            !wrote(len),
+            !wrote(&len),
             "a removal that removed nothing wrote the account"
         );
         pers.remove_byte_map_values_by_key(cid, 4321, "absent")
             .await?;
         assert!(
-            !wrote(len),
+            !wrote(&len),
             "a by-key removal that removed nothing wrote the account"
         );
 
         // The controls: mutations that DO change something must still persist.
         pers.store_byte_map_value(cid, 1234, "k", "sub", Vec::from("different"))
             .await?;
-        assert!(wrote(len), "storing a changed value must persist it");
-        let len = store_len(&home, cid);
+        assert!(wrote(&len), "storing a changed value must persist it");
+        let len = store_bytes(&home, cid);
         pers.remove_byte_map_value(cid, 1234, "k", "sub").await?;
         assert!(
-            wrote(len),
+            wrote(&len),
             "a removal that removed something must persist it"
         );
         pers.store_byte_map_value(cid, 1234, "k", "sub", value.clone())
             .await?;
-        let len = store_len(&home, cid);
+        let len = store_bytes(&home, cid);
         pers.remove_byte_map_values_by_key(cid, 1234, "k").await?;
         assert!(
-            wrote(len),
+            wrote(&len),
             "a by-key removal that removed something must persist it"
         );
 

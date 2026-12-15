@@ -2,8 +2,9 @@
 #![allow(dead_code)]
 
 pub mod crash_io;
+pub mod purge_check;
 
-use citadel_kv::{Batch, BlockIo, CompactionPolicy, Error, MemIo, Op, Store};
+use citadel_kv::{Batch, BlockIo, CompactionPolicy, Error, MemIo, Op, Purge, Store};
 use crash_io::{CrashAt, CrashIo, Disk, SharedDisk};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -17,6 +18,12 @@ pub enum Step {
     Reopen,
 }
 
+/// The keys whose dead bytes the test policy purges at once: a third of the generated ones, so
+/// commits that purge, commits that do not, and crashes inside either all occur.
+pub fn purged_key(key: &[u8]) -> bool {
+    key.first() == Some(&b'a')
+}
+
 /// Small thresholds on purpose (test values, not production ones): compaction and multi-frame
 /// snapshots must happen inside short generated sequences.
 pub fn policy(min_bytes: u64) -> CompactionPolicy {
@@ -25,6 +32,7 @@ pub fn policy(min_bytes: u64) -> CompactionPolicy {
         waste_num: 1,
         waste_den: 2,
         snapshot_frame_bytes: 48,
+        purge: Purge::Keys(purged_key),
     }
 }
 
@@ -178,7 +186,8 @@ pub fn check_recovery(
     let recovered = Recovered {
         torn_tail: report.torn_tail_at.is_some(),
         in_flight_landed: Some(&got) == after && after != Some(before),
-        other_slot_dirty: lens[1 - report.active] > 0,
+        // The slot in force holds at least its header, so both hold bytes when the other does.
+        other_slot_dirty: lens[0] > 0 && lens[1] > 0,
     };
     let mut store = store;
     let mut marker = Batch::new();

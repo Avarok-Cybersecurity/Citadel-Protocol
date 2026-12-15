@@ -1,9 +1,9 @@
 //! The store: the pure modules driven over two [`BlockIo`] slots.
 
-use crate::codec::{encode_frame, parse_frame, Header, HEADER_LEN};
+use crate::codec::{Header, HEADER_LEN};
 use crate::index::Index;
 use crate::recovery::{scan, Scan};
-use crate::{Batch, BlockIo, CompactionPolicy, Error};
+use crate::{BlockIo, CompactionPolicy, Error, Purge};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -18,6 +18,9 @@ pub struct OpenReport {
     pub torn_tail_at: Option<u64>,
     /// Whether the store was empty and has just been initialised.
     pub initialised: bool,
+    /// Whether it held dead bytes its [`Purge`] covers, or bytes in the slot not in force (a
+    /// crash before a compaction finished), and was compacted as it opened.
+    pub purged: bool,
 }
 
 /// The store's figures.
@@ -94,6 +97,7 @@ impl<I: BlockIo> Store<I> {
             generation: header.generation,
             torn_tail_at: None,
             initialised: true,
+            purged: false,
         };
         Ok((store, report))
     }
@@ -109,11 +113,12 @@ impl<I: BlockIo> Store<I> {
             slots[slot].flush()?;
         }
         let mut index = Index::default();
+        let mut dead = slots[1 - slot].len()? > 0;
         for (at, frame) in &found.frames {
-            index.apply(*at, &frame.ops);
+            dead |= index.apply(*at, &frame.ops, policy.purge);
         }
         let generation = found.header.generation;
-        let store = Self::assemble(
+        let mut store = Self::assemble(
             slots,
             policy,
             slot,
@@ -122,11 +127,16 @@ impl<I: BlockIo> Store<I> {
             found.next_seq,
             index,
         );
+        let purged = dead && !matches!(policy.purge, Purge::Nothing);
+        if purged {
+            store.compact()?;
+        }
         let report = OpenReport {
-            active: slot,
-            generation,
+            active: store.active,
+            generation: store.generation,
             torn_tail_at: found.torn_at,
             initialised: false,
+            purged,
         };
         Ok((store, report))
     }
@@ -179,37 +189,6 @@ impl<I: BlockIo> Store<I> {
             .with_prefix(prefix)
             .map(|(key, _)| key.to_vec())
             .collect())
-    }
-
-    /// Applies `batch` atomically: one frame, written and flushed before the index changes. Then
-    /// compacts if the policy says so.
-    pub fn commit(&mut self, batch: &Batch) -> Result<(), Error> {
-        self.guard()?;
-        if batch.is_empty() {
-            return Ok(());
-        }
-        let frame = encode_frame(self.next_seq, batch.ops())?;
-        let parsed = parse_frame(&frame, 0, self.next_seq).ok_or(Error::TooLarge)?;
-        let (at, active) = (self.end, self.active);
-        let written = self.slots[active]
-            .write_at(at, &frame)
-            .and_then(|()| self.slots[active].flush());
-        if let Err(err) = written {
-            self.poisoned = true;
-            return Err(err.into());
-        }
-        self.index.apply(at, &parsed.ops);
-        self.end += frame.len() as u64;
-        self.next_seq += 1;
-        if self
-            .policy
-            .due(self.end - HEADER_LEN, self.index.live_bytes())
-        {
-            return self
-                .compact()
-                .map_err(|err| Error::CommittedButCompactionFailed(err.into()));
-        }
-        Ok(())
     }
 
     /// The store's figures.

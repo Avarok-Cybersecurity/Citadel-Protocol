@@ -7,7 +7,7 @@
 #![cfg(all(target_family = "wasm", feature = "browser-storage"))]
 
 use citadel_crypt::ratchets::stacked::StackedRatchet;
-use citadel_kv::{Batch, BlockIo, CompactionPolicy, IoError, Store};
+use citadel_kv::{Batch, BlockIo, CompactionPolicy, IoError, Purge, Store};
 use citadel_user::backend::browser::{IdbFileIO, OpfsFileIO};
 use citadel_user::backend::file_io::FileIO;
 use citadel_user::backend::file_io_backend::FileIOBackend;
@@ -53,6 +53,7 @@ const POLICY: CompactionPolicy = CompactionPolicy {
     waste_num: 1,
     waste_den: 2,
     snapshot_frame_bytes: 1024,
+    purge: Purge::Nothing,
 };
 
 async fn store(io: &dyn FileIO, home: &str) -> Store<Slot> {

@@ -1,17 +1,20 @@
 //! How an account's record store holds its slot files: their names, the store's compaction
 //! policy, and its errors as the account backend reports them.
 
+use super::sensitive::is_sensitive;
 use super::slot::SlotFile;
 use crate::misc::AccountError;
-use citadel_kv::{BlockIo, CompactionPolicy, IoError};
+use citadel_kv::{BlockIo, CompactionPolicy, IoError, Purge};
 
 /// The owner's thresholds (2026-12-14): no compaction while a store holds under 1 MiB, compaction
-/// once half of it is dead records, and the compacted snapshot written in 256 KiB frames.
+/// once half of it is dead records, and the compacted snapshot written in 256 KiB frames. A commit
+/// that deletes or replaces a sensitive record (`sensitive`) compacts at once, whatever the size.
 pub(crate) const ACCOUNT_STORE_POLICY: CompactionPolicy = CompactionPolicy {
     min_bytes: 1 << 20,
     waste_num: 1,
     waste_den: 2,
     snapshot_frame_bytes: 256 << 10,
+    purge: Purge::Keys(is_sensitive),
 };
 
 /// The extensions of an account store's two slot files, beside where its whole-account file was.

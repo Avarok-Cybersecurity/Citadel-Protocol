@@ -1,8 +1,10 @@
-//! Any sequence of batches, compactions and reopens reads back exactly as a `BTreeMap` would.
+//! Any sequence of batches, compactions and reopens reads back exactly as a `BTreeMap` would, and
+//! leaves no dead bytes of a record the policy purges.
 
 mod common;
 
 use citadel_kv::{MemIo, Store};
+use common::purge_check::holds_no_dead_purged_bytes;
 use common::{apply_model, contents, policy, steps, Model, Step};
 use proptest::prelude::*;
 
@@ -28,6 +30,7 @@ proptest! {
                 }
             }
             prop_assert_eq!(&contents(&store), &model);
+            holds_no_dead_purged_bytes(&mut store, &model);
             let stats = store.stats();
             prop_assert_eq!(stats.entries, model.len());
             prop_assert!(stats.live_bytes <= stats.data_len);

@@ -3,28 +3,14 @@
 #[path = "common/server_accounts.rs"]
 mod server_accounts;
 
-use citadel_crypt::argon::argon_container::{
-    ArgonContainerType, ArgonDefaultServerSettings, ArgonSettings, ARGON_FLOOR_LANES,
-    ARGON_FLOOR_MEM_COST, ARGON_FLOOR_TIME_COST,
-};
+use citadel_crypt::argon::argon_container::{ArgonContainerType, ArgonSettings};
 use citadel_io::tokio;
-use citadel_types::crypto::SecBuffer;
-use citadel_user::auth::proposed_credentials::ProposedCredentials;
 use citadel_user::auth::DeclaredAuthenticationMode;
-use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register, Manager};
+use server_accounts::{
+    cheap_argon, file_backend, floor_argon, fresh_dir, login, manager, register, Manager,
+};
 
 const PASSWORD: &str = "a password";
-
-/// Exactly the floor: the cheapest settings a node can use and still re-hash.
-fn floor_argon() -> ArgonDefaultServerSettings {
-    ArgonDefaultServerSettings {
-        lanes: ARGON_FLOOR_LANES,
-        hash_length: 32,
-        mem_cost: ARGON_FLOOR_MEM_COST,
-        time_cost: ARGON_FLOOR_TIME_COST,
-        secret: vec![],
-    }
-}
 
 async fn stored_settings(mgr: &Manager, cid: u64) -> ArgonSettings {
     let cnac = mgr.get_client_by_cid(cid).await.unwrap().unwrap();
@@ -36,19 +22,6 @@ async fn stored_settings(mgr: &Manager, cid: u64) -> ArgonSettings {
         } => argon.settings().clone(),
         _ => panic!("not a server-side Argon2 account"),
     }
-}
-
-async fn login(mgr: &Manager, cid: u64, client: &ArgonSettings, password: &str) -> bool {
-    let cnac = mgr.get_client_by_cid(cid).await.unwrap().unwrap();
-    let creds = ProposedCredentials::new_connect(
-        "Full Name",
-        cnac.get_username(),
-        SecBuffer::from(password),
-        client.clone(),
-    )
-    .await
-    .unwrap();
-    mgr.verify_legacy_login(&cnac, creds).await.is_ok()
 }
 
 /// An account registered on a node whose settings are below the floor.

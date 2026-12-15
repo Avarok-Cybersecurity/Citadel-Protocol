@@ -1,6 +1,8 @@
 //! An application that keeps one thing in several values -- the pages of a conversation and what
 //! counts them -- changes them together: a crash leaves none of the changes or all of them, and
-//! the account's record store is written once (one frame) however many there are.
+//! the account's record store is written once (one frame) however many there are. (A removal
+//! among them kills a byte-map record, whose dead bytes the store then purges: that compaction
+//! writes the other slot, not the one the frame went to.)
 #[path = "common/hooked_slots.rs"]
 mod hooked_slots;
 #[path = "common/server_accounts.rs"]
@@ -18,8 +20,8 @@ use citadel_user::misc::AccountError;
 use hooked_slots::{hooked_slot, SlotHooks};
 use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 type Backend = FileIOBackend<
     citadel_crypt::ratchets::stacked::StackedRatchet,
@@ -29,16 +31,34 @@ type Backend = FileIOBackend<
 /// The disk, counting the writes to account stores, and refusing them while `full`.
 #[derive(Default)]
 struct Counts {
-    written: AtomicUsize,
+    /// Writes, by the slot file they went to.
+    written: Mutex<HashMap<String, usize>>,
     full: AtomicBool,
 }
 
-impl SlotHooks for Counts {
+impl Counts {
+    fn by_slot(&self) -> HashMap<String, usize> {
+        self.written.lock().unwrap().clone()
+    }
+
+    fn total(&self) -> usize {
+        self.by_slot().values().sum()
+    }
+}
+
+/// One slot's hooks, counting into the disk's.
+struct SlotCounts {
+    path: String,
+    counts: Arc<Counts>,
+}
+
+impl SlotHooks for SlotCounts {
     fn on_write(&self, _len: usize) -> Result<bool, IoError> {
-        if self.full.load(Ordering::SeqCst) {
+        if self.counts.full.load(Ordering::SeqCst) {
             return Err(IoError::new("the disk is full"));
         }
-        let _ = self.written.fetch_add(1, Ordering::SeqCst);
+        let mut written = self.counts.written.lock().unwrap();
+        *written.entry(self.path.clone()).or_default() += 1;
         Ok(false)
     }
     fn on_barrier(&self) -> Result<(), IoError> {
@@ -63,7 +83,11 @@ impl FileIO for CountedWrites {
         StdFileIO.write_file(path, data).await
     }
     async fn open_slot(&self, path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
-        hooked_slot(path, self.counts.clone())
+        let counts = SlotCounts {
+            path: path.to_string(),
+            counts: self.counts.clone(),
+        };
+        hooked_slot(path, Arc::new(counts))
     }
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, AccountError> {
         StdFileIO.read_file(path).await
@@ -113,7 +137,11 @@ async fn several_values_change_in_one_write_and_none_does_when_it_fails() {
     let stored = backend.store_byte_map_value(cid, 0, "chat", "page 1", b"old".to_vec());
     assert!(stored.await.unwrap().is_none());
 
-    let before = disk.counts.written.load(Ordering::SeqCst);
+    let before = disk.counts.by_slot();
+    let holding = |path: &String| std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+    let in_force: Vec<&String> = before.keys().filter(|path| holding(path)).collect();
+    assert_eq!(in_force.len(), 1, "{before:?}");
+    let in_force = in_force[0].clone();
     let changes = vec![
         ("page 2".to_string(), value("new")),
         ("count".to_string(), value("2")),
@@ -121,7 +149,23 @@ async fn several_values_change_in_one_write_and_none_does_when_it_fails() {
     ];
     let changed = backend.change_byte_map_values(cid, 0, "chat", changes);
     changed.await.unwrap();
-    assert_eq!(disk.counts.written.load(Ordering::SeqCst) - before, 1);
+    let after = disk.counts.by_slot();
+    let to = |path: &String| after.get(path).unwrap_or(&0) - before.get(path).unwrap_or(&0);
+    assert_eq!(
+        to(&in_force),
+        1,
+        "the changes were not one frame: {before:?} → {after:?}"
+    );
+    let store = in_force.trim_end_matches(char::is_numeric);
+    for path in after
+        .keys()
+        .filter(|path| **path != in_force && to(path) > 0)
+    {
+        assert!(
+            path.starts_with(store),
+            "{path} written by a change to {in_force}"
+        );
+    }
 
     disk.counts.full.store(true, Ordering::SeqCst);
     let changes = vec![
@@ -148,14 +192,10 @@ async fn several_values_change_in_one_write_and_none_does_when_it_fails() {
     ];
     let retry = backend.change_byte_map_values(cid, 0, "chat", retried.clone());
     retry.await.unwrap();
-    let before = disk.counts.written.load(Ordering::SeqCst);
+    let before = disk.counts.total();
     let again = backend.change_byte_map_values(cid, 0, "chat", retried);
     again.await.unwrap();
-    assert_eq!(
-        disk.counts.written.load(Ordering::SeqCst),
-        before,
-        "a current disk was rewritten"
-    );
+    assert_eq!(disk.counts.total(), before, "a current disk was rewritten");
     let after_the_retry = all(&connected(&home, Arc::new(StdFileIO)).await, cid).await;
     let mut expected = expected;
     let _ = expected.insert("page 3".to_string(), b"x".to_vec());
