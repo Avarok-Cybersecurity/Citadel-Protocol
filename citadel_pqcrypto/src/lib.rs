@@ -88,6 +88,8 @@ pub mod encryption;
 pub mod constructor_opts;
 
 #[cfg(test)]
+mod aead_kat_tests;
+#[cfg(test)]
 mod aead_zeroize_tests;
 /// The validity check on encapsulation keys received from elsewhere
 pub mod kem_key_check;
@@ -102,6 +104,10 @@ mod kdf;
 
 #[cfg(test)]
 mod hybrid_decrypt_fuzz_tests;
+
+/// The anti-replay packet id [`PostQuantumContainer::protect_packet_in_place`] seals with every
+/// payload, a big-endian `u64`.
+pub const ANTI_REPLAY_PID_LEN: usize = 8;
 
 pub const fn build_tag() -> &'static str {
     "ordered"
@@ -659,6 +665,17 @@ impl PostQuantumContainer {
         } else {
             Err(Error::shared_secret_not_loaded())
         }
+    }
+
+    /// The length a payload of `payload_len` bytes has once [`Self::protect_packet_in_place`]
+    /// seals it: the anti-replay PID plus the cipher's expansion. Exact for the symmetric ciphers,
+    /// an upper bound for [`EncryptionAlgorithm::MlKemHybrid`].
+    pub fn protected_payload_len(&self, payload_len: usize) -> usize {
+        self.params.encryption_algorithm.max_ciphertext_len(
+            payload_len + ANTI_REPLAY_PID_LEN,
+            self.params.kem_algorithm,
+            self.params.sig_algorithm,
+        )
     }
 
     pub fn protect_packet_in_place<T: EzBuffer, R: AsRef<[u8]>>(

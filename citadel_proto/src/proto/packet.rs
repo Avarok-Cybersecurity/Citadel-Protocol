@@ -200,24 +200,20 @@ pub(crate) mod packet_sizes {
     pub(crate) const GROUP_HEADER_BASE_LEN: usize = HDP_HEADER_BYTE_LEN + 1;
     pub(crate) const GROUP_HEADER_ACK_LEN: usize = HDP_HEADER_BYTE_LEN + 1 + 1 + 4 + 4;
 
-    /// Wire overhead added per AEAD security layer when a packet is protected in place:
-    /// the anti-replay PID (u64) + the AEAD authentication tag (16) + the per-packet nonce
-    /// transient-id trailer (u64). Used to pre-size message buffers so the in-place
-    /// `protect_message_packet` never reallocates. (The Kyber-hybrid AEAD expands more and may
-    /// trigger one realloc — acceptable, as that path is dominated by PKE/signature cost.)
-    pub(crate) const MESSAGE_PACKET_PER_LAYER_OVERHEAD: usize = 8 + 16 + 8;
+    /// Wire overhead added per symmetric AEAD security layer when a packet is protected in place
+    /// (the anti-replay PID, the tag and the nonce trailer); the hybrid cipher expands more.
+    pub(crate) const MESSAGE_PACKET_PER_LAYER_OVERHEAD: usize =
+        citadel_crypt::ratchets::entropy_bank::SYMMETRIC_LAYER_OVERHEAD;
 
-    /// Single source of truth for the buffer capacity an in-place-protected packet needs so that
-    /// `protect_message_packet` never reallocates: header + payload + one
-    /// [`MESSAGE_PACKET_PER_LAYER_OVERHEAD`] per AEAD layer the ratchet will apply at `level`.
-    /// Fails if `level` exceeds what the ratchet supports.
+    /// The buffer capacity a packet with an HDP header needs so that `protect_message_packet`
+    /// never reallocates, as the ratchet computes it for every layer `level` applies. Fails if
+    /// `level` exceeds what the ratchet supports.
     pub(crate) fn protected_packet_capacity<R: citadel_crypt::ratchets::Ratchet>(
         ratchet: &R,
         level: citadel_types::crypto::SecurityLevel,
         payload_len: usize,
     ) -> Result<usize, citadel_crypt::misc::CryptError> {
-        let layers = ratchet.verify_level(Some(level))? + 1;
-        Ok(HDP_HEADER_BYTE_LEN + payload_len + layers * MESSAGE_PACKET_PER_LAYER_OVERHEAD)
+        ratchet.protected_packet_capacity(Some(level), HDP_HEADER_BYTE_LEN, payload_len)
     }
 
     /// Per-layer wire overhead summed over the layers that `level` implies.

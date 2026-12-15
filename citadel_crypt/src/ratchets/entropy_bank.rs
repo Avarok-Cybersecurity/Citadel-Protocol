@@ -41,6 +41,13 @@ use citadel_pqcrypto::{EncryptionAlgorithmExt, PostQuantumContainer};
 use rand::prelude::ThreadRng;
 
 pub const DRILL_RANGE: usize = 14;
+/// The big-endian `u64` transient id every sealed buffer carries after its ciphertext, from which
+/// the receiver derives the nonce.
+pub const TRANSIENT_ID_LEN: usize = 8;
+/// What one symmetric AEAD layer adds to a message packet: the anti-replay PID, the 16-byte tag
+/// and the transient-id trailer.
+pub const SYMMETRIC_LAYER_OVERHEAD: usize =
+    citadel_pqcrypto::ANTI_REPLAY_PID_LEN + 16 + TRANSIENT_ID_LEN;
 pub const BYTES_PER_STORE: usize = LARGEST_NONCE_LEN;
 
 /// The default endianness for byte storage
