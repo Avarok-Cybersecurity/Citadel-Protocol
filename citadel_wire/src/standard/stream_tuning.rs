@@ -89,6 +89,8 @@ mod tests {
             let socket = SockRef::from(stream);
             assert!(stream.nodelay().unwrap(), "Nagle left on");
             assert!(socket.keepalive().unwrap(), "keepalive off");
+            // Windows sets the probe timings (SIO_KEEPALIVE_VALS) but has no call to read them back.
+            #[cfg(not(windows))]
             assert_eq!(socket.tcp_keepalive_time().unwrap(), TCP_KEEPALIVE_IDLE);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
