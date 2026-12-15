@@ -193,8 +193,7 @@ impl<R: Ratchet> ObjectTransmitter<R> {
             for packet in packets {
                 // Send header + ciphertext-slice as two buffers; the vectored wire writer
                 // emits them without concatenating, eliminating the per-chunk payload copy.
-                if let Err(err) =
-                    to_primary_stream.unbounded_send_split(packet.header, packet.payload)
+                if let Err(err) = to_primary_stream.send_file_payload(packet.header, packet.payload)
                 {
                     log::error!(target: "citadel", "[FILE] to_primary_stream died {err:?}");
                 }
@@ -1551,20 +1550,8 @@ pub(crate) mod peer_cmd {
         timestamp: i64,
         security_level: SecurityLevel,
     ) -> Result<BytesMut, NetworkError> {
-        let header = HdpHeader {
-            protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
-            cmd_primary: packet_flags::cmd::primary::PEER_CMD,
-            cmd_aux: packet_flags::cmd::aux::peer_cmd::GROUP_BROADCAST,
-            algorithm: 0,
-            security_level: security_level.value(),
-            context_info: U128::new(ticket.0),
-            group: U64::new(0),
-            wave_id: U32::new(0),
-            session_cid: U64::new(ratchet.get_cid()),
-            entropy_bank_version: U32::new(ratchet.version()),
-            timestamp: I64::new(timestamp),
-            target_cid: U64::new(proxy_target_cid),
-        };
+        let header =
+            group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
         let serialized_len = payload.serialized_size().unwrap();
 
         let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
@@ -1577,6 +1564,53 @@ pub(crate) mod peer_cmd {
 
         ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
         Ok(packet)
+    }
+
+    /// [`craft_group_message_packet`] for a broadcast already serialized: a fan-out serializes it
+    /// once and seals it for each member.
+    pub(crate) fn craft_serialized_group_message_packet<R: Ratchet>(
+        ratchet: &R,
+        serialized: &[u8],
+        ticket: Ticket,
+        proxy_target_cid: u64,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> Result<BytesMut, NetworkError> {
+        let header =
+            group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
+        let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
+            ratchet,
+            security_level,
+            serialized.len(),
+        );
+        header.inscribe_into(&mut packet);
+        packet.extend_from_slice(serialized);
+
+        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
+        Ok(packet)
+    }
+
+    fn group_message_header<R: Ratchet>(
+        ratchet: &R,
+        ticket: Ticket,
+        proxy_target_cid: u64,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> HdpHeader {
+        HdpHeader {
+            protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
+            cmd_primary: packet_flags::cmd::primary::PEER_CMD,
+            cmd_aux: packet_flags::cmd::aux::peer_cmd::GROUP_BROADCAST,
+            algorithm: 0,
+            security_level: security_level.value(),
+            context_info: U128::new(ticket.0),
+            group: U64::new(0),
+            wave_id: U32::new(0),
+            session_cid: U64::new(ratchet.get_cid()),
+            entropy_bank_version: U32::new(ratchet.version()),
+            timestamp: I64::new(timestamp),
+            target_cid: U64::new(proxy_target_cid),
+        }
     }
 }
 

@@ -3,8 +3,6 @@
 //! the socket (`proto::link::drain`); what cannot leave is reported to the kernel as rejected,
 //! never dropped unseen.
 
-use citadel_crypt::messaging::MessengerLayerOrderedMessage;
-use citadel_crypt::ratchets::ratchet_manager::RatchetMessage;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::tokio::sync::mpsc::UnboundedReceiver;
 use citadel_types::proto::NotRelayed;
@@ -14,12 +12,14 @@ use crate::proto::link::drain::DRAIN_DEADLINE;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::NodeResult;
 use crate::proto::outbound_sender::{next_after_close, Receiver, Sender, UnboundedSender};
+use crate::proto::send_credit::{RatchetOut, SendCredit};
 use crate::proto::session::{CitadelSession, Group, SessionRequest, UserMessage};
 use crate::proto::session_send::{
     extract_ticket_and_payload, reject_pending_message, send_ratchet_message,
 };
 use crate::proto::state_container::VirtualConnectionType;
 use citadel_io::time::Instant;
+use std::sync::Arc;
 
 /// Sends every request `requests` still holds once the session was stopped on purpose, and every
 /// one its feed still hands over, then waits for the stream's writer to flush them, all within one
@@ -93,15 +93,54 @@ pub(super) async fn drain_after_stop<R: Ratchet, T: PlatformOps>(
     }
 }
 
-type RatchetOut = RatchetMessage<MessengerLayerOrderedMessage<UserMessage>>;
+struct CloseOnDrop(Arc<SendCredit>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 /// Who feeds a session's message sender, which decides how a stop ends the feed.
 pub(crate) enum Feed {
     /// A connection's hop from its ratchet manager ([`forward_to_sender`]): on a stop it hands
-    /// over what it holds, then ends, so the sender takes everything up to that end.
-    HandsOverOnStop,
+    /// over what it holds, then ends, so the sender takes everything up to that end. Its messages
+    /// were charged against the connection's credit, returned as each reaches the stream.
+    HandsOverOnStop(Arc<SendCredit>),
     /// A channel a caller holds (a group channel), which may outlive the stop: closed at once.
     HeldByCaller,
+}
+
+impl Feed {
+    /// A message of `weight` bytes from this feed has reached the stream, or never will.
+    pub(crate) fn release(&self, weight: usize) {
+        if let Feed::HandsOverOnStop(credit) = self {
+            credit.release(weight);
+        }
+    }
+}
+
+/// What a session's message sender does as it ends. Stopped on purpose, it sends what it was
+/// handed (see [`drain_after_stop`]); otherwise its session is gone and nothing would leave.
+pub(crate) async fn stop_sender<R: Ratchet, T: PlatformOps>(
+    session: &CitadelSession<R, T>,
+    feed: &Feed,
+    v_conn: VirtualConnectionType,
+    requests: &mut Receiver<SessionRequest>,
+    on_purpose: bool,
+) {
+    if !on_purpose {
+        return;
+    }
+    // A caller's channel is closed first, so nothing lands after the drain
+    // and goes unanswered: a later send fails, and is reported undelivered.
+    // A hop hands over what it holds, then ends the feed itself.
+    if matches!(feed, Feed::HeldByCaller) {
+        requests.close();
+    }
+    // No answer will come now: a sender waiting for a place is refused.
+    session.group_send_window.close();
+    drain_after_stop(session, v_conn, requests).await;
 }
 
 /// The hop from a connection's ratchet manager to its message sender. A message the ratchet
@@ -113,7 +152,10 @@ pub(crate) async fn forward_to_sender<R: Ratchet>(
     mut stopper: citadel_io::tokio::sync::broadcast::Receiver<()>,
     kernel_tx: UnboundedSender<NodeResult<R>>,
     v_conn: VirtualConnectionType,
+    credit: Arc<SendCredit>,
 ) {
+    // However the hop ends, a send waiting for credit, and every later one, fails.
+    let _closes = CloseOnDrop(credit);
     let mut stopped = false;
     loop {
         let message = if stopped {

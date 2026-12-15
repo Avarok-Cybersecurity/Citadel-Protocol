@@ -243,11 +243,13 @@ mod imp {
             ));
         }
         json.push_str("  ]\n}\n");
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench");
-        let _ = std::fs::create_dir_all(&dir);
-        match std::fs::write(dir.join("multi_vconn_results.json"), &json) {
-            Ok(()) => println!("wrote bench/multi_vconn_results.json"),
-            Err(e) => eprintln!("failed to write results: {e}"),
+        // Into the build's scratch directory: bench/multi_vconn_results.json is a tracked snapshot,
+        // and every local run used to overwrite it with that machine's numbers.
+        let path =
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("multi_vconn_results.json");
+        match std::fs::write(&path, &json) {
+            Ok(()) => println!("wrote {}", path.display()),
+            Err(e) => panic!("failed to write {}: {e}", path.display()),
         }
     }
 }

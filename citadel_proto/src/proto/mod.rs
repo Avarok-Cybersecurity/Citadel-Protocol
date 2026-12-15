@@ -59,7 +59,9 @@ mod node_request_device;
 pub mod node_result;
 /// A cloneable handle for sending data through UDP ports
 pub(crate) mod outbound_budget;
+mod outbound_budget_tests;
 pub(crate) mod outbound_primary;
+mod outbound_primary_tests;
 pub(crate) mod outbound_sender;
 pub(crate) mod outbound_total;
 pub(crate) mod outbound_udp_sender;
@@ -77,6 +79,8 @@ pub(crate) mod provisional_reservation;
 pub mod remote;
 mod reseal_tests;
 pub(crate) mod seal_identity;
+pub(crate) mod send_credit;
+mod send_credit_tests;
 /// Each CID gets a session
 pub mod server_limits;
 pub mod server_probe;

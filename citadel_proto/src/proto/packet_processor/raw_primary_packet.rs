@@ -274,7 +274,16 @@ pub(crate) fn check_proxy<R: Ratchet, T: PlatformOps>(
                                 }
                             }
 
-                            if let Err(_err) = tcp_sender.unbounded_send(packet.into_packet()) {
+                            // A file's payload waits behind the messages and acknowledgements
+                            // relayed beside it, as it does at its sender.
+                            let relayed = if cmd_primary == packet_flags::cmd::primary::GROUP_PACKET
+                                && cmd_aux == packet_flags::cmd::aux::group::GROUP_PAYLOAD
+                            {
+                                tcp_sender.relay_file_payload(packet.into_packet())
+                            } else {
+                                tcp_sender.unbounded_send(packet.into_packet())
+                            };
+                            if let Err(_err) = relayed {
                                 log::warn!(target: "citadel", "Proxy TrySendError to {target_cid}");
                             }
                         }

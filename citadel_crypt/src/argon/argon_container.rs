@@ -44,7 +44,8 @@
 //! ## Important Notes
 //! - Uses Argon2id variant for optimal security
 //! - Memory-hard algorithm with configurable cost parameters
-//! - Handles password hashing on blocking threads
+//! - Handles password hashing on blocking threads (native) or a host-installed executor (wasm32;
+//!   see [`super::executor`])
 //! - Provides secure memory zeroing through SecBuffer
 //! - Supports custom associated data for domain separation
 //!
@@ -55,78 +56,22 @@
 //! - Argon2 password hashing algorithm
 
 use argon2::Config;
-use citadel_io::tokio;
-use citadel_types::crypto::SecBuffer;
-use futures::Future;
 use rand::rngs::ThreadRng;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use tokio::task::JoinError;
-#[cfg(not(target_family = "wasm"))]
-use tokio::task::JoinHandle;
+
+pub use super::async_argon::{ArgonStatus, AsyncArgon};
+pub use super::containers::{ArgonContainerType, ClientArgonContainer, ServerArgonContainer};
+pub(crate) use super::profile::DEFAULT_MEM_COST;
+pub use super::profile::{
+    ArgonDefaultServerSettings, ARGON_FLOOR_LANES, ARGON_FLOOR_MEM_COST, ARGON_FLOOR_TIME_COST,
+    DEFAULT_HASH_LENGTH,
+};
+use super::profile::{DEFAULT_LANES, DEFAULT_TIME_COST};
 
 const ARGON_SALT_LENGTH: usize = 16;
-
-// A wrapper that allows asynchronous hashing and verification
-pub struct AsyncArgon {
-    /// for access to the handle as required
-    #[cfg(not(target_family = "wasm"))]
-    pub task: JoinHandle<ArgonStatus>,
-    /// wasm32 has no blocking pool to hand the work to (and `spawn_blocking` panics without a
-    /// tokio runtime), so the hash is computed when the future is created and handed back ready.
-    #[cfg(target_family = "wasm")]
-    status: Option<ArgonStatus>,
-}
-
-impl AsyncArgon {
-    #[cfg(not(target_family = "wasm"))]
-    fn run(work: impl FnOnce() -> ArgonStatus + Send + 'static) -> Self {
-        Self {
-            task: tokio::task::spawn_blocking(work),
-        }
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn run(work: impl FnOnce() -> ArgonStatus) -> Self {
-        Self {
-            status: Some(work()),
-        }
-    }
-
-    pub fn hash(password: SecBuffer, settings: ArgonSettings) -> Self {
-        Self::run(move || {
-            match argon2::hash_raw(
-                password.as_ref(),
-                settings.inner.salt.as_slice(),
-                &settings.as_argon_config(),
-            ) {
-                Ok(hashed) => ArgonStatus::HashSuccess(SecBuffer::from(hashed)),
-                Err(err) => ArgonStatus::HashFailed(err.to_string()),
-            }
-        })
-    }
-
-    pub fn verify(proposed_password: SecBuffer, settings: ServerArgonContainer) -> Self {
-        Self::run(move || {
-            match argon2::verify_raw(
-                proposed_password.as_ref(),
-                settings.settings.inner.salt.as_slice(),
-                settings.hashed_password.as_ref(),
-                &settings.settings.as_argon_config(),
-            ) {
-                Ok(true) => ArgonStatus::VerificationSuccess,
-
-                Ok(false) => ArgonStatus::VerificationFailed(None),
-
-                Err(err) => ArgonStatus::VerificationFailed(Some(err.to_string())),
-            }
-        })
-    }
-}
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct ArgonSettings {
@@ -257,157 +202,5 @@ impl ArgonSettings {
 impl Default for ArgonSettings {
     fn default() -> Self {
         ArgonSettings::new_defaults(vec![])
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize, Default)]
-pub struct ClientArgonContainer {
-    pub settings: ArgonSettings,
-}
-
-impl From<ArgonSettings> for ClientArgonContainer {
-    fn from(settings: ArgonSettings) -> Self {
-        Self { settings }
-    }
-}
-
-impl ClientArgonContainer {
-    pub async fn hash_insecure_input(&self, input: SecBuffer) -> Option<SecBuffer> {
-        match AsyncArgon::hash(input, self.settings.clone()).await.ok()? {
-            ArgonStatus::HashSuccess(ret) => Some(ret),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct ServerArgonContainer {
-    settings: ArgonSettings,
-    hashed_password: SecBuffer,
-}
-
-impl ServerArgonContainer {
-    pub fn new(settings: ArgonSettings, hashed_password: SecBuffer) -> Self {
-        Self {
-            settings,
-            hashed_password,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ArgonStatus {
-    HashSuccess(SecBuffer),
-    HashFailed(String),
-    VerificationSuccess,
-    VerificationFailed(Option<String>),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[allow(variant_size_differences)]
-pub enum ArgonContainerType {
-    Client(ClientArgonContainer),
-    Server(ServerArgonContainer),
-}
-
-impl ArgonContainerType {
-    pub fn client(&self) -> Option<&ClientArgonContainer> {
-        match self {
-            Self::Client(cl) => Some(cl),
-            _ => None,
-        }
-    }
-
-    pub fn server(&self) -> Option<&ServerArgonContainer> {
-        match self {
-            Self::Server(sv) => Some(sv),
-            _ => None,
-        }
-    }
-
-    pub fn settings(&self) -> &ArgonSettings {
-        match self {
-            Self::Client(cl) => &cl.settings,
-            Self::Server(sv) => &sv.settings,
-        }
-    }
-}
-
-impl Future for AsyncArgon {
-    type Output = Result<ArgonStatus, JoinError>;
-
-    #[cfg(not(target_family = "wasm"))]
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.task).poll(cx)
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Poll::Ready(Ok(self
-            .status
-            .take()
-            .expect("AsyncArgon polled after completion")))
-    }
-}
-
-// One profile for every build: parameters stored with an account outlive the binary that chose
-// them, so a debug-built node must not mint weaker hashes than a release one. A node that wants
-// cheaper hashing (a test node) passes its settings explicitly.
-const DEFAULT_LANES: u32 = 8;
-pub const DEFAULT_HASH_LENGTH: u32 = 32;
-pub(crate) const DEFAULT_MEM_COST: u32 = 1024 * 64;
-const DEFAULT_TIME_COST: u32 = 10;
-
-/// The weakest Argon2id parameters a stored password hash should keep: OWASP's minimum
-/// (19 MiB, 2 passes, 1 lane). A login that verifies against a weaker stored hash replaces it.
-pub const ARGON_FLOOR_MEM_COST: u32 = 19 * 1024;
-/// See [`ARGON_FLOOR_MEM_COST`].
-pub const ARGON_FLOOR_TIME_COST: u32 = 2;
-/// See [`ARGON_FLOOR_MEM_COST`].
-pub const ARGON_FLOOR_LANES: u32 = 1;
-
-impl ArgonSettings {
-    /// Whether these parameters are at least [`ARGON_FLOOR_MEM_COST`], [`ARGON_FLOOR_TIME_COST`]
-    /// and [`ARGON_FLOOR_LANES`], and produce a hash of at least [`DEFAULT_HASH_LENGTH`] bytes.
-    pub fn meets_floor(&self) -> bool {
-        self.mem_cost >= ARGON_FLOOR_MEM_COST
-            && self.time_cost >= ARGON_FLOOR_TIME_COST
-            && self.lanes >= ARGON_FLOOR_LANES
-            && self.hash_length >= DEFAULT_HASH_LENGTH
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ArgonDefaultServerSettings {
-    pub lanes: u32,
-    pub hash_length: u32,
-    pub mem_cost: u32,
-    pub time_cost: u32,
-    pub secret: Vec<u8>,
-}
-
-impl From<ArgonDefaultServerSettings> for ArgonSettings {
-    fn from(settings: ArgonDefaultServerSettings) -> Self {
-        // AD gets created when deriving a new settings container for the specific user during registration
-        Self::new_gen_salt(
-            vec![],
-            settings.lanes,
-            settings.hash_length,
-            settings.mem_cost,
-            settings.time_cost,
-            settings.secret,
-        )
-    }
-}
-
-impl Default for ArgonDefaultServerSettings {
-    fn default() -> Self {
-        Self {
-            lanes: DEFAULT_LANES,
-            hash_length: DEFAULT_HASH_LENGTH,
-            mem_cost: DEFAULT_MEM_COST,
-            time_cost: DEFAULT_TIME_COST,
-            secret: vec![],
-        }
     }
 }
