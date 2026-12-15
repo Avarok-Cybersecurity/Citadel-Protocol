@@ -224,7 +224,6 @@ impl TryFrom<u8> for CryptoParameters {
 }
 
 #[derive(
-    Default,
     Copy,
     Clone,
     Debug,
@@ -241,7 +240,6 @@ impl TryFrom<u8> for CryptoParameters {
 #[cfg_attr(feature = "typescript", derive(TS))]
 #[cfg_attr(feature = "typescript", ts(export))]
 pub enum EncryptionAlgorithm {
-    #[default]
     AES_GCM_256 = 0,
     ChaCha20Poly_1305 = 1,
     MlKemHybrid = 2,
@@ -249,6 +247,17 @@ pub enum EncryptionAlgorithm {
 }
 
 impl EncryptionAlgorithm {
+    /// The AEAD this build proposes when its application names none: AES-256-GCM, which runs on
+    /// the CPU's AES and carry-less multiply instructions, except on wasm32, which has neither and
+    /// runs ChaCha20-Poly1305 about 6.6 times faster (2.16 against 14.3 µs per 1000 bytes). A
+    /// session runs the suite its initiator proposes, so only what a browser node proposes changes;
+    /// native nodes go on proposing AES-256-GCM to each other.
+    pub const PROPOSED_BY_DEFAULT: Self = if cfg!(target_arch = "wasm32") {
+        Self::ChaCha20Poly_1305
+    } else {
+        Self::AES_GCM_256
+    };
+
     pub fn variants() -> Vec<String> {
         Self::VARIANTS.iter().map(|s| s.to_string()).collect()
     }
@@ -549,6 +558,12 @@ impl<R: AlgorithmsExt> Add<R> for CryptoParameters {
     }
 }
 
+impl Default for EncryptionAlgorithm {
+    fn default() -> Self {
+        Self::PROPOSED_BY_DEFAULT
+    }
+}
+
 impl From<KemAlgorithm> for CryptoParameters {
     fn from(kem: KemAlgorithm) -> Self {
         CryptoParameters::new(EncryptionAlgorithm::default(), kem, SigAlgorithm::default())
@@ -558,6 +573,23 @@ impl From<KemAlgorithm> for CryptoParameters {
 #[cfg(test)]
 mod test {
     use crate::crypto::SecBuffer;
+
+    /// Native nodes keep proposing AES-256-GCM (to each other and to browser nodes); only a wasm32
+    /// build proposes ChaCha20-Poly1305 (see `citadel_sdk/tests/wasm_crypto.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_builds_propose_aes_gcm() {
+        use crate::crypto::{CryptoParameters, EncryptionAlgorithm, KemAlgorithm};
+        assert_eq!(
+            EncryptionAlgorithm::default(),
+            EncryptionAlgorithm::AES_GCM_256
+        );
+        let params = CryptoParameters::from(KemAlgorithm::MlKem1024Fips203);
+        assert_eq!(
+            params.encryption_algorithm,
+            EncryptionAlgorithm::AES_GCM_256
+        );
+    }
 
     #[test]
     fn test_secbuffer_cmp_same() {
