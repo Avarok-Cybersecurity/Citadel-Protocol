@@ -193,8 +193,7 @@ impl<R: Ratchet> ObjectTransmitter<R> {
             for packet in packets {
                 // Send header + ciphertext-slice as two buffers; the vectored wire writer
                 // emits them without concatenating, eliminating the per-chunk payload copy.
-                if let Err(err) =
-                    to_primary_stream.unbounded_send_split(packet.header, packet.payload)
+                if let Err(err) = to_primary_stream.send_file_payload(packet.header, packet.payload)
                 {
                     log::error!(target: "citadel", "[FILE] to_primary_stream died {err:?}");
                 }

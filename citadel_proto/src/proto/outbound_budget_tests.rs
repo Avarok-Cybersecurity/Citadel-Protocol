@@ -24,11 +24,14 @@ fn a_charge_near_the_top_of_usize_does_not_wrap_past_the_limit() {
 #[test]
 fn a_budget_admits_up_to_its_limit_and_nothing_after() {
     let budget = OutboundBudget::new(10, 10);
-    assert!(budget.admit(6));
-    assert!(budget.admit(4));
-    assert!(!budget.admit(1));
-    budget.release(10);
-    assert!(!budget.admit(1), "once exhausted, it stays exhausted");
+    assert!(budget.admit(6, Class::Control));
+    assert!(budget.admit(4, Class::Control));
+    assert!(!budget.admit(1, Class::Control));
+    budget.release(10, Class::Control);
+    assert!(
+        !budget.admit(1, Class::Control),
+        "once exhausted, it stays exhausted"
+    );
 }
 
 #[citadel_io::tokio::test]

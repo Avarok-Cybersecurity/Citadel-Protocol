@@ -67,3 +67,55 @@ async fn a_reply_to_a_writer_already_gone_is_refused() {
     drop(rx);
     assert!(tx.send_and_flush(reply()).await.is_err());
 }
+
+fn file_payload(len: usize) -> (BytesMut, bytes::Bytes) {
+    (
+        BytesMut::from(&b"hdr"[..]),
+        bytes::Bytes::from(vec![0u8; len]),
+    )
+}
+
+#[citadel_io::tokio::test]
+async fn a_message_queued_behind_file_payload_is_written_first() {
+    let (tx, mut rx) = windowed_primary_channel(1_000_000, 1_000, None);
+    for _ in 0..3 {
+        let (header, payload) = file_payload(500);
+        tx.send_file_payload(header, payload).unwrap();
+    }
+    tx.unbounded_send(reply()).unwrap();
+    let Some(OutboundPacket::Contiguous(first)) = rx.0.next().await else {
+        panic!("a file payload packet was written before the message queued after it");
+    };
+    assert_eq!(&first[..], &reply()[..]);
+    for _ in 0..3 {
+        assert!(matches!(
+            rx.0.next().await,
+            Some(OutboundPacket::Split { .. })
+        ));
+    }
+    assert_eq!(tx.budget().map(|b| b.queued()), Some(0));
+}
+
+#[citadel_io::tokio::test]
+async fn file_payload_does_not_hold_a_message_at_the_flow_window() {
+    let (tx, _rx) = windowed_primary_channel(1_000_000, 1_000, None);
+    let (header, payload) = file_payload(5_000);
+    tx.send_file_payload(header, payload).unwrap();
+    assert!(
+        tx.room().now_or_never() == Some(true),
+        "a message waited for file payload to drain"
+    );
+}
+
+#[citadel_io::tokio::test]
+async fn file_payload_still_counts_against_the_budget() {
+    let (tx, mut rx) = windowed_primary_channel(1_000, 1_000, None);
+    let (header, payload) = file_payload(600);
+    tx.send_file_payload(header, payload).unwrap();
+    let (header, payload) = file_payload(600);
+    assert!(tx.send_file_payload(header, payload).is_err());
+    assert!(
+        rx.0.next().await.is_none(),
+        "a stream past its budget went on"
+    );
+}

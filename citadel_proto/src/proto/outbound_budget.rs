@@ -15,6 +15,10 @@
 //! a session's message sender waits for [`OutboundBudget::room`] before it queues a user message,
 //! so an application that sends faster than its peer reads is made to wait, and only traffic that
 //! is not paced that way can reach the budget.
+//!
+//! Each packet has a [`Class`]. File payload is [`Class::Bulk`]: the writer takes it only when no
+//! other packet waits, and the flow window does not count it, since group acknowledgements pace it.
+//! Everything else (messages, acknowledgements, control) is [`Class::Control`].
 
 use crate::proto::outbound_total::{charge_within, OutboundTotal};
 use citadel_io::tokio::sync::Notify;
@@ -32,13 +36,25 @@ pub(crate) const MAX_QUEUED_OUTBOUND_BYTES: usize = 256 * 1024 * 1024;
 /// waits here still keeps the link busy.
 pub(crate) const STREAM_FLOW_WINDOW_BYTES: usize = 8 * 1024 * 1024;
 
+/// Which of a stream's two queues a packet waits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// Messages, acknowledgements and control: taken first, and counted by the flow window.
+    Control,
+    /// File payload: taken only when no control packet waits.
+    Bulk,
+}
+
 pub(crate) struct OutboundBudget {
     limit: usize,
-    /// At or below this many bytes queued, [`Self::room`] lets a waiting sender go on.
+    /// At or below this many control bytes queued, [`Self::room`] lets a waiting sender go on.
     window: usize,
-    /// Signalled when the bytes queued fall to the window, and when the stream ends.
+    /// Signalled when the control bytes queued fall to the window, and when the stream ends.
     room: Notify,
+    /// Every byte queued, of both classes: what the limit bounds.
     queued: AtomicUsize,
+    /// The [`Class::Control`] bytes among them: what the flow window bounds.
+    control: AtomicUsize,
     exhausted: AtomicBool,
     /// The node-wide total this stream's bytes also count against, on a server.
     total: Option<Arc<OutboundTotal>>,
@@ -62,13 +78,23 @@ impl OutboundBudget {
             window: window.min(limit),
             room: Notify::new(),
             queued: AtomicUsize::new(0),
+            control: AtomicUsize::new(0),
             exhausted: AtomicBool::new(false),
             total,
         }
     }
 
-    /// Whether `len` more bytes may be queued. Once one send is refused, every later one is.
-    pub(crate) fn admit(self: &Arc<Self>, len: usize) -> bool {
+    /// Whether `len` more bytes of `class` may be queued. Once one send is refused, every later one
+    /// is.
+    pub(crate) fn admit(self: &Arc<Self>, len: usize, class: Class) -> bool {
+        let admitted = self.admit_bytes(len);
+        if admitted && class == Class::Control {
+            let _ = self.control.fetch_add(len, Ordering::AcqRel);
+        }
+        admitted
+    }
+
+    fn admit_bytes(self: &Arc<Self>, len: usize) -> bool {
         if self.is_exhausted() {
             return false;
         }
@@ -101,14 +127,16 @@ impl OutboundBudget {
         }
         log::warn!(target: "citadel", "Outbound queue would exceed {whose} {limit} bytes; ending the stream holding the most, whose peer is not reading.");
         let held = self.queued.swap(0, Ordering::AcqRel);
+        let _ = self.control.swap(0, Ordering::AcqRel);
         if let Some(total) = &self.total {
             total.release(held);
         }
         self.room.notify_waiters();
     }
 
-    /// Waits until the bytes queued are within the stream's flow window. False once the stream
-    /// is over: nothing queued now would leave, and the caller must report its send as failed.
+    /// Waits until the control bytes queued are within the stream's flow window. False once the
+    /// stream is over: nothing queued now would leave, and the caller must report its send as
+    /// failed.
     pub(crate) async fn room(&self) -> bool {
         loop {
             let notified = self.room.notified();
@@ -118,35 +146,27 @@ impl OutboundBudget {
             if self.is_exhausted() {
                 return false;
             }
-            if self.queued() <= self.window {
+            if self.control.load(Ordering::Acquire) <= self.window {
                 return true;
             }
             notified.await;
         }
     }
 
-    /// `len` bytes were taken by the writer, or will never be sent. What [`Self::end`] already
-    /// returned is not returned twice.
-    pub(crate) fn release(&self, len: usize) {
-        let mut queued = self.queued.load(Ordering::Acquire);
-        let taken = loop {
-            let taken = queued.min(len);
-            match self.queued.compare_exchange_weak(
-                queued,
-                queued - taken,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break taken,
-                Err(now) => queued = now,
-            }
-        };
+    /// `len` bytes of `class` were taken by the writer, or will never be sent. What
+    /// [`Self::end`] already returned is not returned twice.
+    pub(crate) fn release(&self, len: usize, class: Class) {
+        let (_, taken) = take_up_to(&self.queued, len);
         if let Some(total) = &self.total {
             total.release(taken);
         }
-        // Only the release that brings the queue down to the window wakes the waiters, so the
-        // writer's path pays one comparison per packet.
-        if queued > self.window && queued - taken <= self.window {
+        if class == Class::Bulk {
+            return;
+        }
+        // Only the release that brings the control bytes down to the window wakes the waiters,
+        // so the writer's path pays one comparison per packet.
+        let (before, taken) = take_up_to(&self.control, len);
+        if before > self.window && before - taken <= self.window {
             self.room.notify_waiters();
         }
     }
@@ -157,5 +177,18 @@ impl OutboundBudget {
 
     pub(crate) fn queued(&self) -> usize {
         self.queued.load(Ordering::Acquire)
+    }
+}
+
+/// Takes up to `len` from `counter`, never below zero: (what it held, what was taken).
+fn take_up_to(counter: &AtomicUsize, len: usize) -> (usize, usize) {
+    let mut held = counter.load(Ordering::Acquire);
+    loop {
+        let taken = held.min(len);
+        match counter.compare_exchange_weak(held, held - taken, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => return (held, taken),
+            Err(now) => held = now,
+        }
     }
 }
