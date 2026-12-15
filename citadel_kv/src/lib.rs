@@ -9,7 +9,7 @@
 //! not at all. A crash leaves at most a torn tail, which [`Store::open`] detects and truncates.
 //! Compaction rewrites the live records into the other slot and switches only once the new slot is
 //! durable, so a crash during it leaves the old slot in force.
-#![no_std]
+#![cfg_attr(not(feature = "std-fs"), no_std)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -24,6 +24,8 @@ mod io;
 mod mem_io;
 mod policy;
 pub mod recovery;
+#[cfg(all(feature = "std-fs", any(unix, windows)))]
+mod std_io;
 mod store;
 
 pub use batch::{Batch, Op};
@@ -31,4 +33,6 @@ pub use error::{Error, IoError};
 pub use io::BlockIo;
 pub use mem_io::MemIo;
 pub use policy::CompactionPolicy;
+#[cfg(all(feature = "std-fs", any(unix, windows)))]
+pub use std_io::FileSlot;
 pub use store::{OpenReport, Stats, Store};

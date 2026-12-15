@@ -1067,6 +1067,7 @@ dependencies = [
  "chrono",
  "citadel_crypt",
  "citadel_io",
+ "citadel_kv",
  "citadel_logging",
  "citadel_negotiation",
  "citadel_phrase",

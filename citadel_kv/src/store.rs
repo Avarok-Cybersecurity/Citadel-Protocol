@@ -222,6 +222,12 @@ impl<I: BlockIo> Store<I> {
         }
     }
 
+    /// The slots, for an I/O layer that must act on them after a call (an IndexedDB image commits
+    /// what a call flushed), and the index of the one in force.
+    pub fn slots_mut(&mut self) -> (&mut [I; 2], usize) {
+        (&mut self.slots, self.active)
+    }
+
     /// Gives the slots back, for a reopen.
     pub fn into_slots(self) -> [I; 2] {
         self.slots

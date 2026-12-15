@@ -4,10 +4,10 @@
 //! while maintaining an in-memory cache for fast access. This supports both standard
 //! filesystem and OPFS persistence through the same code path.
 
-use crate::account_loader::load_cnac_files;
 use crate::backend::account_write_order::AccountWriteOrder;
 use crate::backend::file_io::{discard_interrupted_writes, FileIO};
 use crate::backend::file_store::PULLED_SUBDIR;
+use crate::backend::kv::KvAccounts;
 use crate::backend::memory::MemoryBackend;
 use crate::backend::received_names::ReceivedNames;
 use crate::backend::received_object::{AtPath, Received, Reception};
@@ -36,20 +36,9 @@ pub struct FileIOBackend<R: Ratchet, Fcm: Ratchet> {
     directory_store: Option<DirectoryStore>,
     home_dir: String,
     file_io: Arc<dyn FileIO>,
-    /// CIDs whose on-disk copy is known to be behind memory.
-    ///
-    /// The byte-map skips below decide "nothing changed" by comparing against
-    /// the IN-MEMORY map — and memory is written before the file is, and is
-    /// never rolled back when the write fails. So `memory == value` is not
-    /// evidence that `disk == value`, and a caller retrying a failed `set` with
-    /// the same bytes hit the skip and got `Ok` without the file ever being
-    /// written. That turns a retry loop — whose entire purpose is to survive a
-    /// transient I/O failure — into a silent no-op, and the change is gone after
-    /// a restart while every caller was told it succeeded.
-    ///
-    /// A CID is marked when its save fails and cleared when one succeeds, so the
-    /// skips are disabled for exactly as long as the file may be stale.
-    stale_on_disk: Arc<parking_lot::RwLock<std::collections::HashSet<u64>>>,
+    /// Each account's record store. A write there costs the records it changes; whether the
+    /// store is behind memory (a failed write) is tracked there too.
+    kv: Arc<KvAccounts>,
     /// Each account's turn to write its file, so the file is always the latest snapshot.
     write_order: Arc<AccountWriteOrder>,
     received_names: ReceivedNames,
@@ -62,8 +51,8 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
             home_dir,
             memory_backend: MemoryBackend::default(),
             directory_store: None,
+            kv: Arc::new(KvAccounts::new(file_io.clone())),
             file_io,
-            stale_on_disk: Arc::new(parking_lot::RwLock::new(std::collections::HashSet::new())),
             write_order: Arc::new(AccountWriteOrder::default()),
             received_names: ReceivedNames::default(),
         }
@@ -77,7 +66,11 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
             crate::directory_store::setup_directories(self.home_dir.clone(), self.file_io.as_ref())
                 .await?;
         discard_interrupted_writes(self.file_io.as_ref(), &self.home_dir).await?;
-        let map = load_cnac_files(&directory_store, self.file_io.as_ref()).await?;
+        let dirs = [
+            directory_store.nac_dir_impersonal.as_str(),
+            directory_store.nac_dir_personal.as_str(),
+        ];
+        let map = self.kv.load(&dirs).await?;
         *self.memory_backend.clients.get_mut() = map;
         self.directory_store = Some(directory_store);
         Ok(())
@@ -130,9 +123,7 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
             // In the account's turn, so no write already under way puts the file back.
             let _turn = self.write_order.turn(cid).await;
             self.memory_backend.delete_cnac_by_cid(cid).await?;
-            let path = self.generate_cnac_local_save_path(cid, is_personal);
-            let path_str = path.to_string_lossy();
-            self.file_io.remove_file(&path_str).await?;
+            self.remove_account_files(cid, is_personal).await?;
         }
         self.write_order.forget(cid);
         // The memory backend removed the account from its peers' accounts; their files still
@@ -150,21 +141,9 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
     }
 
     async fn purge(&self) -> Result<usize, AccountError> {
-        let paths = {
-            let mut write = self.memory_backend.clients.write();
-            write
-                .drain()
-                .map(|(cid, cnac)| self.generate_cnac_local_save_path(cid, cnac.is_personal()))
-                .collect::<Vec<PathBuf>>()
-        };
-
-        let count = paths.len();
-
-        for path in paths {
-            let path_str = path.to_string_lossy();
-            self.file_io.remove_file(&path_str).await?;
-        }
-
+        let count = self.memory_backend.clients.write().drain().count();
+        // Closed first: a browser cannot remove a file a sync access handle holds.
+        self.kv.forget_all();
         let home_dir = self.directory_store.as_ref().unwrap().home.as_str();
         self.file_io.remove_dir_all(home_dir).await?;
 
@@ -360,13 +339,10 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
             .memory_backend
             .remove_byte_map_value(session_cid, peer_cid, key, sub_key)
             .await?;
-        // Nothing removed, nothing to persist. Each of these saves is a full
-        // bincode of the account plus a whole-file overwrite, so a removal that
-        // found no key used to cost exactly as much as one that found it.
-        if res.is_none() && self.disk_is_current(session_cid) {
-            return Ok(res);
-        }
-        self.save_cnac_by_cid(session_cid).await.map(|_| res)
+        let sub_keys = [sub_key.to_string()];
+        self.save_entries(session_cid, peer_cid, key, Some(&sub_keys))
+            .await
+            .map(|_| res)
     }
 
     async fn store_byte_map_value(
@@ -377,26 +353,14 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         sub_key: &str,
         value: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, AccountError> {
-        // Rewriting the account file to store the value it already holds is the
-        // same cost as storing a new one. The comparison is a HashMap lookup and
-        // a memcmp against data already in memory; the write it can avoid is a
-        // bincode of every key ever stored for this CID plus a full-file
-        // overwrite. ILM re-stores unchanged tracker state per message, so this
-        // is the ordinary case, not an edge one.
-        let unchanged = matches!(
-            self.memory_backend
-                .get_byte_map_value(session_cid, peer_cid, key, sub_key)
-                .await?,
-            Some(existing) if existing == value
-        );
         let res = self
             .memory_backend
             .store_byte_map_value(session_cid, peer_cid, key, sub_key, value)
             .await?;
-        if unchanged && self.disk_is_current(session_cid) {
-            return Ok(res);
-        }
-        self.save_cnac_by_cid(session_cid).await.map(|_| res)
+        let sub_keys = [sub_key.to_string()];
+        self.save_entries(session_cid, peer_cid, key, Some(&sub_keys))
+            .await
+            .map(|_| res)
     }
 
     async fn change_byte_map_values(
@@ -409,10 +373,12 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
         if changes.is_empty() {
             return Ok(());
         }
+        let sub_keys: Vec<String> = changes.iter().map(|(sub_key, _)| sub_key.clone()).collect();
         self.memory_backend
             .change_byte_map_values(session_cid, peer_cid, key, changes)
             .await?;
-        self.save_cnac_by_cid(session_cid).await
+        self.save_entries(session_cid, peer_cid, key, Some(&sub_keys))
+            .await
     }
 
     async fn get_byte_map_values_by_key(
@@ -442,10 +408,9 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
             .memory_backend
             .remove_byte_map_values_by_key(session_cid, peer_cid, key)
             .await?;
-        if res.is_empty() && self.disk_is_current(session_cid) {
-            return Ok(res);
-        }
-        self.save_cnac_by_cid(session_cid).await.map(|_| res)
+        self.save_entries(session_cid, peer_cid, key, None)
+            .await
+            .map(|_| res)
     }
 
     async fn stream_object_to_backend(
@@ -518,15 +483,6 @@ impl<R: Ratchet, Fcm: Ratchet> BackendConnection<R, Fcm> for FileIOBackend<R, Fc
 }
 
 impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
-    /// `cnac`'s file, as the account is now. The caller holds the account's turn.
-    async fn write_in_turn(&self, cnac: &ClientNetworkAccount<R, Fcm>) -> Result<(), AccountError> {
-        let bytes = cnac.generate_proper_bytes()?;
-        let path = self.generate_cnac_local_save_path(cnac.get_cid(), cnac.is_personal());
-        self.file_io
-            .write_file(&path.to_string_lossy(), &bytes)
-            .await
-    }
-
     async fn save_cnac_by_cid(&self, cid: u64) -> Result<(), AccountError> {
         // Looked up in the account's turn: while this waited, another agent's record may have
         // replaced the account (`adopt_record`), and the one from before must not come back.
@@ -538,17 +494,7 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
             .get(&cid)
             .cloned()
             .ok_or(AccountError::account_client_non_exists(cid))?;
-        let outcome = self.write_in_turn(&cnac).await;
-        // Record whether the file now matches memory — see `stale_on_disk`.
-        match &outcome {
-            Ok(()) => {
-                let _ = self.stale_on_disk.write().remove(&cid);
-            }
-            Err(_) => {
-                let _ = self.stale_on_disk.write().insert(cid);
-            }
-        }
-        outcome
+        self.write_in_turn(&cnac).await
     }
 
     /// Writes the object `source` brings to `path`, telling `status` where it goes.
@@ -603,14 +549,6 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
         let _ = dir.pop();
         self.file_io.create_dir_all(&dir.to_string_lossy()).await?;
         Ok(stored)
-    }
-
-    /// May a "nothing changed in memory" skip be trusted for this CID?
-    ///
-    /// Only when the file is known to match memory. After a failed save it does
-    /// not, and the next identical write is the retry that has to reach the disk.
-    fn disk_is_current(&self, cid: u64) -> bool {
-        !self.stale_on_disk.read().contains(&cid)
     }
 
     fn generate_cnac_local_save_path(&self, cid: u64, is_personal: bool) -> PathBuf {
@@ -700,6 +638,9 @@ mod removal;
 
 #[path = "file_io_backend_records.rs"]
 mod records;
+
+#[path = "file_io_backend_kv.rs"]
+mod kv_records;
 
 #[cfg(test)]
 mod file_transfer_name_tests {

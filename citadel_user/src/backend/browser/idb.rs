@@ -9,6 +9,8 @@ use super::idb_manifest::{Manifest, Stored, CHUNK};
 use super::js::{self, fail, local};
 use super::paths;
 use crate::backend::file_io::{partial_write_name, AsyncStreamWriter, DirEntry, FileIO, FileStat};
+#[cfg(feature = "idb-chunks")]
+use crate::backend::kv::SlotFile;
 use crate::misc::AccountError;
 use async_trait::async_trait;
 use wasm_bindgen::JsValue;
@@ -126,7 +128,7 @@ impl FileIO for IdbFileIO {
             Some((dir, _name)) => format!("{dir}/{}", partial_write_name()),
             None => partial_write_name(),
         };
-        let manifest = Manifest::begin();
+        let manifest = Manifest::begin(CHUNK);
         // First, so the chunks of a write cut short are found by the name of its partial file.
         local(db::put_manifest(&self.name, &partial, None, &manifest))
             .await
@@ -167,6 +169,11 @@ impl FileIO for IdbFileIO {
             .await
             .map_err(|e| fail("read", path, e))?
             .ok_or_else(|| not_found(path))
+    }
+
+    #[cfg(feature = "idb-chunks")]
+    async fn open_slot(&self, path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
+        super::idb_slot::open(&self.name, path).await
     }
 
     async fn available_bytes(&self) -> Result<Option<u64>, AccountError> {

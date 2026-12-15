@@ -14,6 +14,10 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 blake3 = { workspace = true }
 
+[features]
+# A slot file on the host's filesystem (desktop agents, servers). Off, the crate is `no_std`.
+std-fs = []
+
 [dev-dependencies]
 proptest = { version = "1.5", default-features = false, features = ["std"] }
 

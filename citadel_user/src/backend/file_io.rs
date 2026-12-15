@@ -3,6 +3,7 @@
 //! Provides async file I/O traits that abstract over different storage backends
 //! (standard filesystem via tokio::fs, or OPFS for WASM environments).
 
+use crate::backend::kv::SlotFile;
 use crate::misc::AccountError;
 use async_trait::async_trait;
 
@@ -103,6 +104,13 @@ pub trait FileIO: Send + Sync + 'static {
     /// How many bytes the store can still take, where it can say.
     async fn available_bytes(&self) -> Result<Option<u64>, AccountError> {
         Ok(None)
+    }
+    /// The slot file at `path` of an account's record store, created empty if absent, held open
+    /// until dropped. A store that cannot hold one refuses: accounts cannot be stored in it.
+    async fn open_slot(&self, path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
+        Err(AccountError::io(format!(
+            "this file store cannot open the record store slot {path}"
+        )))
     }
 }
 

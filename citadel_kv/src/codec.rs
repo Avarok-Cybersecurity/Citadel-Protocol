@@ -39,6 +39,16 @@ pub struct Header {
 }
 
 fn checksum(parts: &[&[u8]]) -> [u8; SUM_LEN] {
+    digest_parts(parts)
+}
+
+/// The store's checksum (BLAKE3, first 128 bits) of `bytes`: also what callers use to tell whether
+/// a record they hold matches the one stored.
+pub fn digest(bytes: &[u8]) -> [u8; SUM_LEN] {
+    digest_parts(&[bytes])
+}
+
+fn digest_parts(parts: &[&[u8]]) -> [u8; SUM_LEN] {
     let mut hasher = blake3::Hasher::new();
     for part in parts {
         let _ = hasher.update(part);
