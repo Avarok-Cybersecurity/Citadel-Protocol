@@ -469,16 +469,26 @@ jobs:
   # IndexedDB, in each engine that keeps files differently. Only the browsers can run these.
   browser_stores:
     needs: [static_gates, clippy]
-    name: browser account stores (Chromium, Firefox, WebKit)
-    # Playwright 1.59 has no browser builds for ubuntu-latest's 26.04 ("Playwright does not
-    # support chromium on ubuntu26.04-x64"); 24.04 is the newest release it supports.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Playwright 1.59 has no browser builds for ubuntu-latest's 26.04 ("Playwright does not
+          # support chromium on ubuntu26.04-x64"); 24.04 is the newest release it supports.
+          - os: ubuntu-24.04
+            engines: chromium firefox
+          # Playwright's Linux WebKit gives a worker no navigator.storage, so no OPFS at all
+          # (every OPFS case failed so on ubuntu-24.04); the macOS build is the one Safari ships.
+          - os: macos-latest
+            engines: webkit
+    name: browser account stores (${{ matrix.engines }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: t2-browser-stores-linux
+          cache-key: t2-browser-stores-${{ matrix.os }}
           cache-on-failure: "false"
           targets: wasm32-unknown-unknown
           components: ""
@@ -488,12 +498,19 @@ jobs:
           node-version: '22'
       - name: Install Playwright and its browsers
         working-directory: citadel_user/tests/browser
+        env:
+          ENGINES: ${{ matrix.engines }}
         run: |
           npm ci
-          npx playwright install --with-deps chromium firefox webkit
+          read -ra engines <<< "$ENGINES"
+          npx playwright install --with-deps "${engines[@]}"
       - name: Browser store tests
+        env:
+          ENGINES: ${{ matrix.engines }}
         # Absolute: the driver resolves Playwright with createRequire, which refuses a relative path.
-        run: ci/browser-store-test.sh "$GITHUB_WORKSPACE/citadel_user/tests/browser/package.json" chromium firefox webkit
+        run: |
+          read -ra engines <<< "$ENGINES"
+          ci/browser-store-test.sh "$GITHUB_WORKSPACE/citadel_user/tests/browser/package.json" "${engines[@]}"
 
   citadel_sdk_release:
     # Both nextest passes, one after the other, in one job: macOS runners are the scarce ones.
