@@ -258,7 +258,7 @@ pub(crate) mod pre_connect {
                     super::aead::validate_custom_trying(&ratchet, &header, payload.clone(), level)?;
                 Some((device, ratchet, opened))
             })
-            .ok_or(error!(ErrorCode::ValidationInitialPacketFailed))?;
+            .ok_or_else(|| error!(ErrorCode::ValidationInitialPacketFailed))?;
 
         let transfer = SynPacket::<R>::deserialize_from_vector(&payload)
             .map_err(|err| NetworkError::generic(err.into_string()))?;
@@ -284,13 +284,13 @@ pub(crate) mod pre_connect {
             transfer.transfer,
             session_password.as_ref(),
         )
-        .ok_or(error!(ErrorCode::ValidationBobContainerFailed))?;
+        .ok_or_else(|| error!(ErrorCode::ValidationBobContainerFailed))?;
         let transfer = bob_constructor
             .stage0_bob()
-            .ok_or(error!(ErrorCode::ValidationStage0BobFailed))?;
+            .ok_or_else(|| error!(ErrorCode::ValidationStage0BobFailed))?;
         let new_ratchet = bob_constructor
             .finish()
-            .ok_or(error!(ErrorCode::ValidationBobConstructorFinishFailed))?;
+            .ok_or_else(|| error!(ErrorCode::ValidationBobConstructorFinishFailed))?;
         let _ = new_ratchet
             .verify_level(transfer.security_level().into())
             .map_err(|err| NetworkError::generic(err.into_string()))?;

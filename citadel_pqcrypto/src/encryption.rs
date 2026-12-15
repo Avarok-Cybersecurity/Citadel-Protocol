@@ -68,10 +68,10 @@ pub trait AeadModule: Send + Sync {
         let header = buf
             .as_ref()
             .get(..header_len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?
+            .ok_or_else(|| citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?
             .to_vec();
         let mut payload = SuffixBuffer::new(buf, header_len)
-            .ok_or(citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
+            .ok_or_else(|| citadel_io::error!(citadel_io::ErrorCode::BadWindowRange))?;
         self.encrypt_in_place(nonce, &header, &mut payload)
     }
     fn decrypt(&self, nonce: &[u8], input: &[u8]) -> Result<Vec<u8>, Error> {

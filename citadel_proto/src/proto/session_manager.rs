@@ -743,7 +743,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                     let cnac = id
                                         .search(&acc_mgr)
                                         .await?
-                                        .ok_or(error!(ErrorCode::SessionClientNotLoaded))?;
+                                        .ok_or_else(|| error!(ErrorCode::SessionClientNotLoaded))?;
                                     let conn_info = cnac.get_connect_info();
                                     let peer_addr = conn_info.addr;
                                     let endpoint =
@@ -2745,7 +2745,7 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
             let peer_sender = peer_sess
                 .to_primary_stream
                 .as_ref()
-                .ok_or(error!(ErrorCode::SessionManagerPeerStreamAbsent))?;
+                .ok_or_else(|| error!(ErrorCode::SessionManagerPeerStreamAbsent))?;
             let accessor = EndpointCryptoAccessor::C2S(peer_sess.state_container.clone());
             accessor.borrow_hr(None, |hr, _| {
                 let packet = packet(hr)?;

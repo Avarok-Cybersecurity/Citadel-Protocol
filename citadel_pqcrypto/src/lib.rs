@@ -243,11 +243,13 @@ pub(crate) mod functions {
                 citadel_io::ErrorCode::FalconKeyLengthInvalid
             ));
         }
-        let mut sk = SigningKey512::decode(sk_bytes).ok_or(citadel_io::error!(
-            citadel_io::ErrorCode::SigDecodeFailed,
-            "Falcon",
-            "signing key"
-        ))?;
+        let mut sk = SigningKey512::decode(sk_bytes).ok_or_else(|| {
+            citadel_io::error!(
+                citadel_io::ErrorCode::SigDecodeFailed,
+                "Falcon",
+                "signing key"
+            )
+        })?;
 
         let mut sig_buf = vec![0u8; signature_size(FN_DSA_LOGN_512)];
         let mut rng = rand::thread_rng();
@@ -268,11 +270,13 @@ pub(crate) mod functions {
     ) -> Result<(), Error> {
         use fn_dsa::{VerifyingKey as _, VerifyingKey512, DOMAIN_NONE, HASH_ID_RAW};
 
-        let pk = VerifyingKey512::decode(public_key.as_ref()).ok_or(citadel_io::error!(
-            citadel_io::ErrorCode::SigDecodeFailed,
-            "Falcon",
-            "verifying key"
-        ))?;
+        let pk = VerifyingKey512::decode(public_key.as_ref()).ok_or_else(|| {
+            citadel_io::error!(
+                citadel_io::ErrorCode::SigDecodeFailed,
+                "Falcon",
+                "verifying key"
+            )
+        })?;
         if pk.verify(
             signature.as_ref(),
             &DOMAIN_NONE,

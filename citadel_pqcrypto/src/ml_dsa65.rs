@@ -74,11 +74,13 @@ pub(crate) fn verify_with(
             "signature"
         )
     })?;
-    let sig = Signature::decode(&encoded_sig).ok_or(citadel_io::error!(
-        citadel_io::ErrorCode::SigDecodeFailed,
-        "ML-DSA",
-        "signature"
-    ))?;
+    let sig = Signature::decode(&encoded_sig).ok_or_else(|| {
+        citadel_io::error!(
+            citadel_io::ErrorCode::SigDecodeFailed,
+            "ML-DSA",
+            "signature"
+        )
+    })?;
     pk.verify(message, &sig)
         .map_err(|_| citadel_io::error!(citadel_io::ErrorCode::SigVerificationFailed, "ML-DSA"))
 }
