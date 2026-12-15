@@ -127,13 +127,12 @@ impl DetachedAead for aes_gcm::Aes256Gcm {
     }
 }
 
-impl DetachedAead for chacha20poly1305::ChaCha20Poly1305 {
+impl DetachedAead for crate::chacha_batched::ChaCha20Poly1305Batched {
     const NONCE_LEN: usize = citadel_types::crypto::CHA_CHA_NONCE_LENGTH_BYTES;
 
     fn seal(&self, nonce: &[u8], ad: &[u8], buf: &mut [u8]) -> Result<[u8; TAG_LEN], AeadFailure> {
-        use chacha20poly1305::aead::AeadInOut;
         let nonce = nonce.try_into().map_err(|_| AeadFailure)?;
-        self.encrypt_inout_detached(nonce, ad, buf.into())
+        self.seal(nonce, ad, buf)
             .map(|tag| tag_array(&tag))
             .map_err(|_| AeadFailure)
     }
@@ -145,9 +144,8 @@ impl DetachedAead for chacha20poly1305::ChaCha20Poly1305 {
         buf: &mut [u8],
         tag: &[u8; TAG_LEN],
     ) -> Result<(), AeadFailure> {
-        use chacha20poly1305::aead::AeadInOut;
         let nonce = nonce.try_into().map_err(|_| AeadFailure)?;
-        self.decrypt_inout_detached(nonce, ad, buf.into(), tag.into())
+        self.open(nonce, ad, buf, tag.into())
             .map_err(|_| AeadFailure)
     }
 }

@@ -1,3 +1,4 @@
+use crate::chacha_batched::ChaCha20Poly1305Batched;
 /// Module for handling key store serialization and deserialization.
 ///
 /// This module provides functionality for exporting and importing key stores,
@@ -200,11 +201,11 @@ pub(crate) fn keys_to_aead_store(
         }
         EncryptionAlgorithm::ChaCha20Poly_1305 => (
             Some(Box::new(ChaChaModule {
-                aead: chacha20poly1305::ChaCha20Poly1305::new(key32(alice).into()),
+                aead: ChaCha20Poly1305Batched::new(key32(alice).into()),
                 kex: kex.clone(),
             })),
             Some(Box::new(ChaChaModule {
-                aead: chacha20poly1305::ChaCha20Poly1305::new(key32(bob).into()),
+                aead: ChaCha20Poly1305Batched::new(key32(bob).into()),
                 kex: kex.clone(),
             })),
         ),

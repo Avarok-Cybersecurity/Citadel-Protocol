@@ -86,6 +86,10 @@ pub use prepared_sig::{PreparedSigningKey, PreparedVerifyingKey};
 /// The symmetric AEAD layers
 pub mod symmetric;
 
+pub mod chacha_batched;
+#[cfg(test)]
+mod chacha_batched_tests;
+
 mod basic_modules;
 
 /// For handling serialization/deserialization

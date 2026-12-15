@@ -58,7 +58,8 @@ bincode = { workspace = true }                             # Binary encoding
 # Cryptographic algorithms
 # `zeroize` wipes the AES key schedule and the GHASH key, and the ChaCha key, on drop.
 aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
-chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"] }
+chacha20 = { workspace = true }
+poly1305 = { workspace = true }
 libcrux-ml-kem = { workspace = true } # Post-quantum key exchange
 ascon-aead = { workspace = true, features = ["default", "zeroize"] } # Lightweight AEAD; "default" brings the zeroize dependency its "zeroize" feature needs
 
@@ -86,6 +87,8 @@ fn-dsa = { workspace = true }
 getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
+# The reference the batched ChaCha20-Poly1305 is checked against, byte for byte.
+chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"] }
 citadel_logging = { workspace = true }
 lazy_static = { workspace = true }
 

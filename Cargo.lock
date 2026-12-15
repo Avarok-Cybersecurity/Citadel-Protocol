@@ -922,6 +922,7 @@ dependencies = [
  "ascon-aead",
  "bincode",
  "bytes",
+ "chacha20",
  "chacha20poly1305",
  "citadel_io",
  "citadel_logging",
@@ -934,6 +935,7 @@ dependencies = [
  "log",
  "ml-dsa",
  "parking_lot",
+ "poly1305",
  "rand 0.8.8",
  "serde",
  "serde-big-array",
@@ -3639,6 +3641,7 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -6486,9 +6489,9 @@ dependencies = [
 
 [[package]]
 name = "zeroize"
-version = "1.9.1"
+version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
  "serde",
  "zeroize_derive",

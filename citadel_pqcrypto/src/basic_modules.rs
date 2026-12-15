@@ -16,7 +16,7 @@ pub mod chacha_impl {
     use crate::PostQuantumMetaKex;
 
     pub struct ChaChaModule {
-        pub aead: chacha20poly1305::ChaCha20Poly1305,
+        pub aead: crate::chacha_batched::ChaCha20Poly1305Batched,
         pub kex: PostQuantumMetaKex,
     }
 
