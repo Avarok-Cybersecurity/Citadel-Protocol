@@ -1504,7 +1504,49 @@ pub(crate) mod peer_cmd {
         timestamp: i64,
         security_level: SecurityLevel,
     ) -> Result<BytesMut, NetworkError> {
-        let header = HdpHeader {
+        let header =
+            group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
+        let serialized_len = payload.serialized_size().unwrap();
+
+        let mut packet =
+            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + serialized_len + AES_GCM_GHASH_OVERHEAD);
+        header.inscribe_into(&mut packet);
+        payload.serialize_into_buf(&mut packet).unwrap();
+
+        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
+        Ok(packet)
+    }
+
+    /// [`craft_group_message_packet`] for a broadcast already serialized: a fan-out serializes it
+    /// once and seals it for each member.
+    pub(crate) fn craft_serialized_group_message_packet<R: Ratchet>(
+        ratchet: &R,
+        serialized: &[u8],
+        ticket: Ticket,
+        proxy_target_cid: u64,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> Result<BytesMut, NetworkError> {
+        let header =
+            group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
+        let mut packet = BytesMut::with_capacity(
+            HDP_HEADER_BYTE_LEN + serialized.len() + AES_GCM_GHASH_OVERHEAD,
+        );
+        header.inscribe_into(&mut packet);
+        packet.extend_from_slice(serialized);
+
+        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
+        Ok(packet)
+    }
+
+    fn group_message_header<R: Ratchet>(
+        ratchet: &R,
+        ticket: Ticket,
+        proxy_target_cid: u64,
+        timestamp: i64,
+        security_level: SecurityLevel,
+    ) -> HdpHeader {
+        HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::PEER_CMD,
             cmd_aux: packet_flags::cmd::aux::peer_cmd::GROUP_BROADCAST,
@@ -1517,16 +1559,7 @@ pub(crate) mod peer_cmd {
             entropy_bank_version: U32::new(ratchet.version()),
             timestamp: I64::new(timestamp),
             target_cid: U64::new(proxy_target_cid),
-        };
-        let serialized_len = payload.serialized_size().unwrap();
-
-        let mut packet =
-            BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + serialized_len + AES_GCM_GHASH_OVERHEAD);
-        header.inscribe_into(&mut packet);
-        payload.serialize_into_buf(&mut packet).unwrap();
-
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        }
     }
 }
 

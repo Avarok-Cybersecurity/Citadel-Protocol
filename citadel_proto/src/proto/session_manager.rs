@@ -2340,7 +2340,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 .await;
         };
         let peer_layer = { inner!(self).hypernode_peer_layer.clone() };
-        let mut book = peer_layer.group_order.clone().lock_owned().await;
+        let mut book = peer_layer.group_order.lock(key).await;
         let now_ns = { inner!(self).time_tracker.get_global_time_ns() };
         // A change of members or owner takes a position only in a group that keeps a log.
         if event.is_some()
@@ -2415,6 +2415,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             None => None,
         };
 
+        // Serialized once; sealed for each member.
+        let serialized = citadel_user::serialization::SyncIO::serialize_to_vector(&signal)
+            .map_err(|err| err.into_string())?;
         let pers = {
             let this = inner!(self);
             for (peer, is_registered) in peers_and_statuses {
@@ -2425,19 +2428,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 }
                 let away = resumed.as_ref().is_some_and(|back| !back.contains(&peer));
                 if is_registered {
-                    if away
-                        || this
-                            .send_signal_to_peer_direct(DeviceTarget::AllOf(peer), |peer_ratchet| {
-                                super::packet_crafter::peer_cmd::craft_group_message_packet(
-                                    peer_ratchet,
-                                    &signal,
-                                    ticket,
-                                    C2S_IDENTITY_CID,
-                                    timestamp,
-                                    security_level,
-                                )
-                            })
-                            .is_err()
+                    if away || this
+                        .send_signal_to_peer_direct(DeviceTarget::AllOf(peer), |peer_ratchet| {
+                            super::packet_crafter::peer_cmd::craft_serialized_group_message_packet(
+                                peer_ratchet,
+                                &serialized,
+                                ticket,
+                                C2S_IDENTITY_CID,
+                                timestamp,
+                                security_level,
+                            )
+                        })
+                        .is_err()
                     {
                         // on error, try adding to mailbox
                         if mail_if_offline {
