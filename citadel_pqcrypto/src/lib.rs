@@ -68,13 +68,20 @@ pub use crate::functions::signature_sign;
 /// Verifies a detached signature (ML-DSA pure mode, empty context) by an encoded public key.
 pub use crate::functions::signature_verify;
 pub use crate::replay_attack_container::AntiReplayAttackContainer;
-pub use crate::seeded_signature::ml_dsa65_keypair_from_seed;
+pub use crate::seeded_signature::{
+    ml_dsa65_keypair_from_seed, ml_dsa65_prepared_keypair_from_seed,
+};
 
 pub mod prelude {
     pub use crate::{EncryptionAlgorithmExt, PQNode, PostQuantumContainer, PostQuantumMeta};
 }
 
 pub mod bytes_in_place;
+
+mod ml_dsa65;
+/// Signature keys decoded once
+pub mod prepared_sig;
+pub use prepared_sig::{PreparedSigningKey, PreparedVerifyingKey};
 
 /// The symmetric AEAD layers
 pub mod symmetric;
@@ -183,26 +190,8 @@ pub(crate) mod functions {
         message: impl AsRef<[u8]>,
         secret_key: impl AsRef<[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        use ml_dsa::signature::Signer;
-        use ml_dsa::{ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa65, Signature};
-
-        let sk_bytes = secret_key.as_ref();
-        let encoded_sk = ExpandedSigningKeyBytes::<MlDsa65>::try_from(sk_bytes).map_err(|_| {
-            citadel_io::error!(
-                citadel_io::ErrorCode::SigKeyDeserializeFailed,
-                "ML-DSA",
-                "secret key"
-            )
-        })?;
-        // ml-dsa 0.1 made the 32-byte seed the canonical `SigningKey` and deprecated the 4032-byte
-        // expanded form in favour of it. We are pinned to the expanded form: `sk_bytes` is the
-        // persisted/on-wire secret key (FIPS 204 Alg. 24 skEncode), so switching to seeds would be a
-        // breaking format change. `from_expanded` is Alg. 25 skDecode, byte-identical to the
-        // `SigningKey::decode` this replaces.
-        #[allow(deprecated)]
-        let sk = ExpandedSigningKey::<MlDsa65>::from_expanded(&encoded_sk);
-        let sig: Signature<MlDsa65> = sk.sign(message.as_ref());
-        Ok(sig.encode().as_slice().to_vec())
+        let sk = crate::ml_dsa65::decode_signing_key(secret_key.as_ref())?;
+        Ok(crate::ml_dsa65::sign_with(&sk, message.as_ref()))
     }
 
     fn ml_dsa_verify(
@@ -210,33 +199,8 @@ pub(crate) mod functions {
         signature: impl AsRef<[u8]>,
         public_key: impl AsRef<[u8]>,
     ) -> Result<(), Error> {
-        use ml_dsa::signature::Verifier;
-        use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
-
-        let encoded_pk =
-            EncodedVerifyingKey::<MlDsa65>::try_from(public_key.as_ref()).map_err(|_| {
-                citadel_io::error!(
-                    citadel_io::ErrorCode::SigKeyDeserializeFailed,
-                    "ML-DSA",
-                    "public key"
-                )
-            })?;
-        let pk = VerifyingKey::<MlDsa65>::decode(&encoded_pk);
-        let encoded_sig =
-            EncodedSignature::<MlDsa65>::try_from(signature.as_ref()).map_err(|_| {
-                citadel_io::error!(
-                    citadel_io::ErrorCode::SigKeyDeserializeFailed,
-                    "ML-DSA",
-                    "signature"
-                )
-            })?;
-        let sig = Signature::decode(&encoded_sig).ok_or(citadel_io::error!(
-            citadel_io::ErrorCode::SigDecodeFailed,
-            "ML-DSA",
-            "signature"
-        ))?;
-        pk.verify(message.as_ref(), &sig)
-            .map_err(|_| citadel_io::error!(citadel_io::ErrorCode::SigVerificationFailed, "ML-DSA"))
+        let pk = crate::ml_dsa65::decode_verifying_key(public_key.as_ref())?;
+        crate::ml_dsa65::verify_with(&pk, message.as_ref(), signature.as_ref())
     }
 
     fn ml_dsa_keypair() -> Result<(PublicKeyType, SecretKeyType), Error> {

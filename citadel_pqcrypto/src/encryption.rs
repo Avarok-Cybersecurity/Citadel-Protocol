@@ -122,6 +122,10 @@ pub mod kyber_module {
         pub sig_alg: SigAlgorithm,
         pub kex: PostQuantumMetaKex,
         pub sig: PostQuantumMetaSig,
+        /// `sig`'s private key, decoded once.
+        pub signer: crate::PreparedSigningKey,
+        /// The remote's signature key, decoded once; `None` until the remote's key is known.
+        pub remote_verifier: Option<crate::PreparedVerifyingKey>,
         pub symmetric_key_local: Box<dyn AeadModule>,
         pub symmetric_key_remote: Box<dyn AeadModule>,
     }
@@ -155,11 +159,7 @@ pub mod kyber_module {
 
             // Now sign the entire encrypted packet (including the encrypted scramble dict and checksum)
             let hash = sha3_256_with_ad(ad, input.as_ref());
-            let signature = crate::functions::signature_sign(
-                &hash[..],
-                self.sig.sig_private_key.as_slice(),
-                self.sig_alg,
-            )?;
+            let signature = self.signer.sign(&hash[..])?;
 
             // Append the signature and its length at the very end
             input.append(signature.as_slice())?;
@@ -176,9 +176,8 @@ pub mod kyber_module {
             ad: &[u8],
             input: &mut dyn AeadBuffer,
         ) -> Result<(), Error> {
-            let sig_remote_pk = self
-                .sig
-                .remote_sig_public_key
+            let remote_verifier = self
+                .remote_verifier
                 .as_ref()
                 .ok_or_else(|| missing("the remote signature key"))?;
             let secret_key = self
@@ -205,12 +204,7 @@ pub mod kyber_module {
 
             // Verify signature of the encrypted packet
             let sig_verify_input = sha3_256_with_ad(ad, encrypted_data);
-            crate::functions::signature_verify(
-                &sig_verify_input[..],
-                signature_bytes,
-                sig_remote_pk.as_slice(),
-                self.sig_alg,
-            )?;
+            remote_verifier.verify(&sig_verify_input[..], signature_bytes)?;
 
             // Remove the signature from the buffer
             input.truncate_to(split_pt);

@@ -236,11 +236,19 @@ pub(crate) fn keys_to_aead_store(
             let (symmetric_key_local, symmetric_key_remote) =
                 generate_symmetric_aes_module(pq_node, alice, bob, kex);
 
+            let signer = crate::PreparedSigningKey::from_encoded(&sig.sig_private_key, sig_alg)?;
+            let remote_verifier = sig
+                .remote_sig_public_key
+                .as_ref()
+                .map(|pk| crate::PreparedVerifyingKey::from_encoded(pk, sig_alg))
+                .transpose()?;
             let keys = Box::new(KyberModule {
                 kem_alg,
                 sig_alg,
                 kex: kex.clone(),
                 sig,
+                signer,
+                remote_verifier,
                 symmetric_key_local,
                 symmetric_key_remote,
             }) as Box<dyn AeadModule>;

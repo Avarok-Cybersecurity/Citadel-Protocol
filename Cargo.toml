@@ -204,7 +204,8 @@ url = { version = "2.5" }
 # (timing side-channel in decomposition) and GHSA-h37v-hp6w-2pp8 (UseHint off-by-two at r0==0).
 # `getrandom`/`rand_core` are off: those features pull rand_core 0.9, but the workspace is on
 # rand 0.8, so citadel_pqcrypto seeds keygen itself via `ExpandedSigningKey::from_seed`.
-ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc"] }
+# `zeroize` wipes a decoded (expanded) ML-DSA signing key when it drops.
+ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc", "zeroize"] }
 fn-dsa = { version = "0.3.0", default-features = false }
 ts-rs = { version = "11", features = ["bytes"] }
 wasm-bindgen = { version = "0.2", default-features = false }
