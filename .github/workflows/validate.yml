@@ -492,7 +492,8 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium firefox webkit
       - name: Browser store tests
-        run: ci/browser-store-test.sh citadel_user/tests/browser/package.json chromium firefox webkit
+        # Absolute: the driver resolves Playwright with createRequire, which refuses a relative path.
+        run: ci/browser-store-test.sh "$GITHUB_WORKSPACE/citadel_user/tests/browser/package.json" chromium firefox webkit
 
   citadel_sdk_release:
     # Both nextest passes, one after the other, in one job: macOS runners are the scarce ones.
