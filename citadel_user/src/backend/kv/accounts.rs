@@ -1,6 +1,7 @@
 //! The record stores of every account a file backend holds, one store per account (the CID-0
 //! account, which holds the node's shared values, included): opened on first use, kept open, and
-//! dropped after a failed write so the next use recovers what is on disk.
+//! dropped after a failed write so the next use recovers what is on disk. Removing one is in
+//! `accounts_removal`.
 
 use super::account_store::AccountStore;
 use super::assemble::assemble;
@@ -20,9 +21,13 @@ type Cell = Arc<Mutex<Option<AccountStore>>>;
 
 pub(crate) struct KvAccounts {
     pub(super) io: Arc<dyn FileIO>,
+    /// One cell per account, kept after the account is deleted: every write of a CID waits on the
+    /// same lock, so none can open a second store over the same files.
     open: parking_lot::Mutex<HashMap<u64, Cell>>,
+    /// Accounts whose store was removed: only a write of the whole account opens it again.
+    pub(super) removed: parking_lot::Mutex<HashSet<u64>>,
     /// Accounts whose store may be behind memory: their next write is a whole-account diff.
-    stale: parking_lot::Mutex<HashSet<u64>>,
+    pub(super) stale: parking_lot::Mutex<HashSet<u64>>,
     /// Accounts this start runs on their whole-account file (a migration that did not verify).
     pub(super) legacy: parking_lot::RwLock<HashSet<u64>>,
     /// Where the byte map's records are, learnt from the serde names of the first account seen.
@@ -40,6 +45,7 @@ impl KvAccounts {
         Self {
             io,
             open: Default::default(),
+            removed: Default::default(),
             stale: Default::default(),
             legacy: Default::default(),
             byte_map: Default::default(),
@@ -62,6 +68,11 @@ impl KvAccounts {
             true => set.insert(cid),
             false => set.remove(&cid),
         };
+    }
+
+    /// Every CID with a cell.
+    pub(super) fn open_cids(&self) -> Vec<u64> {
+        self.open.lock().keys().copied().collect()
     }
 
     pub(super) fn cell(&self, cid: u64) -> Cell {
@@ -97,6 +108,27 @@ impl KvAccounts {
         }
     }
 
+    /// Opens `cid`'s store into `held` (its cell, locked) unless it is open. A removed store is
+    /// opened again only to write the whole account (`recreate`), as registering one does:
+    /// anything else that waited on it while it was removed, or comes after, finds it gone.
+    async fn open_in(
+        &self,
+        held: &mut Option<AccountStore>,
+        cid: u64,
+        stem: &str,
+        recreate: bool,
+    ) -> Result<(), AccountError> {
+        if held.is_some() {
+            return Ok(());
+        }
+        if !recreate && self.removed.lock().contains(&cid) {
+            return Err(AccountError::msg(format!("account {cid}'s store was deleted")));
+        }
+        *held = Some(AccountStore::open(self.io.as_ref(), &slot_paths(stem)).await?.0);
+        let _ = self.removed.lock().remove(&cid);
+        Ok(())
+    }
+
     /// Runs `batch` (or, if `None`, the diff to `records`) on `cid`'s store, opening it if needed.
     async fn write(
         &self,
@@ -107,13 +139,8 @@ impl KvAccounts {
     ) -> Result<(), AccountError> {
         let cell = self.cell(cid);
         let mut guard = cell.lock().await;
-        if guard.is_none() {
-            *guard = Some(
-                AccountStore::open(self.io.as_ref(), &slot_paths(stem))
-                    .await?
-                    .0,
-            );
-        }
+        self.open_in(&mut guard, cid, stem, records.is_some())
+            .await?;
         let store = guard.as_mut().expect("opened above");
         let batch = match (records, batch) {
             (Some(records), None) => store.diff(records),
@@ -199,37 +226,12 @@ impl KvAccounts {
         let layout = to_records(cnac).map_err(AccountError::msg)?.layout;
         let cell = self.cell(cnac.get_cid());
         let mut guard = cell.lock().await;
-        if guard.is_none() {
-            *guard = Some(
-                AccountStore::open(self.io.as_ref(), &slot_paths(stem))
-                    .await?
-                    .0,
-            );
-        }
+        self.open_in(&mut guard, cnac.get_cid(), stem, false).await?;
         let stored = guard.as_ref().expect("opened above").records()?;
         assemble(&layout, &stored).map_err(AccountError::msg)
     }
-
-    /// Closes `cid`'s store and removes its files.
-    pub(crate) async fn delete(&self, cid: u64, stem: &str) -> Result<(), AccountError> {
-        let cell = self.cell(cid);
-        let mut guard = cell.lock().await;
-        *guard = None;
-        for path in slot_paths(stem) {
-            if self.io.exists(&path).await? {
-                self.io.remove_file(&path).await?;
-            }
-        }
-        let _ = self.open.lock().remove(&cid);
-        let _ = self.stale.lock().remove(&cid);
-        let _ = self.legacy.write().remove(&cid);
-        Ok(())
-    }
-
-    /// Closes every store, for a purge.
-    pub(crate) fn forget_all(&self) {
-        self.open.lock().clear();
-        self.stale.lock().clear();
-        self.legacy.write().clear();
-    }
 }
+
+#[cfg(all(test, feature = "filesystem", not(target_family = "wasm")))]
+#[path = "accounts_removal_tests.rs"]
+mod removal_tests;

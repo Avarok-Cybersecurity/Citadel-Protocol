@@ -71,7 +71,7 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
             .await
     }
 
-    /// Removes `cid`'s record store and, if one is still kept, its whole-account file.
+    /// Removes `cid`'s record store and every other file named for it (see `KvAccounts::delete`).
     pub(super) async fn remove_account_files(
         &self,
         cid: u64,
@@ -79,13 +79,7 @@ impl<R: Ratchet, Fcm: Ratchet> FileIOBackend<R, Fcm> {
     ) -> Result<(), AccountError> {
         self.kv
             .delete(cid, &self.account_stem(cid, is_personal))
-            .await?;
-        let whole = self.generate_cnac_local_save_path(cid, is_personal);
-        let whole = whole.to_string_lossy();
-        if self.file_io.exists(&whole).await? {
-            self.file_io.remove_file(&whole).await?;
-        }
-        Ok(())
+            .await
     }
 
     /// The accounts this start keeps on their whole-account files (their migration did not
