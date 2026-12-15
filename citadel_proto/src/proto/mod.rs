@@ -40,6 +40,7 @@ use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 
 pub(crate) mod client_resume_store;
+pub(crate) mod connect_credentials;
 #[cfg(test)]
 mod crafter_sizing_tests;
 /// Tracks disconnect signals to ensure at most 1 per session/peer

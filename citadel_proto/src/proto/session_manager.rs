@@ -42,6 +42,7 @@ use std::sync::atomic::Ordering;
 
 use bytes::BytesMut;
 
+use crate::proto::connect_credentials::ConnectCredentials;
 use crate::proto::link::{C2sEstablisher, C2sPath, LinkManagerMode};
 use crate::proto::misc::local_rebind::LocalRebinder;
 use crate::proto::misc::panic_future::catch_panic;
@@ -695,7 +696,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                             ) => (
                                 *peer_addr,
                                 None,
-                                proposed_credentials.clone(),
+                                ConnectCredentials::Ready(proposed_credentials.clone()),
                                 endpoint.clone(),
                             ),
 
@@ -703,10 +704,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                             HdpSessionInitMode::NewDevice(peer_addr, endpoint, ask) => (
                                 *peer_addr,
                                 None,
-                                ProposedCredentials::post_quantum(
+                                ConnectCredentials::Ready(ProposedCredentials::post_quantum(
                                     ask.username().to_string(),
                                     String::new(),
-                                ),
+                                )),
                                 endpoint.clone(),
                             ),
 
@@ -717,7 +718,9 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                 } => (
                                     *server_addr,
                                     None,
-                                    ProposedCredentials::transient(username.clone()),
+                                    ConnectCredentials::Ready(ProposedCredentials::transient(
+                                        username.clone(),
+                                    )),
                                     None,
                                 ),
 
@@ -752,17 +755,18 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                                         .await?;
 
                                     // Without a password (a key-only or recovery sign-in) there is
-                                    // nothing to hash: the factors are proven before STAGE0.
+                                    // nothing to hash: the factors are proven before STAGE0. With
+                                    // one, it is hashed while the connection is dialled.
                                     let proposed_credentials = match password {
-                                        Some(password) => cnac
-                                            .generate_connect_credentials(password)
-                                            .await
-                                            .map_err(|err| {
-                                                NetworkError::generic(err.into_string())
-                                            })?,
-                                        None => ProposedCredentials::post_quantum(
-                                            cnac.get_username(),
-                                            cnac.auth_store().full_name().to_string(),
+                                        Some(password) => ConnectCredentials::Hash {
+                                            cnac: cnac.clone(),
+                                            password,
+                                        },
+                                        None => ConnectCredentials::Ready(
+                                            ProposedCredentials::post_quantum(
+                                                cnac.get_username(),
+                                                cnac.auth_store().full_name().to_string(),
+                                            ),
                                         ),
                                     };
 
@@ -807,7 +811,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     let provisional_key = ProvisionalKey::for_account(
                         peer_addr,
                         endpoint,
-                        proposed_credentials.username().to_string(),
+                        proposed_credentials.username(),
                     );
                     if let Some((init_time, ..)) =
                         this.provisional_connections.get(&provisional_key)
@@ -863,18 +867,25 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                 let peer_only_connect_mode =
                     ConnectProtocol::P2P(T::server_identity(&listener_underlying_proto));
 
-                // Immediately before the dial, after this client's own password hashing: the
-                // server's deadline starts at its accept, after this one.
+                // Immediately before the dial: the server's deadline starts at its accept, after
+                // this one. The password is hashed while the connection is dialled; neither is
+                // needed by the other until the connect stage.
                 let login_deadline = crate::proto::link::login_deadline(&self.link_mode());
-                let C2sPath {
-                    stream: primary_stream,
-                    local_addr: local_bind_addr,
-                } = C2sEstablisher::<T>::open_path(
-                    default_client_config,
-                    cert_verification,
-                    peer_addr,
-                    provisional_key.endpoint.clone(),
-                    &self.local_rebinder(),
+                let (
+                    C2sPath {
+                        stream: primary_stream,
+                        local_addr: local_bind_addr,
+                    },
+                    proposed_credentials,
+                ) = futures::future::try_join(
+                    C2sEstablisher::<T>::open_path(
+                        default_client_config,
+                        cert_verification,
+                        peer_addr,
+                        provisional_key.endpoint.clone(),
+                        &self.local_rebinder(),
+                    ),
+                    proposed_credentials.resolve(),
                 )
                 .await?;
                 (
