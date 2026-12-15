@@ -149,4 +149,11 @@ impl SlotFile for OpfsSlot {
     async fn settle(&mut self) -> Result<(), AccountError> {
         Ok(())
     }
+
+    /// The handle's flush, here: a sync access handle lives in a dedicated Worker, where every
+    /// call on it runs, and a browser has no blocking pool.
+    async fn settle_truncation(&mut self) -> Result<(), AccountError> {
+        self.flush()
+            .map_err(|err| AccountError::io(format!("OPFS slot: {}", err.message)))
+    }
 }

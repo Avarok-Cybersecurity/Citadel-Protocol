@@ -65,6 +65,8 @@ impl<I: BlockIo> Store<I> {
         // Emptied, without a barrier of its own: every reader of the file sees it empty from here,
         // and if a power loss brings its bytes back, the store empties it as it next opens (a
         // store with a purge compacts then). The medium may keep the freed blocks either way.
+        // A host that may not let them come back flushes this slot after the call, where a
+        // barrier does not hold up its callers (citadel_user's account stores do).
         self.slots[old].set_len(0)?;
         Ok(())
     }

@@ -27,12 +27,12 @@ impl AccountStore {
             Slot(io.open_slot(&paths[0]).await?),
             Slot(io.open_slot(&paths[1]).await?),
         ];
-        let (store, _report) = Store::open(slots, ACCOUNT_STORE_POLICY).map_err(kv_error)?;
+        let (store, report) = Store::open(slots, ACCOUNT_STORE_POLICY).map_err(kv_error)?;
         let mut opened = Self {
             store,
             digests: HashMap::new(),
         };
-        opened.settle().await?;
+        opened.settle(report.purged).await?;
         let records = opened.records()?;
         for (key, value) in records.iter() {
             let _ = opened.digests.insert(key.clone(), digest(value));
@@ -116,6 +116,7 @@ impl AccountStore {
         if batch.is_empty() {
             return Ok(());
         }
+        let generation = self.store.stats().generation;
         let committed = self.store.commit(batch);
         if matches!(
             committed,
@@ -124,7 +125,8 @@ impl AccountStore {
             self.remember(batch);
         }
         committed.map_err(kv_error)?;
-        self.settle().await
+        let compacted = self.store.stats().generation != generation;
+        self.settle(compacted).await
     }
 
     fn remember(&mut self, batch: &Batch) {
@@ -142,10 +144,17 @@ impl AccountStore {
         }
     }
 
-    async fn settle(&mut self) -> Result<(), AccountError> {
+    /// Makes the last call durable. After a compaction (`compacted`), that includes the old
+    /// slot's truncation, so that a power cut cannot bring back the bytes a purge removed.
+    async fn settle(&mut self, compacted: bool) -> Result<(), AccountError> {
         let (slots, active) = self.store.slots_mut();
         // The slot in force first: after a compaction, the old one is only emptied.
         slots[active].0.settle().await?;
-        slots[1 - active].0.settle().await
+        let emptied = &mut slots[1 - active].0;
+        emptied.settle().await?;
+        if compacted {
+            emptied.settle_truncation().await?;
+        }
+        Ok(())
     }
 }
