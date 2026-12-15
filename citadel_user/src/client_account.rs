@@ -140,8 +140,7 @@ pub struct AccountState {
     /// if iCID == 0, then that implies a personal HyperLAN Client
     /// Suppose we input key k to retrieve tuple (i, j). If k == i, then the peer j is in k. If k != i, then j is in i (i.e., a HyperWAN client).
     pub mutuals: MultiMap<u64, MutualPeer>,
-    /// peer id -> key -> sub_key -> bytes. Stored one record per entry (`backend::kv`); absent
-    /// from a record store when empty.
+    /// peer id -> key -> sub_key -> bytes
     #[serde(default, with = "crate::backend::kv::keyed")]
     pub byte_map: HashMap<u64, HashMap<String, HashMap<String, Vec<u8>>>>,
 }

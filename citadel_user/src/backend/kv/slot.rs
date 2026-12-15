@@ -13,6 +13,19 @@ pub trait SlotFile: BlockIo + Send {
     async fn settle(&mut self) -> Result<(), AccountError>;
 }
 
+/// The slot file at `path` on the local disk (`StdFileIO::open_slot`).
+#[cfg(all(feature = "filesystem", any(unix, windows)))]
+pub(crate) fn open_file(path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
+    citadel_kv::FileSlot::open(path)
+        .map(|slot| Box::new(slot) as Box<dyn SlotFile>)
+        .map_err(|err| {
+            citadel_io::error!(
+                citadel_io::ErrorCode::Io,
+                format!("open slot {path:?}: {err}")
+            )
+        })
+}
+
 #[cfg(all(feature = "filesystem", any(unix, windows)))]
 #[async_trait]
 impl SlotFile for citadel_kv::FileSlot {

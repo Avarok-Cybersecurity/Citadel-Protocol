@@ -465,6 +465,33 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
         run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring -E 'test(stress_test_c2s_messaging) | test(stress_test_p2p_messaging)'
 
+  # The account stores in real browsers: OPFS (sync access handles in a dedicated Worker) and
+  # IndexedDB, in each engine that keeps files differently. Only the browsers can run these.
+  browser_stores:
+    needs: [static_gates, clippy]
+    name: browser account stores (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: t2-browser-stores-linux
+          cache-on-failure: "false"
+          targets: wasm32-unknown-unknown
+          components: ""
+          tools: wasm-bindgen
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Install Playwright and its browsers
+        working-directory: citadel_user/tests/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium firefox webkit
+      - name: Browser store tests
+        run: ci/browser-store-test.sh citadel_user/tests/browser/package.json chromium firefox webkit
+
   citadel_sdk_release:
     # Both nextest passes, one after the other, in one job: macOS runners are the scarce ones.
     # What this job exists to test is release SEMANTICS: debug_assertions off and
@@ -776,6 +803,7 @@ jobs:
       - clippy
       - core
       - citadel_sdk
+      - browser_stores
       - citadel_sdk_release
       - coverage
       - docker

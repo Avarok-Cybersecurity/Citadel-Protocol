@@ -1,0 +1,8 @@
+{
+  "name": "citadel-browser-store-tests",
+  "private": true,
+  "description": "The browsers ci/browser-store-test.sh drives the browser store tests in.",
+  "devDependencies": {
+    "playwright": "1.59.1"
+  }
+}
