@@ -42,16 +42,6 @@ pub enum RtcReach {
     },
 }
 
-/// This device's addresses a peer may reach it at: the one it sends from in each IP family.
-pub async fn local_ips() -> Vec<IpAddr> {
-    let (v4, v6) = futures::future::join(
-        async_ip::get_internal_ip(false),
-        async_ip::get_internal_ip(true),
-    )
-    .await;
-    v4.into_iter().chain(v6).collect()
-}
-
 async fn allocate(relay: RelaySource) -> io::Result<TurnAllocation> {
     let now = SystemTime::now();
     let usable: Vec<_> = relay

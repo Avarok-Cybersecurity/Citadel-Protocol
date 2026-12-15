@@ -51,6 +51,7 @@ rustls = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 socket2 = { workspace = true, features = ["all"] }
+if-addrs = { workspace = true }
 quinn = { workspace = true, features = ["rustls"] }
 openssl = { workspace = true }
 rustls-native-certs = { workspace = true }
