@@ -71,6 +71,8 @@ pub mod linear;
 #[cfg(not(target_family = "wasm"))]
 pub mod multi;
 #[cfg(not(target_family = "wasm"))]
+pub mod nat_cache;
+#[cfg(not(target_family = "wasm"))]
 mod paired_attempts;
 #[cfg(not(target_family = "wasm"))]
 pub mod punch_budget;
