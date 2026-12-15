@@ -1139,7 +1139,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         mut writer: misc::PrimaryStreamWriter<S>,
         mut header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
-        mut journal: Option<crate::proto::link::journal::WriterJournal<'_>>,
+        mut journal: Option<crate::proto::link::journal::WriterJournal>,
     ) -> Result<(), NetworkError> {
         let to_net_err = |err: std::io::Error| NetworkError::generic(err.to_string());
 

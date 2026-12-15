@@ -9,21 +9,22 @@ use super::LinkLedger;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::outbound_sender::OutboundPacket;
 use crate::proto::session::CitadelSession;
+use std::sync::Arc;
 
-pub(crate) struct StreamJournal<'a> {
-    ledger: Option<&'a LinkLedger>,
+pub(crate) struct StreamJournal {
+    ledger: Option<Arc<LinkLedger>>,
     /// The generation the stream's reader counts in; `None` on a legacy node.
     pub(crate) generation: Option<u64>,
     resend: Vec<OutboundPacket>,
 }
 
-impl<'a> StreamJournal<'a> {
+impl StreamJournal {
     /// Starts a stream of `session`: after a reattach, takes the frames to send again. Fails when
     /// the journal let one go since the reattach was answered: the session cannot carry on whole.
     pub(crate) fn start<R: Ratchet, T: PlatformOps>(
-        session: &'a CitadelSession<R, T>,
+        session: &CitadelSession<R, T>,
     ) -> Result<Self, NetworkError> {
-        let Some(ledger) = session.link.ledger() else {
+        let Some(ledger) = session.link.ledger_handle() else {
             return Ok(Self {
                 ledger: None,
                 generation: None,
@@ -40,29 +41,29 @@ impl<'a> StreamJournal<'a> {
         }
         ledger.stream_started(abandoned_rounds(session));
         Ok(Self {
-            ledger: Some(ledger),
             generation: Some(ledger.generation()),
+            ledger: Some(ledger),
             resend,
         })
     }
 
     /// The writer's part: what it sends first, and the ledger it records into.
-    pub(crate) fn writer(&mut self) -> Option<WriterJournal<'a>> {
+    pub(crate) fn writer(&mut self) -> Option<WriterJournal> {
         Some(WriterJournal {
-            ledger: self.ledger?,
+            ledger: self.ledger.clone()?,
             generation: self.generation?,
             resend: std::mem::take(&mut self.resend),
         })
     }
 }
 
-pub(crate) struct WriterJournal<'a> {
-    ledger: &'a LinkLedger,
+pub(crate) struct WriterJournal {
+    ledger: Arc<LinkLedger>,
     generation: u64,
     resend: Vec<OutboundPacket>,
 }
 
-impl WriterJournal<'_> {
+impl WriterJournal {
     /// The frames a reattach sends again, ahead of anything queued. They keep the sequence numbers
     /// they were first sent with and are not recorded again.
     pub(crate) fn take_resend(&mut self) -> Vec<OutboundPacket> {
