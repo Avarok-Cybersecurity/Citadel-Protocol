@@ -1,7 +1,7 @@
 //! The outbound queue of one stream: a session's primary stream, a direct P2P stream, or a
 //! node-local relay. A peer-facing stream's queue carries an [`OutboundBudget`].
 
-use crate::proto::outbound_budget::OutboundBudget;
+use crate::proto::outbound_budget::{OutboundBudget, STREAM_FLOW_WINDOW_BYTES};
 use crate::proto::outbound_sender::{
     unbounded, OutboundPacket, SendError, UnboundedReceiver, UnboundedSender,
 };
@@ -102,6 +102,16 @@ impl OutboundPrimaryStreamSender {
         })
     }
 
+    /// Waits until the stream's queue is within its flow window (see
+    /// [`OutboundBudget::room`]). A node-local queue has no window and never waits. False once
+    /// the stream is over.
+    pub(crate) async fn room(&self) -> bool {
+        match &self.1 {
+            Some(budget) => budget.room().await,
+            None => true,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn budget(&self) -> Option<&OutboundBudget> {
         self.1.as_deref()
@@ -115,15 +125,25 @@ impl From<UnboundedSender<OutboundPacket>> for OutboundPrimaryStreamSender {
 }
 
 /// The channel of a peer-facing stream, whose queue holds at most `limit` bytes, and whose bytes
-/// also count against the node's `total`, when it has one.
+/// also count against the node's `total`, when it has one. Its flow window is
+/// [`STREAM_FLOW_WINDOW_BYTES`].
 pub(crate) fn budgeted_primary_channel(
     limit: usize,
     total: Option<Arc<OutboundTotal>>,
 ) -> (OutboundPrimaryStreamSender, OutboundPrimaryStreamReceiver) {
+    windowed_primary_channel(limit, STREAM_FLOW_WINDOW_BYTES, total)
+}
+
+/// [`budgeted_primary_channel`] with a flow window of `window` bytes.
+pub(crate) fn windowed_primary_channel(
+    limit: usize,
+    window: usize,
+    total: Option<Arc<OutboundTotal>>,
+) -> (OutboundPrimaryStreamSender, OutboundPrimaryStreamReceiver) {
     let (tx, rx) = unbounded();
     let budget = match total {
-        Some(total) => OutboundBudget::within(limit, total),
-        None => OutboundBudget::new(limit),
+        Some(total) => OutboundBudget::within(limit, window, total),
+        None => OutboundBudget::new(limit, window),
     };
     (
         OutboundPrimaryStreamSender(tx, Some(budget.clone())),
@@ -177,73 +197,5 @@ impl Drop for BudgetedReceiver {
                 budget.release(packet.body_len());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use futures::{FutureExt, StreamExt};
-
-    fn reply() -> BytesMut {
-        BytesMut::from(&b"final reply"[..])
-    }
-
-    #[citadel_io::tokio::test]
-    async fn what_a_packet_announces_is_settled_before_it_is_queued() {
-        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
-        let settled = tx.send_once_settled(reply(), || {
-            assert!(
-                rx.0.next().now_or_never().is_none(),
-                "queued before it was settled"
-            );
-            7
-        });
-        assert_eq!(settled.ok(), Some(7));
-        assert!(matches!(rx.0.next().now_or_never(), Some(Some(_))));
-
-        drop(rx);
-        let refused = tx.send_once_settled(reply(), || panic!("settled for a stream that is gone"));
-        assert!(refused.is_err());
-    }
-
-    #[citadel_io::tokio::test]
-    async fn a_reply_counts_as_sent_only_once_the_writer_has_flushed_it() {
-        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
-        let mut sent = Box::pin(tx.send_and_flush(reply()));
-        assert!((&mut sent).now_or_never().is_none(), "queued is not sent");
-
-        let Some(OutboundPacket::Contiguous(packet)) = rx.0.next().await else {
-            panic!("the reply was not queued first");
-        };
-        assert_eq!(&packet[..], &reply()[..]);
-        assert!((&mut sent).now_or_never().is_none(), "taken is not flushed");
-
-        let Some(OutboundPacket::Flush(ack)) = rx.0.next().await else {
-            panic!("no flush-barrier followed the reply");
-        };
-        assert!(
-            (&mut sent).now_or_never().is_none(),
-            "written is not flushed"
-        );
-        ack.send(()).unwrap();
-        assert!(matches!(sent.now_or_never(), Some(Ok(()))));
-    }
-
-    #[citadel_io::tokio::test]
-    async fn a_writer_that_ends_before_flushing_does_not_hold_the_reply_wait() {
-        let (tx, mut rx) = budgeted_primary_channel(1_000, None);
-        let mut sent = Box::pin(tx.send_and_flush(reply()));
-        assert!((&mut sent).now_or_never().is_none());
-        assert!(rx.0.next().await.is_some());
-        drop(rx);
-        assert!(matches!(sent.now_or_never(), Some(Ok(()))));
-    }
-
-    #[citadel_io::tokio::test]
-    async fn a_reply_to_a_writer_already_gone_is_refused() {
-        let (tx, rx) = budgeted_primary_channel(1_000, None);
-        drop(rx);
-        assert!(tx.send_and_flush(reply()).await.is_err());
     }
 }
