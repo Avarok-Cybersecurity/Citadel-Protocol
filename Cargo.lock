@@ -825,6 +825,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "citadel_kv"
+version = "0.15.1"
+dependencies = [
+ "blake3",
+ "proptest",
+]
+
+[[package]]
 name = "citadel_link"
 version = "0.15.1"
 dependencies = [
@@ -1059,6 +1067,7 @@ dependencies = [
  "chrono",
  "citadel_crypt",
  "citadel_io",
+ "citadel_kv",
  "citadel_logging",
  "citadel_negotiation",
  "citadel_phrase",

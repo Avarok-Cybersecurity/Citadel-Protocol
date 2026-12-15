@@ -6,8 +6,12 @@
 //! chunks go when the manifest does, in the same transaction.
 
 use super::idb_manifest::{Manifest, Stored, CHUNK};
+
+#[path = "idb_db_slot.rs"]
+mod slot;
 use super::js;
 use js_sys::{Array, Uint8Array};
+pub(super) use slot::put_slot;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{IdbDatabase, IdbKeyRange, IdbObjectStore, IdbTransaction, IdbTransactionMode};
 
@@ -170,7 +174,7 @@ pub(super) async fn read_chunks(
     if offset >= end {
         return Ok(Vec::new());
     }
-    let chunk = CHUNK as u64;
+    let chunk = manifest.chunk;
     let (first, past) = (offset / chunk, end.div_ceil(chunk));
     let tx = Tx::begin(name, IdbTransactionMode::Readonly).await?;
     let range = manifest.chunks(first, past)?;

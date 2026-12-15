@@ -10,6 +10,8 @@ use super::opfs_dir::Dir;
 use super::opfs_stream::{OpenWrite, OpfsStream};
 use super::paths;
 use crate::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO, FileStat};
+#[cfg(feature = "opfs-sync")]
+use crate::backend::kv::SlotFile;
 use crate::misc::AccountError;
 use async_trait::async_trait;
 use wasm_bindgen::{JsCast, JsValue};
@@ -59,7 +61,7 @@ async fn parent(path: &str, create: bool) -> Result<(FileSystemDirectoryHandle, 
     Ok((dir(parents, create).await?, name.to_string()))
 }
 
-async fn file(path: &str, create: bool) -> Result<FileSystemFileHandle, JsValue> {
+pub(super) async fn file(path: &str, create: bool) -> Result<FileSystemFileHandle, JsValue> {
     let (dir, name) = parent(path, create).await?;
     let options = FileSystemGetFileOptions::new();
     options.set_create(create);
@@ -217,6 +219,11 @@ impl FileIO for OpfsFileIO {
         local(read_range(path, offset, len))
             .await
             .map_err(|e| fail("read", path, e))
+    }
+
+    #[cfg(feature = "opfs-sync")]
+    async fn open_slot(&self, path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
+        super::opfs_slot::open(path).await
     }
 
     async fn available_bytes(&self) -> Result<Option<u64>, AccountError> {

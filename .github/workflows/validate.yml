@@ -313,6 +313,13 @@ jobs:
         env:
           CARGO_INCREMENTAL: "0"
         run: cargo nextest run --locked --package citadel_link
+      # citadel_kv's model, crash-injection (every byte and call, kill and power loss) and unit
+      # tests; its core is no_std and needs no features.
+      - name: citadel_kv
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo nextest run --locked --package citadel_kv
       # The opt-in security-key backends, which no other job builds. The native one compiles on
       # each OS, so its platform code (Windows elevation, Linux udev) is checked, and its tests run
       # our key channel and cancellation logic; none needs a key. The browser one is linted in clippy.
@@ -457,6 +464,53 @@ jobs:
       - name: UDP stress tests with io_uring
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.threading == 'multi-threaded' }}
         run: cargo nextest run --locked --package citadel_sdk --features=multi-threaded,localhost-testing,io-uring -E 'test(stress_test_c2s_messaging) | test(stress_test_p2p_messaging)'
+
+  # The account stores in real browsers: OPFS (sync access handles in a dedicated Worker) and
+  # IndexedDB, in each engine that keeps files differently. Only the browsers can run these.
+  browser_stores:
+    needs: [static_gates, clippy]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Playwright 1.59 has no browser builds for ubuntu-latest's 26.04 ("Playwright does not
+          # support chromium on ubuntu26.04-x64"); 24.04 is the newest release it supports.
+          - os: ubuntu-24.04
+            engines: chromium firefox
+          # Playwright's Linux WebKit gives a worker no navigator.storage, so no OPFS at all
+          # (every OPFS case failed so on ubuntu-24.04); the macOS build is the one Safari ships.
+          - os: macos-latest
+            engines: webkit
+    name: browser account stores (${{ matrix.engines }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: t2-browser-stores-${{ matrix.os }}
+          cache-on-failure: "false"
+          targets: wasm32-unknown-unknown
+          components: ""
+          tools: wasm-bindgen
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Install Playwright and its browsers
+        working-directory: citadel_user/tests/browser
+        env:
+          ENGINES: ${{ matrix.engines }}
+        run: |
+          npm ci
+          read -ra engines <<< "$ENGINES"
+          npx playwright install --with-deps "${engines[@]}"
+      - name: Browser store tests
+        env:
+          ENGINES: ${{ matrix.engines }}
+        # Absolute: the driver resolves Playwright with createRequire, which refuses a relative path.
+        run: |
+          read -ra engines <<< "$ENGINES"
+          ci/browser-store-test.sh "$GITHUB_WORKSPACE/citadel_user/tests/browser/package.json" "${engines[@]}"
 
   citadel_sdk_release:
     # Both nextest passes, one after the other, in one job: macOS runners are the scarce ones.
@@ -769,6 +823,7 @@ jobs:
       - clippy
       - core
       - citadel_sdk
+      - browser_stores
       - citadel_sdk_release
       - coverage
       - docker

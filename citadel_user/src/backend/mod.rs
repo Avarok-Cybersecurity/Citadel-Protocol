@@ -87,6 +87,8 @@ pub mod file_store;
 pub mod held_objects;
 /// A backend over SQL storage the host provides (e.g. a Durable Object's SQLite)
 pub mod host_sql;
+/// Accounts as records in a store of their own, written a record at a time
+pub mod kv;
 /// Implementation for an in-memory backend. No synchronization occurs.
 /// This is useful for no-fs environments
 pub mod memory;

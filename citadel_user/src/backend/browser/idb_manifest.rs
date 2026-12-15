@@ -12,15 +12,22 @@ pub(super) struct Manifest {
     pub(super) id: String,
     pub(super) len: u64,
     pub(super) modified_ms: u64,
+    /// The length of its chunks: [`CHUNK`] for a streamed file (and for a manifest stored before
+    /// chunks had other lengths), [`SLOT_CHUNK`] for a record store's slot.
+    pub(super) chunk: u64,
 }
+
+/// The chunk length of a record store's slot: a commit rewrites the few chunks it touched.
+pub(super) const SLOT_CHUNK: usize = 64 * 1024;
 
 impl Manifest {
     /// Of a file begun now, with nothing in it.
-    pub(super) fn begin() -> Self {
+    pub(super) fn begin(chunk: usize) -> Self {
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
             len: 0,
             modified_ms: js_sys::Date::now() as u64,
+            chunk: chunk as u64,
         }
     }
 
@@ -30,6 +37,7 @@ impl Manifest {
             ("id", JsValue::from_str(&self.id)),
             ("len", JsValue::from_f64(self.len as f64)),
             ("modified", JsValue::from_f64(self.modified_ms as f64)),
+            ("chunk", JsValue::from_f64(self.chunk as f64)),
         ] {
             let _set = Reflect::set(&object, &JsValue::from_str(name), &value)?;
         }
@@ -46,6 +54,10 @@ impl Manifest {
             id: field("id")?.as_string().ok_or_else(|| unreadable("id"))?,
             len: number("len")?,
             modified_ms: number("modified")?,
+            chunk: match field("chunk")?.is_undefined() {
+                true => CHUNK as u64,
+                false => number("chunk")?,
+            },
         })
     }
 
@@ -70,8 +82,13 @@ impl Manifest {
     /// Every chunk written under the id, whatever `len` says: the manifest of a file given up
     /// part-way says 0.
     pub(super) fn all_chunks(&self) -> Result<IdbKeyRange, JsValue> {
+        self.all_chunks_from(0)
+    }
+
+    /// Every chunk written under the id from `first` on.
+    pub(super) fn all_chunks_from(&self, first: u64) -> Result<IdbKeyRange, JsValue> {
         const PAST_ANY_FILE: u64 = 1 << 40;
-        self.chunks(0, PAST_ANY_FILE)
+        self.chunks(first, PAST_ANY_FILE)
     }
 }
 

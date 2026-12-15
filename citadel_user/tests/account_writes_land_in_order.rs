@@ -1,20 +1,26 @@
-//! Every change to an account rewrites its whole file, from a snapshot of the account taken when
-//! the write starts. Two writes of one account that overlap must land in the order their
-//! snapshots were taken: if the older snapshot's write lands last, the newer change is gone from
-//! disk while memory still holds it, and the next process to load the account never sees it.
+//! Every change to an account writes its records from the account as memory holds it when the
+//! write starts. Two writes of one account that overlap must land in the order they were taken:
+//! if the older one lands last, the newer change is gone from disk while memory still holds it,
+//! and the next process to load the account never sees it.
 //!
 //! That is how a restarted client lost the resume token it had stored: the token's write landed
-//! before a slower write of an older snapshot of the same account.
+//! before a slower write of an older snapshot of the same account. A write is slow here where a
+//! record store's is: in making the written bytes durable.
+#[path = "common/hooked_slots.rs"]
+mod hooked_slots;
 #[path = "common/server_accounts.rs"]
 mod server_accounts;
 
 use async_trait::async_trait;
 use citadel_io::tokio;
+use citadel_kv::IoError;
 use citadel_user::backend::file_io::{AsyncStreamWriter, DirEntry, FileIO};
 use citadel_user::backend::file_io_backend::FileIOBackend;
+use citadel_user::backend::kv::SlotFile;
 use citadel_user::backend::std_file_io::StdFileIO;
 use citadel_user::backend::BackendConnection;
 use citadel_user::misc::AccountError;
+use hooked_slots::{hooked_slot, SlotHooks};
 use server_accounts::{cheap_argon, file_backend, fresh_dir, manager, register};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -25,10 +31,34 @@ type Backend = FileIOBackend<
     citadel_crypt::ratchets::stacked::StackedRatchet,
 >;
 
-/// The disk, with the next file write held back long enough for a later one to overtake it.
+/// The disk, with the next write held back long enough for a later one to overtake it.
 struct SlowNextWrite {
     disk: StdFileIO,
-    hold_next: AtomicBool,
+    hold: Arc<HoldNext>,
+}
+
+struct HoldNext(AtomicBool);
+
+impl SlotHooks for HoldNext {
+    fn on_write(&self, _len: usize) -> Result<bool, IoError> {
+        Ok(false)
+    }
+    fn on_barrier(&self) -> Result<(), IoError> {
+        Ok(())
+    }
+    fn settle_delay(&self) -> Option<Duration> {
+        self.0
+            .swap(false, Ordering::SeqCst)
+            .then_some(Duration::from_millis(300))
+    }
+}
+
+fn slow_next_write() -> Arc<SlowNextWrite> {
+    let hold = Arc::new(HoldNext(AtomicBool::new(false)));
+    Arc::new(SlowNextWrite {
+        disk: StdFileIO,
+        hold,
+    })
 }
 
 #[async_trait]
@@ -37,10 +67,10 @@ impl FileIO for SlowNextWrite {
         self.disk.create_dir_all(path).await
     }
     async fn write_file(&self, path: &str, data: &[u8]) -> Result<(), AccountError> {
-        if self.hold_next.swap(false, Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
         self.disk.write_file(path, data).await
+    }
+    async fn open_slot(&self, path: &str) -> Result<Box<dyn SlotFile>, AccountError> {
+        hooked_slot(path, self.hold.clone())
     }
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, AccountError> {
         self.disk.read_file(path).await
@@ -77,11 +107,9 @@ async fn a_slow_write_of_an_older_snapshot_does_not_undo_a_newer_one() {
         register(&mgr, "writes_in_order", "password123").await.0
     };
 
-    let slow = Arc::new(SlowNextWrite {
-        disk: StdFileIO,
-        hold_next: AtomicBool::new(true),
-    });
-    let backend = connected(&home, slow).await;
+    let slow = slow_next_write();
+    let backend = connected(&home, slow.clone()).await;
+    slow.hold.0.store(true, Ordering::SeqCst);
     // The first write snapshots the account holding "first" and is held back; the second
     // snapshots it holding both and is not.
     let (first, second) = tokio::join!(
@@ -136,11 +164,9 @@ async fn a_record_adopted_during_a_write(name: &str, write_goes_first: bool) {
         record
     };
 
-    let slow = Arc::new(SlowNextWrite {
-        disk: StdFileIO,
-        hold_next: AtomicBool::new(true),
-    });
-    let backend = connected(&home, slow).await;
+    let slow = slow_next_write();
+    let backend = connected(&home, slow.clone()).await;
+    slow.hold.0.store(true, Ordering::SeqCst);
     let write = async {
         if !write_goes_first {
             tokio::task::yield_now().await;

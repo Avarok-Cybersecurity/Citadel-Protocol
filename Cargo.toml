@@ -20,6 +20,7 @@ members = [
     "citadel_negotiation",
     "citadel_phrase",
     "citadel_link",
+    "citadel_kv",
     "example-library",
 ]
 
@@ -88,6 +89,7 @@ citadel_types = { path = "./citadel_types", default-features = false, version = 
 citadel_negotiation = { path = "./citadel_negotiation", version = "0.15.1" }
 citadel_phrase = { path = "./citadel_phrase", version = "0.15.1" }
 citadel_link = { path = "./citadel_link", version = "0.15.1" }
+citadel_kv = { path = "./citadel_kv", default-features = false, version = "0.15.1" }
 citadel_media = { path = "./citadel_media", default-features = false, version = "0.15.1" }
 netbeam = { path = "./netbeam", default-features = false, version = "0.15.1" }
 firebase-rtdb = { path = "./firebase-rtdb", default-features = false, version = "0.15.1" }

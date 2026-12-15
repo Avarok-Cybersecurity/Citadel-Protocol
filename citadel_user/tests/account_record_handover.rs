@@ -1,5 +1,6 @@
 //! An account moves whole between two agents' stores on one device: the record one store
-//! gives is adopted by another byte for byte, and the adopting store keeps it across a restart.
+//! gives is adopted by another, which gives the same record for as long as it does not change
+//! it, and keeps the account across a restart.
 #[path = "common/server_accounts.rs"]
 mod server_accounts;
 
@@ -27,12 +28,27 @@ async fn a_record_handed_over_is_the_same_account_on_the_other_store_after_a_res
         .await
         .unwrap();
     assert_eq!(adopted, cid);
-    let again = to
-        .get_persistence_handler()
-        .stored_account_record(cid)
-        .await
-        .unwrap();
-    assert_eq!(again.as_ref(), Some(&record), "stored byte for byte");
+    let stored = || async {
+        to.get_persistence_handler()
+            .stored_account_record(cid)
+            .await
+            .unwrap()
+            .expect("the adopted account has a record")
+    };
+    let again = stored().await;
+    // Not the bytes sent: decoding gives the ratchet a fresh nonce base (TransientNonceCounter),
+    // so the store keeps the account as it decoded. The handover digests what the adopting store
+    // gives, and needs that to be the same each time the store is unchanged.
+    assert_eq!(
+        again.len(),
+        record.len(),
+        "the same account, the same layout"
+    );
+    assert_eq!(
+        stored().await,
+        again,
+        "a store that did not change gives the same record"
+    );
     drop(to);
 
     let restarted = manager(to_backend, cheap_argon()).await;
