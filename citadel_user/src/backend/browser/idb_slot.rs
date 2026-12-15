@@ -151,4 +151,9 @@ impl SlotFile for IdbSlot {
         self.resized = false;
         Ok(())
     }
+
+    /// An image's truncation is durable once `settle` has committed it, as every change is.
+    async fn settle_truncation(&mut self) -> Result<(), AccountError> {
+        self.settle().await
+    }
 }

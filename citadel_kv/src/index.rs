@@ -1,6 +1,7 @@
 //! The keydir: where each live record's value sits in the active slot.
 
 use crate::codec::OpRef;
+use crate::Purge;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -23,8 +24,10 @@ pub(crate) struct Index {
 }
 
 impl Index {
-    /// Applies the ops of a frame that starts at `frame_at` in the slot.
-    pub fn apply(&mut self, frame_at: u64, ops: &[OpRef<'_>]) {
+    /// Applies the ops of a frame that starts at `frame_at` in the slot. Returns whether they
+    /// deleted or replaced a record `purge` covers: its old bytes are now dead in the slot.
+    pub fn apply(&mut self, frame_at: u64, ops: &[OpRef<'_>], purge: Purge) -> bool {
+        let mut killed = false;
         for op in ops {
             match *op {
                 OpRef::Put {
@@ -40,9 +43,10 @@ impl Index {
                     self.live += entry.size;
                     if let Some(old) = self.map.insert(key.to_vec(), entry) {
                         self.live -= old.size;
+                        killed |= purge.covers(key);
                     }
                 }
-                OpRef::Delete { key } => self.remove(key),
+                OpRef::Delete { key } => killed |= self.remove(key) && purge.covers(key),
                 OpRef::DeletePrefix { prefix } => {
                     let doomed: Vec<Vec<u8>> = self
                         .map
@@ -51,17 +55,21 @@ impl Index {
                         .map(|(key, _)| key.clone())
                         .collect();
                     for key in doomed {
-                        self.remove(&key);
+                        killed |= self.remove(&key) && purge.covers(&key);
                     }
                 }
             }
         }
+        killed
     }
 
-    fn remove(&mut self, key: &[u8]) {
-        if let Some(old) = self.map.remove(key) {
+    /// Removes `key`; whether it was there.
+    fn remove(&mut self, key: &[u8]) -> bool {
+        let old = self.map.remove(key);
+        if let Some(old) = &old {
             self.live -= old.size;
         }
+        old.is_some()
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&Entry> {

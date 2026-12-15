@@ -25,6 +25,14 @@ impl FileSlot {
         Ok(Self { file, path })
     }
 
+    /// Another handle to the same open file, so that a barrier can be taken on another thread.
+    pub fn try_clone(&self) -> std::io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+            path: self.path.clone(),
+        })
+    }
+
     fn fail(&self, op: &str, err: std::io::Error) -> IoError {
         IoError::new(std::format!("{op} {}: {err}", self.path.display()))
     }

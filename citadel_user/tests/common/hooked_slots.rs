@@ -72,4 +72,10 @@ impl SlotFile for HookedSlot {
             .map_err(|err| AccountError::msg(err.message))?;
         self.inner.settle().await
     }
+    async fn settle_truncation(&mut self) -> Result<(), AccountError> {
+        self.hooks
+            .on_barrier()
+            .map_err(|err| AccountError::msg(err.message))?;
+        self.inner.settle_truncation().await
+    }
 }

@@ -27,6 +27,7 @@ for_the_file_backend! {
     mod migrate;
     mod records_de;
     mod records_ser;
+    mod sensitive;
     mod store_slot;
     mod verify;
     pub(crate) use accounts::KvAccounts;

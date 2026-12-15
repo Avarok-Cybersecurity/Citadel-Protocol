@@ -2,7 +2,7 @@
 //! rewrite lacked (citadel_user `file_io_backend.rs`, O(account) per write).
 
 use citadel_kv::codec::FRAME_OVERHEAD;
-use citadel_kv::{Batch, BlockIo, CompactionPolicy, IoError, MemIo, Store};
+use citadel_kv::{Batch, BlockIo, CompactionPolicy, IoError, MemIo, Purge, Store};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -48,6 +48,7 @@ fn store(min_bytes: u64) -> (Store<CountingIo>, Rc<Cell<u64>>) {
         waste_num: 1,
         waste_den: 2,
         snapshot_frame_bytes: 4096,
+        purge: Purge::Nothing,
     };
     (Store::open(slots, policy).unwrap().0, written)
 }

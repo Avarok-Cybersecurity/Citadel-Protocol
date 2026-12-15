@@ -11,7 +11,7 @@ shift
 [ "$#" -gt 0 ] || { echo "name at least one engine" >&2; exit 2; }
 artifacts="$(mktemp)"
 trap 'rm -f "$artifacts"' EXIT
-tests=(browser_store browser_received_objects browser_full_store browser_account_store browser_account_deletion)
+tests=(browser_store browser_received_objects browser_full_store browser_account_store browser_account_deletion browser_dead_records)
 args=()
 for t in "${tests[@]}"; do args+=(--test "$t"); done
 cargo test --locked -p citadel_user --target wasm32-unknown-unknown --no-default-features \

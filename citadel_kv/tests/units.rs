@@ -3,7 +3,7 @@
 mod common;
 
 use citadel_kv::codec::{encode_frame, parse_frame, Header, HEADER_LEN};
-use citadel_kv::{Batch, BlockIo, CompactionPolicy, Error, IoError, MemIo, Op, Store};
+use citadel_kv::{Batch, BlockIo, CompactionPolicy, Error, IoError, MemIo, Op, Purge, Store};
 use common::{contents, policy};
 
 fn empty() -> [MemIo; 2] {
@@ -148,6 +148,7 @@ fn policy_refuses_what_cannot_work_and_computes_due() {
         waste_num: 1,
         waste_den: 2,
         snapshot_frame_bytes: 1,
+        purge: Purge::Nothing,
     };
     assert!(base.validate().is_ok());
     for bad in [
@@ -175,4 +176,26 @@ fn policy_refuses_what_cannot_work_and_computes_due() {
     assert!(base.due(100, 50), "exactly half wasted");
     assert!(!base.due(100, 51), "less than half wasted");
     assert!(base.due(u64::MAX, 0), "no overflow");
+}
+
+/// A purge whose compaction fails still leaves its commit durable, and says so: the frame is
+/// flushed when the compaction's barrier never came.
+#[test]
+fn a_failed_purge_reports_its_commit_durable() {
+    let [first, second] = [3, 0].map(|ok_writes| FailingIo {
+        inner: MemIo::new(vec![]),
+        ok_writes,
+    });
+    let (mut store, _) = Store::open([first, second], policy(u64::MAX)).unwrap();
+    store.commit(&put(b"a", b"old")).unwrap();
+    let mut delete = Batch::new();
+    let _ = delete.delete(b"a".to_vec());
+    let failed = store.commit(&delete);
+    assert!(
+        matches!(failed, Err(Error::CommittedButCompactionFailed(_))),
+        "{failed:?}"
+    );
+    let images = store.into_slots().map(|slot| slot.inner);
+    let (store, _) = Store::open(images, policy(u64::MAX)).unwrap();
+    assert!(contents(&store).is_empty(), "the durable delete was lost");
 }
