@@ -62,6 +62,9 @@ pub async fn process_raw_packet<R: Ratchet, T: PlatformOps>(
     mut packet: BytesMut,
     group_turn: Option<crate::proto::group_lane::Turn>,
 ) -> Result<PrimaryProcessorResult, NetworkError> {
+    // Every handler that awaits is boxed: inline, the largest of their states set the size of
+    // this future, which each inbound frame allocates and moves (`session_inbound_frame`), though
+    // most frames are group packets, handled without awaiting.
     //return_if_none!(header_obfuscator.on_packet_received(&mut packet));
     crate::proto::seal_identity::bind_to_session(session.is_server, this_session_cid, &mut packet);
     let packet = HdpPacket::new_recv(packet, remote_peer, local_primary_port);
@@ -101,20 +104,29 @@ pub async fn process_raw_packet<R: Ratchet, T: PlatformOps>(
     ) {
         Some(packet) => match cmd_primary {
             packet_flags::cmd::primary::DO_REGISTER => {
-                super::register_packet::process_register(session, packet, remote_peer).await
+                Box::pin(super::register_packet::process_register(
+                    session,
+                    packet,
+                    remote_peer,
+                ))
+                .await
             }
 
             packet_flags::cmd::primary::DO_CONNECT => {
-                super::connect_packet::process_connect(session, packet, header_entropy_bank_vers)
-                    .await
-            }
-
-            packet_flags::cmd::primary::KEEP_ALIVE => {
-                super::keep_alive_packet::process_keep_alive(
+                Box::pin(super::connect_packet::process_connect(
                     session,
                     packet,
                     header_entropy_bank_vers,
-                )
+                ))
+                .await
+            }
+
+            packet_flags::cmd::primary::KEEP_ALIVE => {
+                Box::pin(super::keep_alive_packet::process_keep_alive(
+                    session,
+                    packet,
+                    header_entropy_bank_vers,
+                ))
                 .await
             }
 
@@ -128,41 +140,41 @@ pub async fn process_raw_packet<R: Ratchet, T: PlatformOps>(
             }
 
             packet_flags::cmd::primary::DO_DISCONNECT => {
-                super::disconnect_packet::process_disconnect(
+                Box::pin(super::disconnect_packet::process_disconnect(
                     session,
                     packet,
                     header_entropy_bank_vers,
-                )
+                ))
                 .await
             }
 
             packet_flags::cmd::primary::DO_DEREGISTER => {
-                super::deregister_packet::process_deregister(
+                Box::pin(super::deregister_packet::process_deregister(
                     session,
                     packet,
                     header_entropy_bank_vers,
-                )
+                ))
                 .await
             }
 
             packet_flags::cmd::primary::DO_PRE_CONNECT => {
-                super::preconnect_packet::process_preconnect(
+                Box::pin(super::preconnect_packet::process_preconnect(
                     session,
                     packet,
                     header_entropy_bank_vers,
-                )
+                ))
                 .await
             }
 
             packet_flags::cmd::primary::PEER_CMD => {
-                peer_cmd_packet::process_peer_cmd(
+                Box::pin(peer_cmd_packet::process_peer_cmd(
                     session,
                     cmd_aux,
                     packet,
                     header_entropy_bank_vers,
                     endpoint_cid_info,
                     group_turn,
-                )
+                ))
                 .await
             }
 
