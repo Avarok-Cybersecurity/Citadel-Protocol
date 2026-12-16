@@ -537,7 +537,7 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                             );
                             session.send_to_primary_stream(None, success_ack)?;
 
-                            session.send_to_kernel(NodeResult::ConnectSuccess(ConnectSuccess {
+                            let connect_success = NodeResult::ConnectSuccess(ConnectSuccess {
                                 ticket: kernel_ticket,
                                 session_cid: cid,
                                 device,
@@ -552,7 +552,7 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                 path_policy: payload.path_policy,
                                 resume,
                                 resume_max_lifetime_s,
-                            }))?;
+                            });
                             // A recovery session leaves the account's local peer list alone: the
                             // server sends it none.
                             let full = inner_state!(session.state_container).connect_state.pq.scope
@@ -560,24 +560,36 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                             //finally, if there are any mailbox items, send them to the kernel for processing
                             // Mail repeated because the server never saw this node confirm an
                             // earlier login is not handed over twice (`mail_delivered`).
+                            let mut mail = None;
                             if let Some(MailboxTransfer::Signals(signals)) = payload.mailbox {
                                 let fresh = session
                                     .hypernode_peer_layer
                                     .mail_delivered
                                     .lock()
                                     .first_time(cid, signals);
-                                if !fresh.is_empty() {
-                                    session.send_to_kernel(NodeResult::MailboxDelivery(
-                                        MailboxDelivery {
-                                            session_cid: cid,
-                                            ticket_opt: None,
-                                            items: MailboxTransfer::from(fresh),
-                                        },
-                                    ))?;
-                                }
+                                mail = (!fresh.is_empty()).then(|| {
+                                    NodeResult::MailboxDelivery(MailboxDelivery {
+                                        session_cid: cid,
+                                        ticket_opt: None,
+                                        items: MailboxTransfer::from(fresh),
+                                    })
+                                });
                             }
+                            let reporter = session.clone();
                             // TODO: Clean this up to prevent multiple saves
                             async move {
+                                // The login is reported once the peers it brought are in the
+                                // account: a caller that connects to one straight after the login
+                                // must find it, however slow the store (a browser's IndexedDB).
+                                if full {
+                                    persistence_handler
+                                        .synchronize_hyperlan_peer_list_as_client(&cnac, peers)
+                                        .await?;
+                                }
+                                reporter.send_to_kernel(connect_success)?;
+                                if let Some(mail) = mail {
+                                    reporter.send_to_kernel(mail)?;
+                                }
                                 if let Some(url) = web_endpoint {
                                     crate::proto::misc::server_endpoint_store::remember_advertised(
                                         &account_manager,
@@ -587,9 +599,6 @@ pub async fn process_connect<R: Ratchet, T: PlatformOps>(
                                     .await;
                                 }
                                 if full {
-                                    persistence_handler
-                                        .synchronize_hyperlan_peer_list_as_client(&cnac, peers)
-                                        .await?;
                                     post_login_object
                                         .setup_client_rtdb(&cnac)
                                         .await
