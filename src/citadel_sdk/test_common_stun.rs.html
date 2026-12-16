@@ -1,0 +1,55 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `citadel_sdk/src/test_common_stun.rs`."><title>test_common_stun.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="citadel_sdk" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="icon" href="favicon.png"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">citadel_sdk/</div>test_common_stun.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-2"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! A loopback STUN responder for nodes under test and benches: a node identifies its NAT against
+<a href=#2 id=2 data-nosnippet>2</a>//! its STUN servers before it dials, and an unanswered server holds that for the identification
+<a href=#3 id=3 data-nosnippet>3</a>//! timeout (3 s), which a bench would then measure as connect time.
+<a href=#4 id=4 data-nosnippet>4</a>
+<a href=#5 id=5 data-nosnippet>5</a></span><span class="kw">use </span>citadel_io::tokio;
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>std::net::SocketAddr;
+<a href=#7 id=7 data-nosnippet>7</a>
+<a href=#8 id=8 data-nosnippet>8</a><span class="doccomment">/// Answers every STUN binding request with the sender's address (RFC 5389 §7.3).
+<a href=#9 id=9 data-nosnippet>9</a></span><span class="kw">pub async fn </span>answer_stun(socket: tokio::net::UdpSocket) {
+<a href=#10 id=10 data-nosnippet>10</a>    <span class="kw">let </span><span class="kw-2">mut </span>buf = [<span class="number">0u8</span>; <span class="number">1500</span>];
+<a href=#11 id=11 data-nosnippet>11</a>    <span class="kw">loop </span>{
+<a href=#12 id=12 data-nosnippet>12</a>        <span class="kw">let </span><span class="prelude-val">Ok</span>((len, from)) = socket.recv_from(<span class="kw-2">&amp;mut </span>buf).<span class="kw">await else </span>{
+<a href=#13 id=13 data-nosnippet>13</a>            <span class="kw">return</span>;
+<a href=#14 id=14 data-nosnippet>14</a>        };
+<a href=#15 id=15 data-nosnippet>15</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(response) = binding_success(<span class="kw-2">&amp;</span>buf[..len], from) {
+<a href=#16 id=16 data-nosnippet>16</a>            <span class="kw">let _ </span>= socket.send_to(<span class="kw-2">&amp;</span>response, from).<span class="kw">await</span>;
+<a href=#17 id=17 data-nosnippet>17</a>        }
+<a href=#18 id=18 data-nosnippet>18</a>    }
+<a href=#19 id=19 data-nosnippet>19</a>}
+<a href=#20 id=20 data-nosnippet>20</a>
+<a href=#21 id=21 data-nosnippet>21</a><span class="kw">const </span>MAGIC_COOKIE: u32 = <span class="number">0x2112_A442</span>;
+<a href=#22 id=22 data-nosnippet>22</a><span class="kw">const </span>BINDING_REQUEST: u16 = <span class="number">0x0001</span>;
+<a href=#23 id=23 data-nosnippet>23</a><span class="kw">const </span>BINDING_SUCCESS: u16 = <span class="number">0x0101</span>;
+<a href=#24 id=24 data-nosnippet>24</a><span class="kw">const </span>XOR_MAPPED_ADDRESS: u16 = <span class="number">0x0020</span>;
+<a href=#25 id=25 data-nosnippet>25</a>
+<a href=#26 id=26 data-nosnippet>26</a><span class="doccomment">/// The binding success response to `request`, carrying `from` as its XOR-MAPPED-ADDRESS, or
+<a href=#27 id=27 data-nosnippet>27</a>/// `None` when `request` is not a STUN binding request.
+<a href=#28 id=28 data-nosnippet>28</a></span><span class="kw">fn </span>binding_success(request: <span class="kw-2">&amp;</span>[u8], from: SocketAddr) -&gt; <span class="prelude-ty">Option</span>&lt;Vec&lt;u8&gt;&gt; {
+<a href=#29 id=29 data-nosnippet>29</a>    <span class="kw">let </span>header = request.get(..<span class="number">20</span>)<span class="question-mark">?</span>;
+<a href=#30 id=30 data-nosnippet>30</a>    <span class="kw">let </span>kind = u16::from_be_bytes([header[<span class="number">0</span>], header[<span class="number">1</span>]]);
+<a href=#31 id=31 data-nosnippet>31</a>    <span class="kw">let </span>cookie = u32::from_be_bytes([header[<span class="number">4</span>], header[<span class="number">5</span>], header[<span class="number">6</span>], header[<span class="number">7</span>]]);
+<a href=#32 id=32 data-nosnippet>32</a>    <span class="kw">if </span>kind != BINDING_REQUEST || cookie != MAGIC_COOKIE {
+<a href=#33 id=33 data-nosnippet>33</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#34 id=34 data-nosnippet>34</a>    }
+<a href=#35 id=35 data-nosnippet>35</a>    <span class="kw">let </span>transaction_id = <span class="kw-2">&amp;</span>header[<span class="number">8</span>..<span class="number">20</span>];
+<a href=#36 id=36 data-nosnippet>36</a>    <span class="kw">let </span>SocketAddr::V4(from) = from <span class="kw">else </span>{
+<a href=#37 id=37 data-nosnippet>37</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#38 id=38 data-nosnippet>38</a>    };
+<a href=#39 id=39 data-nosnippet>39</a>    <span class="kw">let </span>port = from.port() ^ (MAGIC_COOKIE &gt;&gt; <span class="number">16</span>) <span class="kw">as </span>u16;
+<a href=#40 id=40 data-nosnippet>40</a>    <span class="kw">let </span>address = u32::from(<span class="kw-2">*</span>from.ip()) ^ MAGIC_COOKIE;
+<a href=#41 id=41 data-nosnippet>41</a>    <span class="kw">let </span><span class="kw-2">mut </span>value = <span class="macro">vec!</span>[<span class="number">0u8</span>, <span class="number">0x01</span>];
+<a href=#42 id=42 data-nosnippet>42</a>    value.extend_from_slice(<span class="kw-2">&amp;</span>port.to_be_bytes());
+<a href=#43 id=43 data-nosnippet>43</a>    value.extend_from_slice(<span class="kw-2">&amp;</span>address.to_be_bytes());
+<a href=#44 id=44 data-nosnippet>44</a>
+<a href=#45 id=45 data-nosnippet>45</a>    <span class="kw">let </span><span class="kw-2">mut </span>response = Vec::with_capacity(<span class="number">32</span>);
+<a href=#46 id=46 data-nosnippet>46</a>    response.extend_from_slice(<span class="kw-2">&amp;</span>BINDING_SUCCESS.to_be_bytes());
+<a href=#47 id=47 data-nosnippet>47</a>    response.extend_from_slice(<span class="kw-2">&amp;</span>(<span class="number">4 </span>+ value.len() <span class="kw">as </span>u16).to_be_bytes());
+<a href=#48 id=48 data-nosnippet>48</a>    response.extend_from_slice(<span class="kw-2">&amp;</span>MAGIC_COOKIE.to_be_bytes());
+<a href=#49 id=49 data-nosnippet>49</a>    response.extend_from_slice(transaction_id);
+<a href=#50 id=50 data-nosnippet>50</a>    response.extend_from_slice(<span class="kw-2">&amp;</span>XOR_MAPPED_ADDRESS.to_be_bytes());
+<a href=#51 id=51 data-nosnippet>51</a>    response.extend_from_slice(<span class="kw-2">&amp;</span>(value.len() <span class="kw">as </span>u16).to_be_bytes());
+<a href=#52 id=52 data-nosnippet>52</a>    response.extend_from_slice(<span class="kw-2">&amp;</span>value);
+<a href=#53 id=53 data-nosnippet>53</a>    <span class="prelude-val">Some</span>(response)
+<a href=#54 id=54 data-nosnippet>54</a>}
+</code></pre></div></section></main></body></html>

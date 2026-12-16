@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEVICE_CERT_DOMAIN","DEVICE_KEY_LEN","DEVICE_REVOCATIONS_DOMAIN","FIRST_DEVICE","MAX_REVOKED_DEVICES"],"enum":["DeviceCertError"],"fn":["fresher","signed_in_as","verify_device_signature"],"struct":["DeviceCertificate","RevocationList"],"type":["DeviceId"]};
