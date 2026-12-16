@@ -13,8 +13,8 @@ use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
 use crate::proto::peer::group_cgka::join_queue::{HeldWelcome, QueuedKeyPackage};
 use crate::proto::peer::group_cgka::GroupCgkaState;
 use crate::proto::remote::Ticket;
+use crate::proto::sealable::Sealable;
 use crate::proto::state_container::StateContainerInner;
-use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_types::proto::MessageGroupKey;
 
@@ -26,7 +26,7 @@ pub(crate) struct Crafter<'a, R> {
 }
 
 impl<R: Ratchet> Crafter<'_, R> {
-    fn packet(&self, signal: &GroupBroadcast, ticket: Ticket) -> Result<BytesMut, NetworkError> {
+    fn packet(&self, signal: &GroupBroadcast, ticket: Ticket) -> Result<Sealable, NetworkError> {
         packet_crafter::peer_cmd::craft_group_message_packet(
             self.ratchet,
             signal,
@@ -43,7 +43,7 @@ impl<R: Ratchet> Crafter<'_, R> {
         &self,
         key: MessageGroupKey,
         held: HeldWelcome,
-    ) -> Result<Vec<BytesMut>, NetworkError> {
+    ) -> Result<Vec<Sealable>, NetworkError> {
         let target_cid = held.joiner_cid;
         let mut packets = Vec::with_capacity(2);
         if let Some(payload) = held.assignment {
@@ -77,7 +77,7 @@ impl<R: Ratchet> Crafter<'_, R> {
     ) -> Result<(), NetworkError> {
         for packet in self.welcome(key, held)? {
             to_primary_stream
-                .unbounded_send(packet)
+                .send_sealable(packet)
                 .map_err(|err| NetworkError::generic(err.to_string()))?;
         }
         Ok(())
@@ -89,7 +89,7 @@ impl<R: Ratchet> Crafter<'_, R> {
         epoch: u64,
         payload: Vec<u8>,
         ticket: Ticket,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let commit = GroupBroadcast::Commit {
             key,
             epoch,
@@ -104,7 +104,7 @@ impl<R: Ratchet> Crafter<'_, R> {
         &self,
         cgka: &mut GroupCgkaState,
         key: MessageGroupKey,
-    ) -> Result<Vec<BytesMut>, NetworkError> {
+    ) -> Result<Vec<Sealable>, NetworkError> {
         while let Some(next) = cgka.joins.next() {
             match cgka.add_member(&next.key_package) {
                 Ok((welcome, commit, epoch, assignment)) => {
@@ -129,7 +129,7 @@ impl<R: Ratchet> Crafter<'_, R> {
 fn send_all<R: Ratchet, T: PlatformOps>(
     session: &CitadelSession<R, T>,
     ticket: Ticket,
-    packets: Vec<BytesMut>,
+    packets: Vec<Sealable>,
 ) -> Result<(), NetworkError> {
     for packet in packets {
         session.send_to_primary_stream(Some(ticket), packet)?;

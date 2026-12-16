@@ -216,7 +216,7 @@ impl<R: Ratchet> StateContainerInner<R> {
                     metadata_orig.transfer_type.clone(),
                 );
 
-                if let Err(err) = preferred_primary_stream.unbounded_send(file_header_ack) {
+                if let Err(err) = preferred_primary_stream.send_sealable(file_header_ack) {
                     log::error!(target: "citadel", "Unable to send file_header_ack rebound signal; aborting: {err:?}");
                     return;
                 }
@@ -345,7 +345,7 @@ impl<R: Ratchet> StateContainerInner<R> {
                             timestamp,
                             metadata_orig.transfer_type.clone(),
                         );
-                        let _ = preferred_primary_stream.unbounded_send(err_packet);
+                        let _ = preferred_primary_stream.send_sealable(err_packet);
                     }
                 }
             };

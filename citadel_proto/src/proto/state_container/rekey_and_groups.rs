@@ -268,7 +268,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             crate::test_hooks::group_message_written(*sender);
         }
         to_primary_stream
-            .unbounded_send(packet)
+            .send_sealable(packet)
             .map_err(|err| NetworkError::generic(err.to_string()))?;
 
         // Owner-side membership removal: a Kick also re-keys the group (post-compromise security), so
@@ -308,7 +308,7 @@ impl<R: Ratchet> StateContainerInner<R> {
                         security_level,
                     )?;
                     to_primary_stream
-                        .unbounded_send(commit_packet)
+                        .send_sealable(commit_packet)
                         .map_err(|err| NetworkError::generic(err.to_string()))?;
                 }
             }

@@ -10,6 +10,7 @@ use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::RegisterFailure;
 use crate::proto::pq_sign_in::enrol;
 use crate::proto::pq_sign_in::recover::{client, server};
+use crate::proto::sealable::Sealable;
 use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 
@@ -33,7 +34,7 @@ pub(super) fn begin_new_device<R: Ratchet, T: PlatformOps>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<Option<(BytesMut, u8)>, NetworkError> {
+) -> Result<Option<(Sealable, u8)>, NetworkError> {
     let (level, ticket) = (security_level, ticket);
     let args = (ratchet, stage1_payload, algorithm, timestamp);
     let recover = client::begin(session, args.0, args.1, args.2, args.3, level, ticket)?;

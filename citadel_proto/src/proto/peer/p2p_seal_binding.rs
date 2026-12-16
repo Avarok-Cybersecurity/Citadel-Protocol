@@ -97,8 +97,10 @@ pub(crate) mod tests {
             v_conn_type: ClientConnectionType::Server { session_cid: ALICE },
             response: None,
         };
-        let mut packet =
-            craft_peer_signal(&alice, signal, Ticket(1), 0, SecurityLevel::Standard).unwrap();
+        let mut packet = craft_peer_signal(&alice, signal, Ticket(1), 0, SecurityLevel::Standard)
+            .unwrap()
+            .seal()
+            .unwrap();
         let header = packet.split_to(crate::constants::HDP_HEADER_BYTE_LEN);
         validate_custom(&bob, &header, packet).is_some()
     }

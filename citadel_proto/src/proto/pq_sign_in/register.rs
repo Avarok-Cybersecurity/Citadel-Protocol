@@ -7,7 +7,7 @@ use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet::packet_flags;
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::endpoint_crypto_container::PeerSessionCrypto;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_user::account_manager::AccountManager;
@@ -40,7 +40,7 @@ pub(crate) fn begin<R: Ratchet, T: PlatformOps>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<Option<BytesMut>, NetworkError> {
+) -> Result<Option<Sealable>, NetworkError> {
     let mut state = inner_mut_state!(session.state_container);
     let Some(password) = state.register_state.pq.password.take() else {
         return Ok(None);

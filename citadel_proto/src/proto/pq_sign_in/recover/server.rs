@@ -10,7 +10,7 @@ use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet::packet_flags;
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::prelude::Toolset;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
@@ -33,7 +33,7 @@ pub(crate) async fn on_start<R: Ratchet, T: PlatformOps>(
     algorithm: u8,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<BytesMut, NetworkError> {
+) -> Result<Sealable, NetworkError> {
     let start: RecoverStart = packets::read(payload)?;
     let username = start.login.username.clone();
     let cid = ratchet.get_cid();
@@ -108,7 +108,7 @@ pub(crate) async fn on_proof<R: Ratchet, T: PlatformOps>(
     algorithm: u8,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<BytesMut, NetworkError> {
+) -> Result<Sealable, NetworkError> {
     let ServerRecover { pending, username } = inner_mut_state!(session.state_container)
         .register_state
         .pq

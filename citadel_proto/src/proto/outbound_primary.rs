@@ -3,11 +3,13 @@
 //! queues: file payload waits in its own, which the writer takes from only when nothing else
 //! waits, so a message or an acknowledgement never queues behind a file (see [`Class`]).
 
+use crate::error::NetworkError;
 use crate::proto::outbound_budget::{Class, OutboundBudget, STREAM_FLOW_WINDOW_BYTES};
 use crate::proto::outbound_sender::{
     unbounded, OutboundPacket, SendError, UnboundedReceiver, UnboundedSender,
 };
 use crate::proto::outbound_total::OutboundTotal;
+use crate::proto::sealable::Sealable;
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio_stream::wrappers::UnboundedReceiverStream;
 use futures::task::{Context, Poll};
@@ -22,6 +24,9 @@ pub struct OutboundPrimaryStreamSender {
     control: UnboundedSender<OutboundPacket>,
     bulk: Option<UnboundedSender<OutboundPacket>>,
     budget: Option<Arc<OutboundBudget>>,
+    /// Held while a packet is sealed and queued, so packets are queued in the order their
+    /// anti-replay numbers were drawn (see [`Sealable`]).
+    order: Arc<citadel_io::Mutex<()>>,
 }
 
 impl OutboundPrimaryStreamSender {
@@ -31,6 +36,22 @@ impl OutboundPrimaryStreamSender {
         self.control.0.is_closed()
     }
 
+    /// Seals `packet` and queues it in one critical section: no packet sealed after it can be
+    /// queued before it (see [`Sealable`]). A packet already sealed is queued as it is.
+    pub(crate) fn send_sealable(&self, packet: Sealable) -> Result<(), NetworkError> {
+        let closed = |_| citadel_io::error!(citadel_io::ErrorCode::SessionPrimaryStreamClosed);
+        if !packet.draws_a_number() {
+            return self.unbounded_send(packet.seal()?).map_err(closed);
+        }
+        let _order = self.order.lock();
+        let packet = packet.seal()?;
+        #[cfg(test)]
+        crate::proto::seal_order_hook::after_seal();
+        self.unbounded_send(packet).map_err(closed)
+    }
+
+    /// Queues a packet sealed elsewhere: one this node relays, or one sealed under no key. A
+    /// packet this node seals goes through [`Self::send_sealable`].
     #[inline]
     pub fn unbounded_send(&self, item: bytes::BytesMut) -> Result<(), SendError<OutboundPacket>> {
         self.send(OutboundPacket::Contiguous(item), Class::Control)
@@ -49,14 +70,16 @@ impl OutboundPrimaryStreamSender {
     /// may act on it at once, from another thread. Not run for a stream whose writer is gone.
     pub(crate) fn send_once_settled<T>(
         &self,
-        packet: BytesMut,
+        packet: Sealable,
         settle: impl FnOnce() -> T,
-    ) -> Result<T, SendError<OutboundPacket>> {
+    ) -> Result<T, NetworkError> {
         if self.is_closed() {
-            return Err(SendError(OutboundPacket::Contiguous(packet)));
+            return Err(citadel_io::error!(
+                citadel_io::ErrorCode::SessionPrimaryStreamClosed
+            ));
         }
         let settled = settle();
-        self.unbounded_send(packet)?;
+        self.send_sealable(packet)?;
         Ok(settled)
     }
 
@@ -86,10 +109,11 @@ impl OutboundPrimaryStreamSender {
     /// ends once it has replied awaits this before it reads as ending: from then on its tasks
     /// may stop and drop the writer with the reply still queued. Resolves early when the writer
     /// is gone, since nothing queued would leave then.
-    pub async fn send_and_flush(&self, packet: BytesMut) -> Result<(), SendError<OutboundPacket>> {
+    pub(crate) async fn send_and_flush(&self, packet: Sealable) -> Result<(), NetworkError> {
         let (ack_tx, ack_rx) = citadel_io::tokio::sync::oneshot::channel();
-        self.unbounded_send(packet)?;
-        self.send_flush(ack_tx)?;
+        self.send_sealable(packet)?;
+        self.send_flush(ack_tx)
+            .map_err(|_| citadel_io::error!(citadel_io::ErrorCode::SessionPrimaryStreamClosed))?;
         // Err: the writer dropped the barrier unflushed, so its stream has ended.
         let _ = ack_rx.await;
         Ok(())
@@ -143,6 +167,7 @@ impl From<UnboundedSender<OutboundPacket>> for OutboundPrimaryStreamSender {
             control: inner,
             bulk: None,
             budget: None,
+            order: Arc::default(),
         }
     }
 }
@@ -174,6 +199,7 @@ pub(crate) fn windowed_primary_channel(
             control,
             bulk: Some(bulk),
             budget: Some(budget.clone()),
+            order: Arc::default(),
         },
         OutboundPrimaryStreamReceiver(BudgetedReceiver {
             control: UnboundedReceiverStream::new(control_rx),

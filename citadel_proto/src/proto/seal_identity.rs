@@ -69,7 +69,10 @@ mod tests {
             },
             response: None,
         };
-        craft_peer_signal(client, signal, Ticket(1), 0, SecurityLevel::Standard).unwrap()
+        craft_peer_signal(client, signal, Ticket(1), 0, SecurityLevel::Standard)
+            .unwrap()
+            .seal()
+            .unwrap()
     }
 
     /// What the server does with a packet: bind it to the session, then open it.

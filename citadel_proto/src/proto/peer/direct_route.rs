@@ -9,7 +9,7 @@
 use crate::functional::IfEqConditional;
 use crate::proto::peer::direct_journal::{DirectJournal, JournaledMessage};
 use crate::proto::peer::p2p_conn_handler::DirectP2PRemote;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 
 /// Attaches `provisional` into `slot` unless the tie-breaker keeps the existing route. Returns
 /// whether `provisional` is now the route.
@@ -21,7 +21,7 @@ pub(crate) fn attach(
     implcid: u64,
     peer_cid: u64,
     journal: &mut DirectJournal,
-    reseal: impl Fn(&JournaledMessage) -> Option<BytesMut>,
+    reseal: impl Fn(&JournaledMessage) -> Option<Sealable>,
 ) -> bool {
     log::trace!(target: "citadel", "UPGRADING {} conn type", provisional.from_listener.if_eq(true, "listener").if_false("client"));
 

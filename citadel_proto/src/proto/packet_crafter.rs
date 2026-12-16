@@ -48,9 +48,9 @@ use crate::error::NetworkError;
 use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 use crate::proto::peer::direct_journal::{DirectJournal, JournaledMessage};
 use crate::proto::remote::Ticket;
+use crate::proto::sealable::Sealable;
 use crate::proto::session::UserMessage;
 use crate::proto::state_container::VirtualTargetType;
-use bytes::BytesMut;
 use citadel_crypt::messaging::MessengerLayerOrderedMessage;
 use citadel_crypt::ratchets::ratchet_manager::RatchetMessage;
 use citadel_crypt::ratchets::Ratchet;
@@ -157,23 +157,18 @@ impl<R: Ratchet> ObjectTransmitter<R> {
                     group_id,
                     JournaledMessage::new(plaintext.clone(), security_level),
                 );
-                group::seal(&this.ratchet, security_level, plaintext)?
+                group::seal(&this.ratchet, security_level, plaintext)
             }
-            None => this.generate_group_header(virtual_target_type)?,
+            None => this.generate_group_header(virtual_target_type),
         };
-        #[cfg(test)]
-        crate::proto::seal_order_hook::after_seal();
         this.to_primary_stream
-            .unbounded_send(header)
+            .send_sealable(header)
             .map_err(|err| error!(ErrorCode::GroupHeaderTransmitFailed, format!("{err:?}")))
     }
 
     /// Generates the group header for this set using the pre-allocated slab. Since the group header is always sent through the primary port,
     /// and the wave ports are what receive the packet stream, this should be ran BEFORE streaming self
-    pub fn generate_group_header(
-        &mut self,
-        virtual_target: VirtualTargetType,
-    ) -> Result<BytesMut, NetworkError> {
+    pub fn generate_group_header(&mut self, virtual_target: VirtualTargetType) -> Sealable {
         group::craft_group_header_packet(self, virtual_target)
     }
 
@@ -212,6 +207,7 @@ impl<R: Ratchet> ObjectTransmitter<R> {
 
 pub(crate) mod group {
     use crate::error::NetworkError;
+    use crate::proto::sealable::Sealable;
     use bytes::{BufMut, BytesMut};
     use zerocopy::{I64, U128, U32, U64};
 
@@ -234,20 +230,19 @@ pub(crate) mod group {
     pub(super) fn craft_group_header_packet<R: Ratchet>(
         processor: &mut ObjectTransmitter<R>,
         virtual_target: VirtualTargetType,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Sealable {
         let security_level = processor.security_level;
         let packet = craft_group_header_plaintext(processor, virtual_target);
         seal(&processor.ratchet, security_level, packet)
     }
 
-    /// AEAD-protects a crafted, not yet protected group header in place.
+    /// A crafted group header, to be AEAD-protected where it is queued.
     pub(crate) fn seal<R: Ratchet>(
         ratchet: &R,
         security_level: SecurityLevel,
-        mut packet: BytesMut,
-    ) -> Result<BytesMut, NetworkError> {
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        packet: BytesMut,
+    ) -> Sealable {
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Seals a journaled (unprotected) group header again for a re-send: under `ratchet` (the
@@ -258,7 +253,7 @@ pub(crate) mod group {
         timestamp: i64,
         security_level: SecurityLevel,
         plaintext: &BytesMut,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let mut packet = plaintext.clone();
         {
             let mut header =
@@ -267,7 +262,7 @@ pub(crate) mod group {
             header.entropy_bank_version = U32::new(ratchet.version());
             header.timestamp = I64::new(timestamp);
         }
-        seal(ratchet, security_level, packet)
+        Ok(seal(ratchet, security_level, packet))
     }
 
     /// The HDP header and serialized group header, before AEAD protection.
@@ -334,7 +329,7 @@ pub(crate) mod group {
         fast_msg: bool,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::GROUP_PACKET,
@@ -365,10 +360,7 @@ pub(crate) mod group {
 
         header_ack.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a wave payload packet for a given group transmitter and virtual target
@@ -415,7 +407,7 @@ pub(crate) mod group {
         timestamp: i64,
         range: Option<RangeInclusive<u32>>,
         security_level: SecurityLevel,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::GROUP_PACKET,
@@ -440,16 +432,14 @@ pub(crate) mod group {
         header.inscribe_into(&mut packet);
         wave_ack.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 }
 
 pub(crate) mod do_connect {
-    use bytes::BytesMut;
+    use crate::proto::sealable::Sealable;
     use zerocopy::{I64, U128, U32, U64};
 
-    use crate::constants::HDP_HEADER_BYTE_LEN;
     use crate::error::NetworkError;
     use crate::prelude::Ticket;
     use crate::proto::packet::{packet_flags, HdpHeader};
@@ -489,7 +479,7 @@ pub(crate) mod do_connect {
         resume_token: Option<ResumeToken>,
         pq_proof: Option<citadel_user::auth::pq::messages::LoginProof>,
         resume_request: Option<citadel_user::auth::pq::resume::ResumeRequest>,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_CONNECT,
@@ -524,8 +514,7 @@ pub(crate) mod do_connect {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a do-connect final status packet for a given mailbox transfer, peers, and post-login object
@@ -590,7 +579,7 @@ pub(crate) mod do_connect {
         admission_challenge: Option<AdmissionChallenge>,
         path_policy: Option<citadel_types::proto::PathPolicy>,
         detail: FinalStatusDetail,
-    ) -> BytesMut {
+    ) -> Sealable {
         let payload = DoConnectFinalStatusPacket {
             mailbox,
             peers,
@@ -635,11 +624,7 @@ pub(crate) mod do_connect {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a do-connect success acknowledgement packet for a given timestamp and security level
@@ -649,7 +634,7 @@ pub(crate) mod do_connect {
         timestamp: i64,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_CONNECT,
@@ -669,18 +654,13 @@ pub(crate) mod do_connect {
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 }
 
 pub(crate) mod keep_alive {
-    use crate::constants::HDP_HEADER_BYTE_LEN;
     use crate::proto::packet::{packet_flags, HdpHeader};
-    use bytes::BytesMut;
+    use crate::proto::sealable::Sealable;
     use citadel_crypt::ratchets::Ratchet;
     use citadel_types::crypto::SecurityLevel;
     use zerocopy::{I64, U128, U32, U64};
@@ -690,7 +670,7 @@ pub(crate) mod keep_alive {
         ratchet: &R,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         craft_keep_alive_packet_with(ratchet, timestamp, security_level, 0, 0)
     }
 
@@ -702,7 +682,7 @@ pub(crate) mod keep_alive {
         security_level: SecurityLevel,
         cmd_aux: u8,
         context_info: u128,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::KEEP_ALIVE,
@@ -721,15 +701,13 @@ pub(crate) mod keep_alive {
         let mut packet =
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 }
 
 pub(crate) mod do_register {
     use crate::error::NetworkError;
+    use crate::proto::sealable::Sealable;
     use bytes::{BufMut, BytesMut};
     use zerocopy::{I64, U128, U32, U64};
 
@@ -841,7 +819,7 @@ pub(crate) mod do_register {
         pq: Option<citadel_user::auth::pq::messages::RegFinish>,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_REGISTER,
@@ -869,9 +847,7 @@ pub(crate) mod do_register {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a do-register success packet for a given success message and timestamp
@@ -882,7 +858,7 @@ pub(crate) mod do_register {
         success_message: T,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> BytesMut {
+    ) -> Sealable {
         let success_message = success_message.as_ref();
         let success_message_len = success_message.len();
         let header = HdpHeader {
@@ -908,11 +884,7 @@ pub(crate) mod do_register {
         header.inscribe_into(&mut packet);
         packet.put(success_message);
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a do-register failure packet for a given error message and proposed CID
@@ -922,7 +894,7 @@ pub(crate) mod do_register {
         error_message: T,
         proposed_cid: u64,
         ticket: Ticket,
-    ) -> BytesMut {
+    ) -> Sealable {
         let error_message = error_message.as_ref();
 
         let header = HdpHeader {
@@ -944,15 +916,14 @@ pub(crate) mod do_register {
         header.inscribe_into(&mut packet);
         packet.put(error_message);
 
-        packet
+        Sealable::ready(packet)
     }
 }
 
 pub(crate) mod do_disconnect {
-    use bytes::BytesMut;
+    use crate::proto::sealable::Sealable;
     use zerocopy::{I64, U128, U32, U64};
 
-    use crate::constants::HDP_HEADER_BYTE_LEN;
     use crate::proto::packet::{packet_flags, HdpHeader};
     use crate::proto::remote::Ticket;
     use citadel_crypt::ratchets::Ratchet;
@@ -965,7 +936,7 @@ pub(crate) mod do_disconnect {
         ticket: Ticket,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_DISCONNECT,
@@ -984,11 +955,7 @@ pub(crate) mod do_disconnect {
         let mut packet =
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a do-disconnect final packet for a given ticket, timestamp, and security level
@@ -998,7 +965,7 @@ pub(crate) mod do_disconnect {
         ticket: Ticket,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_DISCONNECT,
@@ -1018,17 +985,13 @@ pub(crate) mod do_disconnect {
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 }
 
 pub(crate) mod do_deregister {
-    use crate::constants::HDP_HEADER_BYTE_LEN;
     use crate::proto::packet::{packet_flags, HdpHeader};
-    use bytes::BytesMut;
+    use crate::proto::sealable::Sealable;
     use citadel_crypt::ratchets::Ratchet;
     use citadel_types::crypto::SecurityLevel;
     use zerocopy::{I64, U128, U32, U64};
@@ -1038,7 +1001,7 @@ pub(crate) mod do_deregister {
         ratchet: &R,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_DEREGISTER,
@@ -1058,11 +1021,7 @@ pub(crate) mod do_deregister {
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a do-deregister final packet for a given success flag, timestamp, and security level
@@ -1072,7 +1031,7 @@ pub(crate) mod do_deregister {
         success: bool,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let cmd_aux = if success {
             packet_flags::cmd::aux::do_deregister::SUCCESS
         } else {
@@ -1098,14 +1057,12 @@ pub(crate) mod do_deregister {
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 }
 
 pub(crate) mod pre_connect {
+    use crate::proto::sealable::Sealable;
     use bytes::{BufMut, BytesMut};
     use zerocopy::{I64, U128, U32, U64};
 
@@ -1154,7 +1111,7 @@ pub(crate) mod pre_connect {
         peer_only_connect_protocol: ConnectProtocol,
         connect_mode: ConnectMode,
         ticket: Ticket,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_PRE_CONNECT,
@@ -1187,10 +1144,7 @@ pub(crate) mod pre_connect {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        static_aux_hr
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-        packet
+        Sealable::new(static_aux_hr, security_level, packet)
     }
 
     /// Crafts a pre-connect SYN acknowledgement packet for a given transfer, NAT type, timestamp, and security level
@@ -1208,7 +1162,7 @@ pub(crate) mod pre_connect {
         timestamp: i64,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_PRE_CONNECT,
@@ -1233,11 +1187,7 @@ pub(crate) mod pre_connect {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        static_aux_hr
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(static_aux_hr, security_level, packet)
     }
 
     /// Crafts a pre-connect stage 0 packet for a given node type, timestamp, and security level
@@ -1253,7 +1203,7 @@ pub(crate) mod pre_connect {
         node_type: NodeType,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_PRE_CONNECT,
@@ -1278,9 +1228,7 @@ pub(crate) mod pre_connect {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a pre-connect final packet for a given success flag, TCP-only flag, timestamp, and security level
@@ -1291,7 +1239,7 @@ pub(crate) mod pre_connect {
         timestamp: i64,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let cmd_aux = if success {
             packet_flags::cmd::aux::do_preconnect::SUCCESS
         } else {
@@ -1323,8 +1271,7 @@ pub(crate) mod pre_connect {
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a pre-connect begin connect packet for a given timestamp and security level
@@ -1333,7 +1280,7 @@ pub(crate) mod pre_connect {
         timestamp: i64,
         security_level: SecurityLevel,
         ticket: Ticket,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_PRE_CONNECT,
@@ -1352,12 +1299,11 @@ pub(crate) mod pre_connect {
         let mut packet =
             crate::proto::packet::packet_sizes::sealed_packet_buffer(ratchet, security_level, 0);
         header.inscribe_into(&mut packet);
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a pre-connect halt packet for a given previous header and fail reason
-    pub fn craft_halt<T: AsRef<[u8]>>(prev_header: &HdpHeader, fail_reason: T) -> BytesMut {
+    pub fn craft_halt<T: AsRef<[u8]>>(prev_header: &HdpHeader, fail_reason: T) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::DO_PRE_CONNECT,
@@ -1378,18 +1324,17 @@ pub(crate) mod pre_connect {
         header.inscribe_into(&mut packet);
         packet.put(fail_reason);
 
-        packet
+        Sealable::ready(packet)
     }
 }
 
 pub(crate) mod peer_cmd {
-    use crate::constants::HDP_HEADER_BYTE_LEN;
     use crate::error::NetworkError;
     use crate::proto::packet::{packet_flags, HdpHeader};
     use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
     use crate::proto::peer::peer_layer::ChannelPacket;
     use crate::proto::remote::Ticket;
-    use bytes::BytesMut;
+    use crate::proto::sealable::Sealable;
     use citadel_crypt::ratchets::Ratchet;
     use citadel_types::crypto::SecurityLevel;
     use citadel_user::serialization::SyncIO;
@@ -1428,7 +1373,7 @@ pub(crate) mod peer_cmd {
         ticket: Ticket,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let security_level: SecurityLevel = signal_level(ratchet, security_level);
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
@@ -1454,9 +1399,7 @@ pub(crate) mod peer_cmd {
         header.inscribe_into(&mut packet);
         peer_command.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a peer signal endpoint packet for a given peer command, ticket, timestamp, target CID, and security level
@@ -1468,7 +1411,7 @@ pub(crate) mod peer_cmd {
         timestamp: i64,
         target_cid: u64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let security_level: SecurityLevel = signal_level(ratchet, security_level);
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
@@ -1494,11 +1437,7 @@ pub(crate) mod peer_cmd {
         header.inscribe_into(&mut packet);
         peer_command.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a channel packet for a given payload, ticket, proxy target CID, timestamp, and security level
@@ -1510,7 +1449,7 @@ pub(crate) mod peer_cmd {
         proxy_target_cid: u64,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::PEER_CMD,
@@ -1535,11 +1474,7 @@ pub(crate) mod peer_cmd {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a group message packet for a given payload, ticket, proxy target CID, timestamp, and security level
@@ -1551,7 +1486,7 @@ pub(crate) mod peer_cmd {
         proxy_target_cid: u64,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header =
             group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
         let serialized_len = payload.serialized_size().unwrap();
@@ -1564,8 +1499,7 @@ pub(crate) mod peer_cmd {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// [`craft_group_message_packet`] for a broadcast already serialized: a fan-out serializes it
@@ -1577,7 +1511,7 @@ pub(crate) mod peer_cmd {
         proxy_target_cid: u64,
         timestamp: i64,
         security_level: SecurityLevel,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header =
             group_message_header(ratchet, ticket, proxy_target_cid, timestamp, security_level);
         let mut packet = crate::proto::packet::packet_sizes::sealed_packet_buffer(
@@ -1588,8 +1522,7 @@ pub(crate) mod peer_cmd {
         header.inscribe_into(&mut packet);
         packet.extend_from_slice(serialized);
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     fn group_message_header<R: Ratchet>(
@@ -1617,12 +1550,11 @@ pub(crate) mod peer_cmd {
 }
 
 pub(crate) mod file {
-    use crate::constants::HDP_HEADER_BYTE_LEN;
     use crate::error::NetworkError;
     use crate::proto::packet_processor::includes::{packet_flags, HdpHeader};
     use crate::proto::remote::Ticket;
+    use crate::proto::sealable::Sealable;
     use crate::proto::state_container::VirtualTargetType;
-    use bytes::BytesMut;
     use citadel_crypt::ratchets::Ratchet;
     use citadel_types::crypto::SecurityLevel;
     use citadel_types::prelude::TransferType;
@@ -1647,7 +1579,7 @@ pub(crate) mod file {
         timestamp: i64,
         error_message: String,
         object_id: ObjectId,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1676,9 +1608,7 @@ pub(crate) mod file {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a file header packet for a given file metadata, virtual target, local encryption level, group start, ticket, security level, timestamp, and transfer type
@@ -1699,7 +1629,7 @@ pub(crate) mod file {
         file_metadata: VirtualObjectMetadata,
         timestamp: i64,
         local_encryption_level: Option<SecurityLevel>,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1729,9 +1659,7 @@ pub(crate) mod file {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a file header acknowledgement packet for a given success flag, object ID, target CID, ticket, security level, virtual target, timestamp, and transfer type
@@ -1754,7 +1682,7 @@ pub(crate) mod file {
         virtual_target: VirtualTargetType,
         timestamp: i64,
         transfer_type: TransferType,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1785,11 +1713,7 @@ pub(crate) mod file {
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
 
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a ReVFSPull packet for a given virtual path, delete on pull flag, security level, ticket, timestamp, and target CID
@@ -1808,7 +1732,7 @@ pub(crate) mod file {
         target_cid: u64,
         virtual_path: PathBuf,
         delete_on_pull: bool,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1837,9 +1761,7 @@ pub(crate) mod file {
         );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a ReVFSDelete packet for a given virtual path, ticket, timestamp, and target CID
@@ -1855,7 +1777,7 @@ pub(crate) mod file {
         timestamp: i64,
         target_cid: u64,
         virtual_path: PathBuf,
-    ) -> Result<BytesMut, NetworkError> {
+    ) -> Result<Sealable, NetworkError> {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1880,9 +1802,7 @@ pub(crate) mod file {
         );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
-        ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-
-        Ok(packet)
+        Ok(Sealable::new(ratchet, security_level, packet))
     }
 
     /// Crafts a ReVFSAck packet for a given success flag, error message, ticket, timestamp, and target CID
@@ -1899,7 +1819,7 @@ pub(crate) mod file {
         timestamp: i64,
         target_cid: u64,
         error_msg: Option<String>,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1925,11 +1845,7 @@ pub(crate) mod file {
         );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 
     /// Crafts a ReVFSPullAck packet for a given payload, ticket, timestamp, and target CID
@@ -1946,7 +1862,7 @@ pub(crate) mod file {
         timestamp: i64,
         target_cid: u64,
         payload: ReVFSPullAckPacket,
-    ) -> BytesMut {
+    ) -> Sealable {
         let header = HdpHeader {
             protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
             cmd_primary: packet_flags::cmd::primary::FILE,
@@ -1969,11 +1885,7 @@ pub(crate) mod file {
         );
         header.inscribe_into(&mut packet);
         payload.serialize_into_buf(&mut packet).unwrap();
-        ratchet
-            .protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)
-            .unwrap();
-
-        packet
+        Sealable::new(ratchet, security_level, packet)
     }
 }
 

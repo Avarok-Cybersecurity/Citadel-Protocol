@@ -3,11 +3,14 @@
 
 use crate::proto::outbound_primary::*;
 use crate::proto::outbound_sender::OutboundPacket;
+use crate::proto::sealable::Sealable;
 use bytes::BytesMut;
 use futures::{FutureExt, StreamExt};
 
-fn reply() -> BytesMut {
-    BytesMut::from(&b"final reply"[..])
+const REPLY: &[u8] = b"final reply";
+
+fn reply() -> Sealable {
+    Sealable::ready(BytesMut::from(REPLY))
 }
 
 #[citadel_io::tokio::test]
@@ -37,7 +40,7 @@ async fn a_reply_counts_as_sent_only_once_the_writer_has_flushed_it() {
     let Some(OutboundPacket::Contiguous(packet)) = rx.0.next().await else {
         panic!("the reply was not queued first");
     };
-    assert_eq!(&packet[..], &reply()[..]);
+    assert_eq!(&packet[..], REPLY);
     assert!((&mut sent).now_or_never().is_none(), "taken is not flushed");
 
     let Some(OutboundPacket::Flush(ack)) = rx.0.next().await else {
@@ -82,11 +85,11 @@ async fn a_message_queued_behind_file_payload_is_written_first() {
         let (header, payload) = file_payload(500);
         tx.send_file_payload(header, payload).unwrap();
     }
-    tx.unbounded_send(reply()).unwrap();
+    tx.send_sealable(reply()).unwrap();
     let Some(OutboundPacket::Contiguous(first)) = rx.0.next().await else {
         panic!("a file payload packet was written before the message queued after it");
     };
-    assert_eq!(&first[..], &reply()[..]);
+    assert_eq!(&first[..], REPLY);
     for _ in 0..3 {
         assert!(matches!(
             rx.0.next().await,

@@ -9,8 +9,8 @@
 
 use crate::error::NetworkError;
 use crate::proto::outbound_primary::OutboundPrimaryStreamSender;
+use crate::proto::sealable::Sealable;
 use crate::proto::send_with_error_logging;
-use bytes::BytesMut;
 use citadel_io::tokio::sync::mpsc;
 use citadel_io::{error, ErrorCode};
 use citadel_user::backend::ObjectGroups;
@@ -32,9 +32,9 @@ pub(crate) const MAX_GROUPS_AWAITING_BACKEND: usize = 4;
 enum Fed {
     Group {
         bytes: Vec<u8>,
-        then_ack: Option<BytesMut>,
+        then_ack: Option<Sealable>,
     },
-    Ack(BytesMut),
+    Ack(Sealable),
 }
 
 /// Where reassembly puts a transfer's groups and acks, in the order they must leave.
@@ -78,7 +78,7 @@ impl BackendFeed {
     pub(crate) fn group(
         &self,
         bytes: Vec<u8>,
-        then_ack: Option<BytesMut>,
+        then_ack: Option<Sealable>,
     ) -> Result<(), NetworkError> {
         if self.awaiting.fetch_add(1, Ordering::AcqRel) >= MAX_GROUPS_AWAITING_BACKEND {
             let _ = self.awaiting.fetch_sub(1, Ordering::AcqRel);
@@ -91,7 +91,7 @@ impl BackendFeed {
     }
 
     /// Queues an ack, to leave once every group queued before it is with the backend.
-    pub(crate) fn ack(&self, ack: BytesMut) -> Result<(), NetworkError> {
+    pub(crate) fn ack(&self, ack: Sealable) -> Result<(), NetworkError> {
         self.push(Fed::Ack(ack))
     }
 

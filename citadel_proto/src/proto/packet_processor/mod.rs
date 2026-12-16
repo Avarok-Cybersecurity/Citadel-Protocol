@@ -83,7 +83,6 @@
 use crate::proto::packet::HdpHeader;
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
 use crate::proto::state_container::VirtualConnectionType;
-use bytes::BytesMut;
 use std::fmt::Formatter;
 
 pub mod includes {
@@ -125,19 +124,20 @@ pub mod udp_packet;
 //
 pub mod hole_punch;
 
+use crate::proto::sealable::Sealable;
+
 /// Represents the result of processing a primary packet in the Citadel Protocol.
 /// This enum is used to communicate the outcome of packet processing back to the
 /// session handler.
-#[derive(PartialEq)]
 pub enum PrimaryProcessorResult {
     /// No action needed after processing the packet
     Void,
     /// Session should be terminated with the given reason
     EndSession(&'static str),
     /// A response packet should be sent back to the sender
-    ReplyToSender(BytesMut),
+    ReplyToSender(Sealable),
     /// A response packet should be sent back to the sender, terminating the session soon thereafter
-    EndSessionAndReplyToSender(BytesMut, &'static str),
+    EndSessionAndReplyToSender(Sealable, &'static str),
 }
 
 impl std::fmt::Debug for PrimaryProcessorResult {

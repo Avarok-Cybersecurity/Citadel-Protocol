@@ -45,12 +45,16 @@ fn accept(receiver: &impl Ratchet, mut packet: BytesMut) -> Option<Vec<u8>> {
 fn a_resent_message_is_accepted_after_the_replay_window_moved_past_it() {
     let (sender, receiver) = connected_pair(LEVEL);
     let lost = plaintext(&sender, b"the message the dead route lost");
-    let original = seal(&sender, LEVEL, lost.clone()).unwrap();
+    let original = seal(&sender, LEVEL, lost.clone()).seal().unwrap();
 
     // The receiver goes on accepting the sender's later traffic, more than a window's worth.
     let mut newest = None;
     for _ in 0..=HISTORY_LEN {
-        newest = Some(seal(&sender, LEVEL, plaintext(&sender, b"later")).unwrap());
+        newest = Some(
+            seal(&sender, LEVEL, plaintext(&sender, b"later"))
+                .seal()
+                .unwrap(),
+        );
     }
     assert!(accept(&receiver, newest.unwrap()).is_some());
 
@@ -58,7 +62,7 @@ fn a_resent_message_is_accepted_after_the_replay_window_moved_past_it() {
     assert!(accept(&receiver, original).is_none());
 
     // Sealed again, the same message is accepted, byte for byte.
-    let resent = reseal(&sender, 1, LEVEL, &lost).unwrap();
+    let resent = reseal(&sender, 1, LEVEL, &lost).unwrap().seal().unwrap();
     assert_eq!(
         accept(&receiver, resent).as_deref(),
         Some(&b"the message the dead route lost"[..])

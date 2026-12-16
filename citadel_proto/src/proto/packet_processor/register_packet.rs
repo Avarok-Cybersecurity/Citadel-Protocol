@@ -35,6 +35,7 @@ use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::{RegisterFailure, RegisterOkay};
 use crate::proto::pq_sign_in;
+use crate::proto::sealable::Sealable;
 use crate::proto::version_gate::check_peer_protocol_version;
 use citadel_crypt::endpoint_crypto_container::{
     AssociatedCryptoParams, AssociatedSecurityLevel, EndpointRatchetConstructor, PeerSessionCrypto,
@@ -214,7 +215,9 @@ pub async fn process_register<R: Ratchet, T: PlatformOps>(
                             return Ok(PrimaryProcessorResult::Void);
                         }
 
-                        Ok(PrimaryProcessorResult::ReplyToSender(stage1_packet))
+                        Ok(PrimaryProcessorResult::ReplyToSender(Sealable::ready(
+                            stage1_packet,
+                        )))
                     }
 
                     _ => {

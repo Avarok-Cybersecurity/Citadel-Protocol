@@ -9,9 +9,9 @@ use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet::packet_flags;
 use crate::proto::packet_processor::includes::*;
+use crate::proto::sealable::Sealable;
 use crate::proto::session_resume::ResumeToken;
 use crate::proto::state_container::StateContainerInner;
-use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_types::auth::SessionScope;
 use citadel_user::auth::pq::admission;
@@ -40,7 +40,7 @@ pub(crate) fn begin<R: Ratchet>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<Option<BytesMut>, NetworkError> {
+) -> Result<Option<Sealable>, NetworkError> {
     let Some(offered) = state.connect_state.pq.offered.take() else {
         return Ok(None);
     };

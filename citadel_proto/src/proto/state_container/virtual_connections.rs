@@ -9,14 +9,14 @@ use crate::proto::peer::negotiation::floor::MessageFloor;
 use crate::proto::peer::negotiation::key_epoch::KeyEpochHandle;
 use crate::proto::peer::negotiation::reason::PeerClosing;
 use crate::proto::peer::p2p_path::P2pPathCell;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_io::{error, ErrorCode};
 
 /// Seals journaled messages again, under the connection's current ratchet, for a re-send.
 pub(crate) fn resealer<R: Ratchet>(
     ratchet: Option<R>,
     time_tracker: TimeTracker,
-) -> impl Fn(&JournaledMessage) -> Option<BytesMut> {
+) -> impl Fn(&JournaledMessage) -> Option<Sealable> {
     move |message| {
         let ratchet = ratchet.as_ref()?;
         crate::proto::packet_crafter::group::reseal(

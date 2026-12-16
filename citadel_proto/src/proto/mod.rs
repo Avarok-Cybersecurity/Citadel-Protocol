@@ -36,7 +36,6 @@ use crate::proto::outbound_sender::OutboundPrimaryStreamSender;
 use crate::proto::packet::HdpHeader;
 use crate::proto::session::CitadelSession;
 use crate::proto::state_container::StateContainerInner;
-use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 
 pub(crate) mod client_resume_store;
@@ -83,6 +82,7 @@ pub(crate) mod seal_identity;
 mod seal_order_hook;
 #[cfg(test)]
 mod seal_order_tests;
+pub(crate) mod sealable;
 pub(crate) mod send_credit;
 mod send_credit_tests;
 /// Each CID gets a session
@@ -135,8 +135,10 @@ pub(crate) fn get_file_primary_stream<R: Ratchet, T: PlatformOps>(
     }
 }
 
-pub(crate) fn send_with_error_logging(stream: &OutboundPrimaryStreamSender, packet: BytesMut) {
-    if let Err(err) = stream.unbounded_send(packet) {
+use crate::proto::sealable::Sealable;
+
+pub(crate) fn send_with_error_logging(stream: &OutboundPrimaryStreamSender, packet: Sealable) {
+    if let Err(err) = stream.send_sealable(packet) {
         log::error!(target: "citadel", "Error while sending packet outbound: {err:?}")
     }
 }

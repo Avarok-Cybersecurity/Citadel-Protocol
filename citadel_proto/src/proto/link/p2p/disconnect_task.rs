@@ -123,7 +123,7 @@ fn tell_the_peer<R: Ratchet, T: PlatformOps>(
     );
     let sent = packet.and_then(|packet| {
         to_primary_stream
-            .unbounded_send(packet)
+            .send_sealable(packet)
             .map_err(|err| NetworkError::msg(err.to_string()))
     });
     match sent {

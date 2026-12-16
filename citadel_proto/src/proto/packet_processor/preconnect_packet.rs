@@ -314,7 +314,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                                 session.to_primary_stream.clone(),
                                 "Primary stream not loaded"
                             );
-                            to_primary_stream.unbounded_send(stage0_preconnect_packet)?;
+                            to_primary_stream.send_sealable(stage0_preconnect_packet)?;
 
                             // SUCCESS goes out now, not after the punch. The punch may
                             // take up to `MAX_RETRIES` attempts of the puncher's
@@ -334,7 +334,7 @@ pub async fn process_preconnect<R: Ratchet, T: PlatformOps>(
                                 security_level,
                                 ticket,
                             )?;
-                            to_primary_stream.unbounded_send(success_packet)?;
+                            to_primary_stream.send_sealable(success_packet)?;
                             state_container.pre_connect_state.last_stage =
                                 packet_flags::cmd::aux::do_preconnect::SUCCESS;
 
@@ -908,6 +908,7 @@ mod version_refusal_tests {
         else {
             panic!("a refused version must end the session with a reply");
         };
+        let packet = packet.seal().unwrap();
         let (halt, reason) = packet.split_at(crate::constants::HDP_HEADER_BYTE_LEN);
         assert_eq!(halt[1], packet_flags::cmd::aux::do_preconnect::HALT);
         assert_eq!(std::str::from_utf8(reason).unwrap(), expected);

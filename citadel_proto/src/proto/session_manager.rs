@@ -34,13 +34,12 @@
 //! * `AccountManager`: Manages user authentication and credentials
 //!
 
+use crate::proto::sealable::Sealable;
 use crate::proto::session_map::{AdmissionTarget, DeviceTarget, SessionKey, SessionMap};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-
-use bytes::BytesMut;
 
 use crate::proto::connect_credentials::ConnectCredentials;
 use crate::proto::link::{C2sEstablisher, C2sPath, LinkManagerMode};
@@ -2085,7 +2084,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                         )
                         .map_err(|err| err.into_string())?;
                         to_primary_stream
-                            .unbounded_send(packet)
+                            .send_sealable(packet)
                             .map_err(|err| err.to_string())
                     })
                     .map(|r| r.is_ok())
@@ -2111,7 +2110,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         &self,
         session_cid: u64,
         peer: SessionKey,
-        on_internal_disconnect: impl FnOnce(&R) -> Result<BytesMut, NetworkError>,
+        on_internal_disconnect: impl FnOnce(&R) -> Result<Sealable, NetworkError>,
     ) -> Result<(), String> {
         if session_cid == peer.cid {
             return Err("Implicated CID cannot equal peer cid".to_string());
@@ -2135,7 +2134,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                         vconn.is_active.store(false, Ordering::SeqCst);
                         let packet = on_internal_disconnect(hr).map_err(|err| err.into_string())?;
                         to_primary
-                            .unbounded_send(packet)
+                            .send_sealable(packet)
                             .map_err(|err| err.to_string())
                     } else {
                         Ok(())
@@ -2152,7 +2151,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
     pub fn route_packet_to(
         &self,
         target: DeviceTarget,
-        packet: impl Fn(&R) -> Result<BytesMut, NetworkError>,
+        packet: impl Fn(&R) -> Result<Sealable, NetworkError>,
     ) -> Result<(), String> {
         let lock = inner!(self);
         let sessions = lock.sessions.targets(target);
@@ -2165,7 +2164,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
             accessor.borrow_hr(None, |hr, _| {
                 log::trace!(target: "citadel", "Routing packet through primary stream -> {key:?}");
                 let packet = packet(hr).map_err(|err| err.into_string())?;
-                peer_sender.unbounded_send(packet).map_err(|err| err.to_string())
+                peer_sender.send_sealable(packet).map_err(|err| err.to_string())
             }).map_err(|err| err.into_string())??;
         }
         Ok(())
@@ -2186,7 +2185,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         target_cid: u64,
         ticket: Ticket,
         signal: PeerSignal,
-        packet: impl Fn(&R) -> Result<BytesMut, NetworkError>,
+        packet: impl Fn(&R) -> Result<Sealable, NetworkError>,
         timeout: Duration,
         crossing: Crossing,
         on_timeout: impl Fn(PeerSignal) + SyncContextRequirements,
@@ -2225,7 +2224,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
                     accessor.borrow_hr(None, |hr, _| {
                         log::trace!(target: "citadel", "Routing packet through primary stream ({session_cid} -> {target_cid})");
                         let packet = packet(hr).map_err(|err| err.into_string())?;
-                        peer_sender.unbounded_send(packet).map_err(|err| err.to_string())
+                        peer_sender.send_sealable(packet).map_err(|err| err.to_string())
                     }).map_err(|err| err.into_string())??;
                 }
                 Ok(())
@@ -2575,7 +2574,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionManager<R, T> {
         ticket: Ticket,
         answer: Answer,
         session: &CitadelSession<R, T>,
-        packet: impl FnOnce(&R) -> Result<BytesMut, NetworkError>,
+        packet: impl FnOnce(&R) -> Result<Sealable, NetworkError>,
         post_send: impl FnOnce(
             &CitadelSession<R, T>,
             PeerSignal,
@@ -2734,7 +2733,7 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
     pub fn send_signal_to_peer_direct(
         &self,
         target: DeviceTarget,
-        packet: impl Fn(&R) -> Result<BytesMut, NetworkError>,
+        packet: impl Fn(&R) -> Result<Sealable, NetworkError>,
     ) -> Result<(), NetworkError> {
         let sessions = self.sessions.targets(target);
         if sessions.is_empty() {
@@ -2752,7 +2751,7 @@ impl<R: Ratchet, T: PlatformOps> HdpSessionManagerInner<R, T> {
             accessor.borrow_hr(None, |hr, _| {
                 let packet = packet(hr)?;
                 peer_sender
-                    .unbounded_send(packet)
+                    .send_sealable(packet)
                     .map_err(|err| NetworkError::msg(err.to_string()))
             })??;
         }

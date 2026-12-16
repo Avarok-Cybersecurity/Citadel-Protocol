@@ -9,7 +9,7 @@ use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::EnrolOkay;
 use crate::proto::packet::packet_flags::cmd::aux::do_register::ENROL_START;
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
 use citadel_user::auth::pq::channel_binding;
@@ -27,7 +27,7 @@ pub(crate) fn begin<R: Ratchet, T: PlatformOps>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<Option<BytesMut>, NetworkError> {
+) -> Result<Option<Sealable>, NetworkError> {
     let mut state = inner_mut_state!(session.state_container);
     let pq = &mut state.register_state.pq;
     let Some(ask) = pq.enrol.ask.take() else {

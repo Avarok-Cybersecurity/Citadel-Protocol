@@ -63,7 +63,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                 probe.nonce(),
             );
             to_primary_stream
-                .unbounded_send(packet)
+                .send_sealable(packet)
                 .map_err(|err| error!(ErrorCode::KeepAliveSendFailed, err.to_string()))
         })??;
         Ok(probe)

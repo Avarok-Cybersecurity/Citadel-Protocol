@@ -79,7 +79,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             timestamp_ns,
             security_level,
         );
-        if let Err(err) = to_primary_stream.unbounded_send(reply) {
+        if let Err(err) = to_primary_stream.send_sealable(reply) {
             log::warn!(target: "citadel", "Unable to send the keep-alive reply: {err}");
         }
     }

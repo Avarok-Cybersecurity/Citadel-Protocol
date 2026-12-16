@@ -9,7 +9,7 @@ use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::ConnectFail;
 use crate::proto::packet_crafter::do_connect::FinalStatusDetail;
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_user::auth::pq::admission::{challenge_of, AdmissionChallenge};
 use citadel_user::external_services::ServicesObject;
@@ -24,7 +24,7 @@ pub(crate) fn failure<R: Ratchet, T: PlatformOps>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> BytesMut {
+) -> Sealable {
     let admission_challenge = challenge_of(&err).cloned();
     let detail = FinalStatusDetail {
         resume_grant: None,

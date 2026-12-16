@@ -32,11 +32,10 @@
 //! - `StateContainer`: State management
 
 use crate::proto::peer::kex_path::{self, KexPath};
+use crate::proto::sealable::Sealable;
 use crate::proto::session_map::{DeviceTarget, SessionKey};
 use crate::proto::state_container::relay_route::route_end;
 use std::sync::atomic::Ordering;
-
-use bytes::BytesMut;
 
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::peer::negotiation::displaced_accept;
@@ -2618,7 +2617,7 @@ fn construct_error_signal<E: ToString, R: Ratchet>(
     timestamp: i64,
     security_level: SecurityLevel,
     peer_cid: u64,
-) -> Result<BytesMut, NetworkError> {
+) -> Result<Sealable, NetworkError> {
     let err_signal = PeerSignal::SignalError {
         ticket,
         error: err.to_string(),
@@ -2664,7 +2663,7 @@ pub(crate) async fn route_signal_and_register_ticket_forwards<R: Ratchet, T: Pla
         log::warn!(target: "citadel", "Running timeout closure. Sending error message to {session_cid}");
         match packet_crafter::peer_cmd::craft_peer_signal(&sess_ratchet_2, stale_signal, ticket, timestamp, security_level) {
             Ok(error_packet) => {
-                let _ = to_primary_stream.unbounded_send(error_packet);
+                let _ = to_primary_stream.send_sealable(error_packet);
             }
             Err(err) => log::warn!(target: "citadel", "Unable to craft the timeout notice for {session_cid}: {err}"),
         }
@@ -2741,7 +2740,7 @@ pub(crate) async fn route_signal_and_register_ticket_forwards_with_lock<
                     security_level,
                 ) {
                     Ok(error_packet) => {
-                        let _ = to_primary_stream.unbounded_send(error_packet);
+                        let _ = to_primary_stream.send_sealable(error_packet);
                     }
                     Err(err) => {
                         log::warn!(target: "citadel", "Unable to craft the timeout notice for {session_cid}: {err}")

@@ -41,7 +41,7 @@ pub(crate) fn send<R: Ratchet, T: PlatformOps>(session: &CitadelSession<R, T>, r
         LINK_ACK,
         u128::from(received),
     );
-    if let Err(err) = stream.unbounded_send(ack) {
+    if let Err(err) = stream.send_sealable(ack) {
         log::trace!(target: "citadel", "Unable to queue a journal acknowledgement: {err}");
     }
 }

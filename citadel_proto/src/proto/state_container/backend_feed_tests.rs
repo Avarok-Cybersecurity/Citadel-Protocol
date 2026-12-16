@@ -4,11 +4,13 @@
 
 use super::*;
 use crate::proto::outbound_sender::{unbounded, OutboundPacket, UnboundedReceiver};
+use crate::proto::sealable::Sealable;
+use bytes::BytesMut;
 use citadel_io::tokio;
 use std::time::Duration;
 
-fn ack(tag: u8) -> BytesMut {
-    BytesMut::from(&[tag][..])
+fn ack(tag: u8) -> Sealable {
+    Sealable::ready(BytesMut::from(&[tag][..]))
 }
 
 fn group(tag: u8) -> Vec<u8> {

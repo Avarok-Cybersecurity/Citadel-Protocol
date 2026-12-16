@@ -8,7 +8,7 @@ use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet::packet_flags::cmd::aux::do_register::ENROL_DONE;
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
 use citadel_user::auth::pq::messages::{EnrolDone, EnrolStart};
@@ -30,7 +30,7 @@ pub(crate) async fn on_start<R: Ratchet, T: PlatformOps>(
     algorithm: u8,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<BytesMut, NetworkError> {
+) -> Result<Sealable, NetworkError> {
     let start: EnrolStart = packets::read(payload)?;
     let cid = ratchet.get_cid();
     let account_manager = &session.account_manager;

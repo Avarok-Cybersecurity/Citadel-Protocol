@@ -28,23 +28,34 @@ fn every_sampled_crafter_presizes_for_the_seal() {
             (
                 "wave_ack",
                 group::craft_wave_ack(&alice, ObjectId::zero(), 2, 3, 4, 5, Some(1..=7), level)
+                    .unwrap()
+                    .seal()
                     .unwrap(),
             ),
             (
                 "success_ack",
-                do_connect::craft_success_ack(&alice, 5, level, ticket),
+                do_connect::craft_success_ack(&alice, 5, level, ticket)
+                    .seal()
+                    .unwrap(),
             ),
             (
                 "keep_alive",
-                keep_alive::craft_keep_alive_packet(&alice, 5, level),
+                keep_alive::craft_keep_alive_packet(&alice, 5, level)
+                    .seal()
+                    .unwrap(),
             ),
             (
                 "begin_connect",
-                pre_connect::craft_begin_connect(&alice, 5, level, ticket).unwrap(),
+                pre_connect::craft_begin_connect(&alice, 5, level, ticket)
+                    .unwrap()
+                    .seal()
+                    .unwrap(),
             ),
             (
                 "revfs_delete",
                 file::craft_revfs_delete(&alice, level, ticket, 5, 2, PathBuf::from("/a/b"))
+                    .unwrap()
+                    .seal()
                     .unwrap(),
             ),
             (

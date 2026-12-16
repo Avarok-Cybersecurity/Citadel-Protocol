@@ -60,7 +60,7 @@ impl<R: Ratchet> StateContainerInner<R> {
             PROBE,
             0,
         );
-        if let Err(err) = to_primary_stream.unbounded_send(probe) {
+        if let Err(err) = to_primary_stream.send_sealable(probe) {
             log::warn!(target: "citadel", "Unable to send the liveness probe: {err}");
         }
     }

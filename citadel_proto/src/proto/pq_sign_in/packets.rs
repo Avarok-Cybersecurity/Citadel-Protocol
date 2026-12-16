@@ -6,6 +6,7 @@ use crate::constants::HDP_HEADER_BYTE_LEN;
 use crate::error::NetworkError;
 use crate::prelude::Ticket;
 use crate::proto::packet::HdpHeader;
+use crate::proto::sealable::Sealable;
 use bytes::BytesMut;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_types::crypto::SecurityLevel;
@@ -27,7 +28,7 @@ pub(crate) fn craft<R: Ratchet, T: Serialize + for<'de> serde::Deserialize<'de>>
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<BytesMut, NetworkError> {
+) -> Result<Sealable, NetworkError> {
     let header = HdpHeader {
         protocol_version: (*crate::constants::PROTOCOL_VERSION).into(),
         cmd_primary: kind.primary,
@@ -48,8 +49,7 @@ pub(crate) fn craft<R: Ratchet, T: Serialize + for<'de> serde::Deserialize<'de>>
     let mut packet = BytesMut::with_capacity(HDP_HEADER_BYTE_LEN + body.len());
     header.inscribe_into(&mut packet);
     packet.extend_from_slice(&body);
-    ratchet.protect_message_packet(Some(security_level), HDP_HEADER_BYTE_LEN, &mut packet)?;
-    Ok(packet)
+    Ok(Sealable::new(ratchet, security_level, packet))
 }
 
 /// Reads one message from an already-decrypted payload.

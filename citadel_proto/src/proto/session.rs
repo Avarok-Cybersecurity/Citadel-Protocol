@@ -30,6 +30,7 @@
 //! - Session keys are automatically rotated based on configurable parameters
 //! - Memory containing sensitive data is securely zeroed when dropped
 
+use crate::proto::sealable::Sealable;
 use crate::proto::traffic::meter::{C2sMeter, StreamMeter};
 use std::sync::atomic::Ordering;
 //use async_std::prelude::*;
@@ -1519,11 +1520,11 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     pub(crate) fn send_to_primary_stream_closure(
         to_primary_stream: &OutboundPrimaryStreamSender,
         kernel_tx: &UnboundedSender<NodeResult<R>>,
-        msg: BytesMut,
+        msg: Sealable,
         ticket: Option<Ticket>,
         cid_opt: Option<u64>,
     ) -> Result<(), NetworkError> {
-        if let Err(err) = to_primary_stream.unbounded_send(msg) {
+        if let Err(err) = to_primary_stream.send_sealable(msg) {
             kernel_tx
                 .unbounded_send(NodeResult::InternalServerError(InternalServerError {
                     ticket_opt: ticket,
@@ -1531,7 +1532,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     message: err.to_string(),
                 }))
                 .map_err(|err| NetworkError::generic(err.to_string()))?;
-            Err(error!(ErrorCode::SessionPrimaryStreamClosed))
+            Err(err)
         } else {
             Ok(())
         }
@@ -1742,7 +1743,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     .get_file_stream(target_cid)
                     .ok_or_else(|| error!(ErrorCode::SessionConnectionUnavailable))?;
                 primary_stream
-                    .unbounded_send(packet)
+                    .send_sealable(packet)
                     .map_err(|err| NetworkError::generic(err.to_string()))
             }
 
@@ -1802,7 +1803,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     .get_file_stream(target_cid)
                     .ok_or_else(|| error!(ErrorCode::SessionConnectionUnavailable))?;
                 primary_stream
-                    .unbounded_send(packet)
+                    .send_sealable(packet)
                     .map_err(|err| NetworkError::generic(err.to_string()))
             }
 
@@ -2123,7 +2124,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             // The FILE_HEADER goes out once the record its answer looks up is registered. The
             // answer needs the write lock held here, so this order is not what makes it safe
             // today; it keeps the send after the registration should that lock ever narrow.
-            if to_primary_stream.unbounded_send(file_header).is_err() {
+            if to_primary_stream.send_sealable(file_header).is_err() {
                 if let Some(mut transfer) = state_container.outbound_files.remove(&file_key) {
                     transfer.halt();
                 }
@@ -2219,15 +2220,8 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
 
                                 // The header is crafted here and sent below, once the transmitter it
                                 // answers to is registered. The tails get sent automatically.
-                                let group_header = match sess.try_action(Some(ticket), || {
-                                    transmitter.generate_group_header(virtual_target)
-                                }) {
-                                    Ok(group_header) => group_header,
-                                    Err(err) => {
-                                        log::error!(target: "citadel", "Unable to craft the header of group {group_id}: {err}");
-                                        return;
-                                    }
-                                };
+                                let group_header =
+                                    transmitter.generate_group_header(virtual_target);
                                 let group_byte_len = transmitter.get_total_plaintext_bytes();
 
                                 let outbound_container = OutboundTransmitterContainer::new(
@@ -2261,7 +2255,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                             log::trace!(target: "citadel", "Sending GROUP HEADER through primary stream for {key:?}");
                             if let Err(err) = sess.try_action(Some(ticket), || {
                                 to_primary_stream
-                                    .unbounded_send(group_header)
+                                    .send_sealable(group_header)
                                     .map_err(|err| {
                                         error!(
                                             ErrorCode::GroupHeaderTransmitFailed,
@@ -2661,7 +2655,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             )?;
 
             to_primary_stream
-                .unbounded_send(packet)
+                .send_sealable(packet)
                 .map_err(|err| NetworkError::socket(err.to_string()))?;
 
             if let Some((dial_ticket, dial)) = repost {
@@ -2674,7 +2668,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     security_level,
                 )?;
                 to_primary_stream
-                    .unbounded_send(packet)
+                    .send_sealable(packet)
                     .map_err(|err| NetworkError::socket(err.to_string()))?;
             }
             Ok(())
@@ -2891,7 +2885,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSessionInner<R, T> {
     pub fn send_to_primary_stream(
         &self,
         ticket: Option<Ticket>,
-        msg: BytesMut,
+        msg: Sealable,
     ) -> Result<(), NetworkError> {
         let tx = self
             .to_primary_stream

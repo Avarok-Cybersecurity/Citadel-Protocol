@@ -17,6 +17,7 @@
 //! Only direct routes are journaled: the server relay rides the C2S connection, whose loss ends
 //! the session anyway.
 
+use crate::proto::sealable::Sealable;
 use bytes::BytesMut;
 use citadel_io::time::Instant;
 use citadel_types::crypto::SecurityLevel;
@@ -70,12 +71,17 @@ impl DirectJournal {
     pub(crate) fn replay_onto(
         &self,
         route: &OutboundPrimaryStreamSender,
-        reseal: impl Fn(&JournaledMessage) -> Option<BytesMut>,
+        reseal: impl Fn(&JournaledMessage) -> Option<Sealable>,
     ) -> usize {
         self.unacked
             .values()
             .filter_map(&reseal)
-            .filter(|packet| route.unbounded_send(packet.clone()).is_ok())
+            .map(|packet| route.send_sealable(packet))
+            .filter(|sent| {
+                sent.as_ref()
+                    .inspect_err(|err| log::error!(target: "citadel", "Could not re-send a journaled message: {err}"))
+                    .is_ok()
+            })
             .count()
     }
 
@@ -84,12 +90,17 @@ impl DirectJournal {
     pub(crate) fn drain_onto(
         &mut self,
         relay: &OutboundPrimaryStreamSender,
-        reseal: impl Fn(&JournaledMessage) -> Option<BytesMut>,
+        reseal: impl Fn(&JournaledMessage) -> Option<Sealable>,
     ) -> usize {
         std::mem::take(&mut self.unacked)
             .into_values()
             .filter_map(|message| reseal(&message))
-            .filter(|packet| relay.unbounded_send(packet.clone()).is_ok())
+            .map(|packet| relay.send_sealable(packet))
+            .filter(|sent| {
+                sent.as_ref()
+                    .inspect_err(|err| log::error!(target: "citadel", "Could not re-send a journaled message: {err}"))
+                    .is_ok()
+            })
             .count()
     }
 
@@ -109,10 +120,10 @@ pub(crate) mod tests {
     }
 
     /// Stands in for sealing: tags the plaintext so a test can see a re-send was sealed again.
-    pub(crate) fn tag(message: &JournaledMessage) -> Option<BytesMut> {
+    pub(crate) fn tag(message: &JournaledMessage) -> Option<Sealable> {
         let mut packet = message.plaintext.clone();
         packet.extend_from_slice(b"sealed");
-        Some(packet)
+        Some(Sealable::ready(packet))
     }
 
     pub(crate) fn first_bytes(rx: &mut UnboundedReceiver<OutboundPacket>) -> Vec<u8> {

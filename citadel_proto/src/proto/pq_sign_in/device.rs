@@ -13,7 +13,7 @@ use crate::prelude::Ticket;
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::packet::packet_flags::cmd::aux::do_connect::{AUTH_DEVICE_START, AUTH_START};
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::ratchets::Ratchet;
 use citadel_io::{error, ErrorCode};
 use citadel_user::auth::pq::login_transcript;
@@ -30,7 +30,7 @@ pub(super) fn craft_start<R: Ratchet>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<(u8, BytesMut), NetworkError> {
+) -> Result<(u8, Sealable), NetworkError> {
     match device {
         Some(device) => {
             let start = DeviceSignInStart {

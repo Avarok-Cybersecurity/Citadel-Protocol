@@ -10,7 +10,7 @@ use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::node_result::RecoverOkay;
 use crate::proto::packet::packet_flags;
 use crate::proto::packet_processor::includes::*;
-use bytes::BytesMut;
+use crate::proto::sealable::Sealable;
 use citadel_crypt::endpoint_crypto_container::PeerSessionCrypto;
 use citadel_crypt::prelude::Toolset;
 use citadel_crypt::ratchets::Ratchet;
@@ -52,7 +52,7 @@ pub(crate) fn begin<R: Ratchet, T: PlatformOps>(
     timestamp: i64,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<Option<BytesMut>, NetworkError> {
+) -> Result<Option<Sealable>, NetworkError> {
     let mut state = inner_mut_state!(session.state_container);
     let recover = &mut state.register_state.pq.recover;
     let Some(ask) = recover.ask.take() else {
@@ -92,7 +92,7 @@ pub(crate) async fn on_challenge<R: Ratchet, T: PlatformOps>(
     algorithm: u8,
     security_level: SecurityLevel,
     ticket: Ticket,
-) -> Result<BytesMut, NetworkError> {
+) -> Result<Sealable, NetworkError> {
     let proving = inner_mut_state!(session.state_container)
         .register_state
         .pq
