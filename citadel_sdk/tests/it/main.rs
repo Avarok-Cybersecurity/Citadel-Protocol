@@ -63,6 +63,7 @@ mod sqlite_host;
 #[allow(dead_code)]
 mod steps;
 
+mod a_byte_stream_at_its_edges;
 mod a_byte_stream_carries_bytes_between_peers;
 mod a_byte_stream_over_c2s;
 mod a_certified_device_connects_as_its_identity;

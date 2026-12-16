@@ -7,7 +7,7 @@
 #![cfg(not(target_family = "wasm"))]
 
 #[cfg(all(test, feature = "localhost-testing"))]
-mod tests {
+pub(crate) mod tests {
     use crate::byte_stream::{assert_same, payload, read_in, CHUNK, READS, WRITES};
     use citadel_io::tokio;
     use citadel_io::tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -73,21 +73,21 @@ mod tests {
 
     /// Runs `client` on a client node signed in to a server whose handler is `server`, through
     /// `proxy` when it is given; a hang guard, not a latency assertion.
-    async fn run_c2s<S, SFut, C, CFut>(server: S, client: C, proxy: Option<watch::Receiver<bool>>)
-    where
-        S: Fn(PeerByteStream<StackedRatchet>) -> SFut + Send + Sync + 'static,
+    /// The server's handler gets the channel itself, so it can read the client's messages as
+    /// they were sent.
+    pub(crate) async fn run_c2s<S, SFut, C, CFut>(
+        server: S,
+        client: C,
+        proxy: Option<watch::Receiver<bool>>,
+    ) where
+        S: Fn(PeerChannel<StackedRatchet>) -> SFut + Send + Sync + 'static,
         SFut: Future<Output = Result<(), NetworkError>> + Send + Sync + 'static,
         C: FnOnce(PeerByteStream<StackedRatchet>) -> CFut + Send + 'static,
         CFut: Future<Output = Result<(), NetworkError>> + Send + 'static,
     {
         citadel_logging::setup_log();
         let (server_node, server_addr) = server_info_reactive::<_, _, StackedRatchet>(
-            move |mut connection| {
-                let channel = connection.take_channel().unwrap();
-                let stream = PeerByteStream::new(channel, CHUNK);
-                let run = stream.map(&server);
-                async move { run?.await }
-            },
+            move |mut connection| server(connection.take_channel().unwrap()),
             |_| {},
         );
         let addr = match proxy {
@@ -150,7 +150,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_writer_whose_bytes_cannot_leave_is_held_within_the_credit() {
         let (stall, stalled) = watch::channel(false);
-        let server = |mut stream: PeerByteStream<StackedRatchet>| async move {
+        let server = |channel: PeerChannel<StackedRatchet>| async move {
+            let mut stream = PeerByteStream::new(channel, CHUNK)?;
             let got = read_in(&mut stream, TOTAL, READS).await?;
             assert_same(&got, &payload(TOTAL));
             stream.write_all(b"k").await?;
@@ -202,8 +203,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn blocking_read_and_write_from_a_blocking_thread() {
         const LEN: usize = 1024 * 1024 + 3;
-        let server = |stream: PeerByteStream<StackedRatchet>| async move {
-            let (mut rd, mut wr) = stream.into_split();
+        let server = |channel: PeerChannel<StackedRatchet>| async move {
+            let (mut rd, mut wr) = PeerByteStream::new(channel, CHUNK)?.into_split();
             let _ = tokio::io::copy(&mut rd, &mut wr).await?;
             Ok(())
         };

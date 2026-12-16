@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! policy: Direct disabled; the server relay carries Control only (Msg, File, Media on Turn)
-//!   pair without TURN → plan is the server relay alone → a message and a file are refused
+//!   pair without TURN → plan is the server relay alone → a message, a file and a byte
+//!   stream's write are refused
 //! policy: Direct disabled; the server relay carries no Media
 //!   → a media endpoint is refused ("can't connect a call"), messages still flow
 //! ```
@@ -15,6 +16,7 @@
 mod tests {
     use crate::common::media::test_media_config;
     use crate::relay_pair::pair::*;
+    use citadel_io::tokio::io::AsyncWriteExt;
     use citadel_io::{tokio, ErrorCode};
     use citadel_sdk::media::MediaEndpoint;
     use citadel_sdk::prefabs::server::empty::EmptyKernel;
@@ -55,6 +57,9 @@ mod tests {
             let _ = builder.with_path_policy(policy);
         })
     }
+
+    /// Test value (PCND): any chunk length; the write is refused whatever its size.
+    const CHUNK: usize = 1024;
 
     fn code(result: Result<(), NetworkError>) -> Option<ErrorCode> {
         result.err().map(|err| err.code())
@@ -97,6 +102,31 @@ mod tests {
         )
         .await;
         std::fs::remove_file(written).unwrap();
+    }
+
+    /// The refusal is the write's own, not deferred to the next write or a flush: an
+    /// `AsyncWrite` that reported the bytes written would have lost them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_byte_stream_write_on_a_relay_that_carries_no_messages_fails_at_once() {
+        run_pair_on(
+            server(policy(PathClasses::of(&[PathClass::Control]))),
+            None,
+            UdpMode::Disabled,
+            Arc::new(move |me, conn: PeerConnectSuccess<StackedRatchet>| {
+                Box::pin(async move {
+                    let mut stream = PeerByteStream::new(conn.channel, CHUNK).unwrap();
+                    let err = AsyncWriteExt::write(&mut stream, b"over the relay")
+                        .await
+                        .expect_err("a write the relay refuses must fail");
+                    let refusal = err.get_ref().and_then(|e| e.downcast_ref::<NetworkError>());
+                    let refusal = refusal.unwrap_or_else(|| panic!("peer {me}: {err}"));
+                    assert_eq!(refusal.code(), ErrorCode::PathClassDenied, "peer {me}");
+                    wait_for_peers().await;
+                })
+            }),
+            Arc::new(|_, _| {}),
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
