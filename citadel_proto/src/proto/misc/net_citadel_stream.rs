@@ -4,7 +4,7 @@
 
 use super::GenericNetworkStream;
 use crate::proto::misc::citadel_stream::CitadelStream;
-use crate::proto::misc::frame_sink::{FrameSink, Gather};
+use crate::proto::misc::frame_sink::{poll_write_first_chunk, FrameSink, Gather};
 use crate::proto::misc::native_webtransport::WebTransportHandles;
 use bytes::Bytes;
 use citadel_io::tokio::io::{split, AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
@@ -108,7 +108,7 @@ impl FrameSink for GenericWriteHalf {
         chunks: &mut [Bytes],
     ) -> Poll<io::Result<usize>> {
         let Self::Quic(send, _) = self else {
-            return FrameSink::poll_write_chunks(self, cx, chunks);
+            return poll_write_first_chunk(self, cx, chunks);
         };
         // `write_chunks` is a `poll_fn` over the stream's state, so a future made for one poll
         // holds nothing across polls: if it does not resolve, nothing was written (quinn's own
@@ -143,22 +143,8 @@ impl AsyncWrite for GenericWriteHalf {
         match self.get_mut() {
             Self::Tcp(write) => Pin::new(write).poll_write_vectored(cx, bufs),
             Self::Locked(write) => Pin::new(write).poll_write_vectored(cx, bufs),
-            Self::Quic(send, _) => {
-                let first = bufs
-                    .iter()
-                    .find(|buf| !buf.is_empty())
-                    .map_or(&[][..], |b| b);
-                Pin::new(send)
-                    .poll_write(cx, first)
-                    .map_err(io::Error::from)
-            }
-            Self::WebTransport(send, _) => {
-                let first = bufs
-                    .iter()
-                    .find(|buf| !buf.is_empty())
-                    .map_or(&[][..], |b| b);
-                Pin::new(send).poll_write(cx, first)
-            }
+            Self::Quic(send, _) => Pin::new(send).poll_write_vectored(cx, bufs),
+            Self::WebTransport(send, _) => Pin::new(send).poll_write_vectored(cx, bufs),
         }
     }
 
@@ -166,7 +152,8 @@ impl AsyncWrite for GenericWriteHalf {
         match self {
             Self::Tcp(write) => write.is_write_vectored(),
             Self::Locked(write) => write.is_write_vectored(),
-            Self::Quic(..) | Self::WebTransport(..) => false,
+            Self::Quic(send, _) => send.is_write_vectored(),
+            Self::WebTransport(send, _) => send.is_write_vectored(),
         }
     }
 

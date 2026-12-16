@@ -54,6 +54,8 @@ pub mod frame_sink;
 mod frame_sink_quic_tests;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod frame_sink_tests;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod frame_sink_transport_tests;
 pub mod lock_holder;
 pub mod panic_future;
 pub mod primary_frame;

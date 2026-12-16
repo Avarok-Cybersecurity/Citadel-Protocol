@@ -46,13 +46,23 @@ pub trait FrameSink: AsyncWrite + Unpin {
         cx: &mut Context<'_>,
         chunks: &mut [Bytes],
     ) -> Poll<io::Result<usize>> {
-        let Some(chunk) = chunks.iter_mut().find(|chunk| !chunk.is_empty()) else {
-            return Poll::Ready(Ok(0));
-        };
-        let written = ready!(Pin::new(&mut *self).poll_write(cx, chunk))?;
-        chunk.advance(written);
-        Poll::Ready(Ok(written))
+        poll_write_first_chunk(self, cx, chunks)
     }
+}
+
+/// Writes from the first non-empty chunk with one `poll_write`, advancing it past what was taken:
+/// [`FrameSink::poll_write_chunks`] for a half that keeps no chunks.
+pub(crate) fn poll_write_first_chunk<W: AsyncWrite + Unpin + ?Sized>(
+    write: &mut W,
+    cx: &mut Context<'_>,
+    chunks: &mut [Bytes],
+) -> Poll<io::Result<usize>> {
+    let Some(chunk) = chunks.iter_mut().find(|chunk| !chunk.is_empty()) else {
+        return Poll::Ready(Ok(0));
+    };
+    let written = ready!(Pin::new(write).poll_write(cx, chunk))?;
+    chunk.advance(written);
+    Poll::Ready(Ok(written))
 }
 
 /// The most buffers one vectored write is offered. `IOV_MAX` is 1024 on Linux and macOS; a burst

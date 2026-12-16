@@ -52,9 +52,18 @@ impl Connect for Tcp {
     }
 }
 
-struct WebSocket {
+pub(crate) struct WebSocket {
     listener: GenericNetworkListener,
     endpoint: WebSocketEndpoint,
+}
+
+/// A WebSocket listener on a loopback port, dialled as `ws://`.
+pub(crate) async fn websocket_listener() -> WebSocket {
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let listener = GenericNetworkListener::new_websocket(tcp).unwrap();
+    let endpoint = WebSocketEndpoint::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+    WebSocket { listener, endpoint }
 }
 
 impl Connect for WebSocket {
@@ -140,13 +149,7 @@ fn tcp_passes_the_stream_suite() {
 
 #[test]
 fn the_websocket_listener_passes_the_stream_suite() {
-    run(async {
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = tcp.local_addr().unwrap().port();
-        let listener = GenericNetworkListener::new_websocket(tcp).unwrap();
-        let endpoint = WebSocketEndpoint::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
-        full_suite(&mut WebSocket { listener, endpoint }).await;
-    });
+    run(async { full_suite(&mut websocket_listener().await).await });
 }
 
 #[test]

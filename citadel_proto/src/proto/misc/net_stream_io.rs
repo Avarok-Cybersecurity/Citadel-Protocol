@@ -39,7 +39,6 @@ impl AsyncWrite for GenericNetworkStream {
         }
     }
 
-    /// TCP and TLS write vectored; the rest write the first buffer, as tokio's default does.
     fn poll_write_vectored(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -50,13 +49,9 @@ impl AsyncWrite for GenericNetworkStream {
             Self::OrderedReliableSecure(stream) => {
                 Pin::new(&mut *stream).poll_write_vectored(cx, bufs)
             }
-            _ => {
-                let first = bufs
-                    .iter()
-                    .find(|buf| !buf.is_empty())
-                    .map_or(&[][..], |b| b);
-                self.poll_write(cx, first)
-            }
+            Self::P2P(sink, ..) => Pin::new(sink).poll_write_vectored(cx, bufs),
+            Self::WebSocket(ws) => Pin::new(ws).poll_write_vectored(cx, bufs),
+            Self::WebTransport(wt) => Pin::new(wt).poll_write_vectored(cx, bufs),
         }
     }
 
@@ -64,7 +59,9 @@ impl AsyncWrite for GenericNetworkStream {
         match self {
             Self::OrderedReliable(stream) => stream.is_write_vectored(),
             Self::OrderedReliableSecure(stream) => stream.is_write_vectored(),
-            _ => false,
+            Self::P2P(sink, ..) => sink.is_write_vectored(),
+            Self::WebSocket(ws) => ws.is_write_vectored(),
+            Self::WebTransport(wt) => wt.is_write_vectored(),
         }
     }
 

@@ -8,7 +8,10 @@ use super::{
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio::net::UdpSocket;
 use citadel_io::tokio::sync::mpsc;
-use citadel_wire::quic::{QuicClient, QuicEndpointConnector, QuicServer, SELF_SIGNED_DOMAIN};
+use citadel_io::ErrorCode;
+use citadel_wire::quic::{
+    insecure, QuicClient, QuicEndpointConnector, QuicServer, SELF_SIGNED_DOMAIN,
+};
 use citadel_wire::udp_traversal::webrtc::RtcChannel;
 use futures::{SinkExt, StreamExt};
 use std::collections::BTreeSet;
@@ -124,4 +127,50 @@ async fn a_webrtc_datagram_is_received_without_a_copy() {
     let (packet, _): (BytesMut, _) = receiver.next().await.unwrap().unwrap();
     assert_eq!(packet.as_ptr(), start, "the datagram was copied");
     assert_eq!(&packet[..], &[7u8; 900][..]);
+}
+
+#[citadel_io::tokio::test]
+async fn a_quic_peer_without_datagrams_is_refused_a_datagram_socket() {
+    let server =
+        QuicServer::new_self_signed(UdpSocket::bind("127.0.0.1:0").await.unwrap()).unwrap();
+    let addr = server.endpoint.local_addr().unwrap();
+    let client = QuicClient::new_no_verify(UdpSocket::bind("127.0.0.1:0").await.unwrap()).unwrap();
+    let mut no_datagrams = quinn::TransportConfig::default();
+    no_datagrams.datagram_receive_buffer_size(None);
+    let mut config = insecure::configure_client();
+    config.transport_config(std::sync::Arc::new(no_datagrams));
+    let accept = async { server.endpoint.accept().await.unwrap().await.unwrap() };
+    let dial = client.connect_biconn_with(addr, SELF_SIGNED_DOMAIN, Some(config));
+    let (server_conn, dialed) = citadel_io::tokio::join!(accept, dial);
+    let _keep = dialed.unwrap();
+    let socket = UdpSplittableTypes::Quic(QuicUdpSocketConnector::new(server_conn, addr));
+    let err = socket
+        .max_datagram_len()
+        .expect_err("a peer that takes no datagrams was given a datagram size");
+    assert_eq!(err.code(), ErrorCode::UdpDatagramsUnsupported);
+}
+
+#[citadel_io::tokio::test]
+async fn a_webrtc_channel_has_no_socket_address_and_sends_through_its_link() {
+    let (to_link, mut link_rx) = mpsc::channel(4);
+    let (_link_tx, messages) = mpsc::channel(4);
+    let socket = UdpSplittableTypes::WebRtc(RtcDatagrams::new(RtcChannel {
+        sender: to_link,
+        messages,
+    }));
+    let unspecified: std::net::SocketAddr = "0.0.0.0:0".parse().unwrap();
+    assert_eq!(socket.local_addr().unwrap(), unspecified);
+    assert_eq!(socket.peer_addr().send_address, unspecified);
+    assert_eq!(socket.peer_addr().receive_address, unspecified);
+    assert_eq!(
+        socket.max_datagram_len().unwrap(),
+        crate::proto::peer::webrtc_path::end::DATAGRAM_LEN
+    );
+    let (mut sender, _) = socket.into_split();
+    sender.send(datagram(3)).await.unwrap();
+    let sent = citadel_io::time::timeout(PATIENCE, link_rx.recv())
+        .await
+        .expect("the datagram never reached the link")
+        .expect("the link closed");
+    assert_eq!(&sent[..], &datagram(3)[..]);
 }
