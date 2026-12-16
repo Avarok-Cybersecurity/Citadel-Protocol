@@ -10,7 +10,7 @@
 //!
 //! Messages are kept as plaintext and sealed again for every re-send (the `reseal` argument).
 //! Re-sending the original ciphertext does not work: its anti-replay id is as old as the message,
-//! and once the receiver has accepted `HISTORY_LEN` (1024) newer packets from this peer, the
+//! and once the receiver has accepted `HISTORY_LEN` (65,536) newer packets from this peer, the
 //! window has moved past it and the copy is refused as a replay, leaving the gap unfilled. A fresh
 //! seal also uses the current ratchet, so a rekey in between cannot strand it either.
 //!

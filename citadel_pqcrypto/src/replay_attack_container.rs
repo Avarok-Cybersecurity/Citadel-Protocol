@@ -51,28 +51,27 @@
 //! - [`citadel_pqcrypto::key_store`] - Key management
 //! - [`citadel_types::crypto`] - Cryptographic types
 
+use crate::replay_window::{ReplayWindow, Verdict};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::hash::{BuildHasher, Hasher};
-use std::marker::PhantomData;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The past HISTORY_LEN packets arrived will be saved to allow out-of-order delivery of packets
-pub const HISTORY_LEN: u64 = 1024;
-/// Helps ensure that each packet protected is only used once
+/// How far below the highest PID received a PID may arrive and still be accepted (once). A
+/// multiple of 64: the window is a bitmap of this many bits.
+pub const HISTORY_LEN: u64 = 65_536;
+
+/// Helps ensure that each packet protected is only used once.
 ///
-/// packets that get "protected" get a unique packet ID (PID) that gets encrypted with the plaintext to ensure each packet that gets crafted
-/// can only be used once. In the validation stage, if the the decrypted PID already exists, then the decryption fails.
-/// NOTE: we must use a circular queue over a simple atomic incrementer because a packet with PID k + n may arrive before
-/// packet with PID k. By using a circular queue, we ensure that packets may arrive out of order, and, that they can still
-/// be kept tracked of within a small range (maybe 100)
+/// Every packet protected gets a unique packet ID (PID), encrypted with the plaintext. On
+/// validation a PID already seen, or more than [`HISTORY_LEN`] below the highest seen, is
+/// refused. Packets may arrive out of order within that window.
 ///
-/// This should be session-unique. There's no point to saving this, especially since re-keying occurs in the networking stack
-#[derive(Serialize, Deserialize)]
+/// Several tasks seal under one key, and a packet can reach the wire after many packets sealed
+/// after it (a sealer preempted between sealing and queueing, or one key shared by a stream and
+/// datagrams). With a window of 1,024, a genuine packet overtaken by more than that was refused,
+/// and an ordered channel waiting for it stalled for good.
 pub struct AntiReplayAttackContainer {
-    // the first value is the number of packets received
-    history: Mutex<(u64, HashSet<u64, NoHashHasher<u64>>)>,
+    history: Mutex<ReplayWindow>,
     // used for getting the next unique outbound PID. Each node has a unique counter
     counter_out: AtomicU64,
 }
@@ -85,111 +84,77 @@ impl AntiReplayAttackContainer {
         self.counter_out.fetch_add(1, ORDERING)
     }
 
-    /// Validates a received PID against a sliding anti-replay window and records it.
+    /// Validates a received PID against the sliding anti-replay window and records it.
     ///
     /// Returns `true` if the PID is fresh (and records it), or `false` if it is a replay
-    /// (already seen) or too old (below the window floor).
-    ///
-    /// The window is `[high_water - HISTORY_LEN, high_water)` where `high_water` is one past the
-    /// largest PID accepted so far (stored in `history.0`). Within that window, out-of-order
-    /// delivery is permitted; every accepted PID is remembered in `history.1` so exact duplicates
-    /// are rejected, and PIDs older than the floor are rejected outright (delayed-replay defense).
-    /// The remembered set is bounded to at most `HISTORY_LEN` entries: as the floor advances,
-    /// PIDs that drop below it are evicted, so memory cannot grow without bound.
-    #[allow(unused_results)]
+    /// (already seen) or too old (more than [`HISTORY_LEN`] below the highest PID accepted).
     pub fn on_pid_received(&self, pid_received: u64) -> bool {
-        let mut queue = self.history.lock();
-        let (high_water, seen) = &mut *queue;
-
-        // Floor of the acceptance window: the lowest PID we will still consider. PIDs below the
-        // floor have aged out of the window and are rejected to prevent delayed replays.
-        let floor = high_water.saturating_sub(HISTORY_LEN);
-
-        if pid_received < floor {
-            log::error!(target: "citadel", "[ARA] out of window! Recv: {pid_received}. Floor: {floor}");
-            return false;
-        }
-
-        if !seen.insert(pid_received) {
-            // Already present => exact replay.
-            log::error!(target: "citadel", "[ARA] packet {pid_received} already arrived!");
-            return false;
-        }
-
-        // Advance the high-water mark (one past the largest accepted PID) and evict any entries
-        // that have fallen below the new floor, keeping the tracked set bounded.
-        let new_high_water = (*high_water).max(pid_received.saturating_add(1));
-        let new_floor = new_high_water.saturating_sub(HISTORY_LEN);
-        if new_floor > floor {
-            if new_floor.saturating_sub(floor) >= HISTORY_LEN {
-                // Large forward jump: cheaper to retain than to remove one-by-one.
-                seen.retain(|&pid| pid >= new_floor);
-            } else {
-                for stale in floor..new_floor {
-                    seen.remove(&stale);
-                }
+        match self.history.lock().accept(pid_received) {
+            Verdict::Fresh => true,
+            Verdict::Duplicate => {
+                log::error!(target: "citadel", "[ARA] packet {pid_received} already arrived!");
+                false
+            }
+            Verdict::BelowFloor { floor } => {
+                log::error!(target: "citadel", "[ARA] out of window! Recv: {pid_received}. Floor: {floor}");
+                false
             }
         }
-        *high_water = new_high_water;
-
-        true
     }
 
     pub fn has_tracked_packets(&self) -> bool {
-        (self.counter_out.load(ORDERING) != 0) || (self.history.lock().0 != 0)
+        (self.counter_out.load(ORDERING) != 0) || (self.history.lock().high_water() != 0)
     }
 
     pub fn reset(&self) {
         self.counter_out.store(0, ORDERING);
-        let mut lock = self.history.lock();
-        lock.0 = 0;
-        lock.1 = HashSet::with_capacity_and_hasher(HISTORY_LEN as usize, Default::default());
+        *self.history.lock() = ReplayWindow::default();
     }
 }
 
 impl Default for AntiReplayAttackContainer {
     fn default() -> Self {
         Self {
-            history: Mutex::new((
-                0,
-                HashSet::with_capacity_and_hasher(HISTORY_LEN as usize, Default::default()),
-            )),
+            history: Mutex::new(ReplayWindow::default()),
             counter_out: AtomicU64::new(0),
         }
     }
 }
 
-struct NoHashHasher<T>(u64, PhantomData<T>);
+/// The stored form, unchanged from when the window was a set: one past the highest PID
+/// accepted, the PIDs seen within the window, and the outbound counter. A container stored by
+/// either form loads into the other.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "AntiReplayAttackContainer")]
+struct Stored {
+    history: (u64, Vec<u64>),
+    counter_out: u64,
+}
 
-impl<T> Default for NoHashHasher<T> {
-    fn default() -> Self {
-        NoHashHasher(0, PhantomData)
+impl Serialize for AntiReplayAttackContainer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let history = {
+            let window = self.history.lock();
+            (window.high_water(), window.seen().collect())
+        };
+        Stored {
+            history,
+            counter_out: self.counter_out.load(ORDERING),
+        }
+        .serialize(serializer)
     }
 }
 
-trait IsEnabled {}
-
-impl IsEnabled for u64 {}
-
-impl<T: IsEnabled> Hasher for NoHashHasher<T> {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, _: &[u8]) {
-        panic!("Invalid use of NoHashHasher")
-    }
-
-    fn write_u64(&mut self, n: u64) {
-        self.0 = n
-    }
-}
-
-impl<T: IsEnabled> BuildHasher for NoHashHasher<T> {
-    type Hasher = Self;
-
-    fn build_hasher(&self) -> Self::Hasher {
-        Self::default()
+impl<'de> Deserialize<'de> for AntiReplayAttackContainer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Stored {
+            history: (high_water, seen),
+            counter_out,
+        } = Stored::deserialize(deserializer)?;
+        Ok(Self {
+            history: Mutex::new(ReplayWindow::restore(high_water, seen)),
+            counter_out: AtomicU64::new(counter_out),
+        })
     }
 }
 
@@ -197,10 +162,15 @@ impl<T: IsEnabled> BuildHasher for NoHashHasher<T> {
 mod tests {
     use super::{AntiReplayAttackContainer, HISTORY_LEN};
 
+    impl AntiReplayAttackContainer {
+        fn tracked(&self) -> u64 {
+            self.history.lock().seen().count() as u64
+        }
+    }
     #[test]
     fn accepts_in_order_pids() {
         let ara = AntiReplayAttackContainer::default();
-        for pid in 0..2048u64 {
+        for pid in 0..(2 * HISTORY_LEN) {
             assert!(
                 ara.on_pid_received(pid),
                 "in-order pid {pid} should be accepted"
@@ -252,7 +222,7 @@ mod tests {
         for pid in 0..(HISTORY_LEN * 8) {
             assert!(ara.on_pid_received(pid));
         }
-        let len = ara.history.lock().1.len() as u64;
+        let len = ara.tracked();
         assert!(
             len <= HISTORY_LEN + 1,
             "tracked set len {len} exceeded window bound {HISTORY_LEN}"
@@ -268,7 +238,7 @@ mod tests {
         let high = HISTORY_LEN * 100;
         assert!(ara.on_pid_received(high));
         assert!(!ara.on_pid_received(0), "pid 0 aged out after the jump");
-        let len = ara.history.lock().1.len() as u64;
+        let len = ara.tracked();
         assert!(
             len <= HISTORY_LEN + 1,
             "tracked set len {len} not bounded after jump"
