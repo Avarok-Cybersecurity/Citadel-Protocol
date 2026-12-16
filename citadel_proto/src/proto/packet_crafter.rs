@@ -161,6 +161,8 @@ impl<R: Ratchet> ObjectTransmitter<R> {
             }
             None => this.generate_group_header(virtual_target_type)?,
         };
+        #[cfg(test)]
+        crate::proto::seal_order_hook::after_seal();
         this.to_primary_stream
             .unbounded_send(header)
             .map_err(|err| error!(ErrorCode::GroupHeaderTransmitFailed, format!("{err:?}")))
