@@ -18,13 +18,14 @@
 //! Either way, shutting the write half down is the graceful close it was before: a TCP FIN, a TLS
 //! close_notify then FIN, a QUIC or WebTransport stream finish. The reader keeps reading after it.
 
+use super::frame_sink::FrameSink;
 use crate::macros::ContextRequirements;
 use citadel_io::tokio::io::{AsyncRead, AsyncWrite};
 
 /// An ordered, reliable byte stream that hands its reading and its writing to two owners.
 pub trait CitadelStream: AsyncRead + AsyncWrite + Unpin + ContextRequirements + Sized {
     type ReadHalf: AsyncRead + Unpin + ContextRequirements;
-    type WriteHalf: AsyncWrite + Unpin + ContextRequirements;
+    type WriteHalf: FrameSink + ContextRequirements;
 
     fn into_split(self) -> (Self::ReadHalf, Self::WriteHalf);
 }
@@ -41,6 +42,8 @@ macro_rules! split_behind_lock {
                 citadel_io::tokio::io::split(self)
             }
         }
+
+        impl $crate::proto::misc::frame_sink::FrameSink for citadel_io::tokio::io::WriteHalf<$stream> {}
     )+};
 }
 

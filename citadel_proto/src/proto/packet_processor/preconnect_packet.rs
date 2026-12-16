@@ -36,7 +36,7 @@ use netbeam::sync::RelativeNodeType;
 
 use crate::constants::HOLE_PUNCH_SYNC_TIME_MULTIPLIER;
 use crate::error::NetworkError;
-use crate::proto::misc::udp_internal_interface::UdpSplittableTypes;
+use crate::proto::misc::udp_internal_interface::{DatagramCitadelSocket, UdpSplittableTypes};
 use crate::proto::packet::packet_flags::payload_identifiers;
 use crate::proto::packet_crafter::peer_cmd::C2S_IDENTITY_CID;
 use crate::proto::peer::hole_punch_compat_sink_stream::{

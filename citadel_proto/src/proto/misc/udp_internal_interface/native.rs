@@ -1,11 +1,12 @@
-//! Native `UdpSplittableTypes`: QUIC datagrams, a raw hole-punched socket, or a WebRTC channel.
+//! Native `UdpSplittableTypes`: QUIC datagrams, a raw hole-punched socket, or a WebRTC channel,
+//! each a [`DatagramCitadelSocket`], and the enum one too.
 
 use super::quic::QuicUdpSocketConnector;
 use super::raw::RawUdpSocketConnector;
 use super::webrtc::RtcDatagrams;
-use super::{UdpSink, UdpSplittable, UdpStream};
+use super::{DatagramCitadelSocket, UdpSink, UdpStream};
 use crate::functional::PairMap;
-use citadel_io::{error, ErrorCode, NetworkError};
+use citadel_io::NetworkError;
 use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
 use std::net::SocketAddr;
 
@@ -18,57 +19,41 @@ pub enum UdpSplittableTypes {
     WebRtc(RtcDatagrams),
 }
 
-impl UdpSplittableTypes {
-    pub fn split(self) -> (Box<dyn UdpSink>, Box<dyn UdpStream>) {
-        match self {
-            Self::Quic(quic) => quic
-                .split_sink_stream()
-                .map_left(|r| Box::new(r) as _)
-                .map_right(|r| Box::new(r) as _),
-            Self::Raw(raw) => raw
-                .split_sink_stream()
-                .map_left(|r| Box::new(r) as _)
-                .map_right(|r| Box::new(r) as _),
-            Self::WebRtc(rtc) => rtc
-                .split_sink_stream()
-                .map_left(|r| Box::new(r) as _)
-                .map_right(|r| Box::new(r) as _),
+/// Runs `$body` with `$socket` bound to whichever transport `$this` holds.
+macro_rules! each {
+    ($this:expr, $socket:ident => $body:expr) => {
+        match $this {
+            UdpSplittableTypes::Quic($socket) => $body,
+            UdpSplittableTypes::Raw($socket) => $body,
+            UdpSplittableTypes::WebRtc($socket) => $body,
         }
+    };
+}
+
+impl DatagramCitadelSocket for UdpSplittableTypes {
+    type Sender = Box<dyn UdpSink>;
+    type Receiver = Box<dyn UdpStream>;
+
+    fn into_split(self) -> (Self::Sender, Self::Receiver) {
+        each!(self, socket => socket
+            .into_split()
+            .map_left(|sender| Box::new(sender) as _)
+            .map_right(|receiver| Box::new(receiver) as _))
     }
 
-    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        match self {
-            Self::Quic(quic) => quic.local_addr(),
-            Self::Raw(raw) => raw.local_addr(),
-            Self::WebRtc(rtc) => rtc.local_addr(),
-        }
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        each!(self, socket => socket.local_addr())
     }
 
-    pub fn peer_addr(&self) -> TargettedSocketAddr {
-        match self {
-            Self::Quic(quic) => TargettedSocketAddr::new_invariant(quic.remote_address()),
-            Self::Raw(raw) => TargettedSocketAddr::new_invariant(raw.peer_addr()),
-            Self::WebRtc(_) => TargettedSocketAddr::new_invariant(super::webrtc::NO_ADDR),
-        }
+    fn peer_addr(&self) -> TargettedSocketAddr {
+        each!(self, socket => socket.peer_addr())
     }
 
-    /// QUIC and ICE keep their path alive, RAW UDP does not
-    pub(crate) fn needs_manual_ka(&self) -> bool {
-        matches!(self, UdpSplittableTypes::Raw(..))
+    fn max_datagram_len(&self) -> Result<usize, NetworkError> {
+        each!(self, socket => socket.max_datagram_len())
     }
 
-    /// Hard per-datagram ceiling of this transport (header + AEAD trailer + payload). Taken once
-    /// at subsystem spawn: QUIC only ever grows it via PMTUD, so the initial value is a safe floor.
-    pub(crate) fn max_datagram_len(&self) -> Result<usize, NetworkError> {
-        match self {
-            Self::Quic(quic) => quic.max_datagram_len().ok_or_else(|| {
-                error!(
-                    ErrorCode::UdpDatagramsUnsupported,
-                    "QUIC datagrams disabled"
-                )
-            }),
-            Self::Raw(_) => Ok(crate::constants::RAW_UDP_SAFE_DATAGRAM_LEN),
-            Self::WebRtc(_) => Ok(crate::proto::peer::webrtc_path::end::DATAGRAM_LEN),
-        }
+    fn needs_manual_ka(&self) -> bool {
+        each!(self, socket => socket.needs_manual_ka())
     }
 }

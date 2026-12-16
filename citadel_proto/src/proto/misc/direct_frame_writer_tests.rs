@@ -1,6 +1,7 @@
 //! The coalescing frame writer: the same bytes as one write per buffer, in one write per burst.
 
 use super::direct_frame_writer::{DirectFrameWriter, STAGE_CAPACITY};
+use super::frame_sink::FrameSink;
 use crate::proto::outbound_sender::OutboundPacket;
 use crate::proto::packet::HeaderObfuscator;
 use bytes::{Bytes, BytesMut};
@@ -55,26 +56,28 @@ impl AsyncWrite for Recorder {
     }
 }
 
+impl FrameSink for Recorder {}
+
 /// The writer's drop spawns its shutdown, which a single-threaded build runs on a `LocalSet`.
-async fn local(test: impl std::future::Future<Output = ()>) {
+pub(super) async fn local(test: impl std::future::Future<Output = ()>) {
     tokio::task::LocalSet::new().run_until(test).await
 }
 
-fn obfuscators() -> [HeaderObfuscator; 2] {
+pub(super) fn obfuscators() -> [HeaderObfuscator; 2] {
     [
         HeaderObfuscator::new(true, HeaderObfuscatorSettings::Disabled),
         HeaderObfuscator::new(true, HeaderObfuscatorSettings::EnabledWithKey(0x5eed_c0de)),
     ]
 }
 
-fn body(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn body(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u8).wrapping_mul(13) ^ seed)
         .collect()
 }
 
 /// A mix of frames: small and large, contiguous and split, and one larger than the staging buffer.
-fn frames() -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+pub(super) fn frames() -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
     let mut frames = Vec::new();
     for i in 0..40u8 {
         frames.push((body(66 + i as usize, i), (i % 2 == 0).then(|| body(480, i))));
@@ -86,7 +89,10 @@ fn frames() -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
 }
 
 /// What the per-buffer writer put on the wire: prefix, obfuscated header, payload.
-fn reference(frames: &[(Vec<u8>, Option<Vec<u8>>)], obfuscator: &HeaderObfuscator) -> Vec<u8> {
+pub(super) fn reference(
+    frames: &[(Vec<u8>, Option<Vec<u8>>)],
+    obfuscator: &HeaderObfuscator,
+) -> Vec<u8> {
     let mut wire = Vec::new();
     for (head, tail) in frames {
         let mut head = BytesMut::from(&head[..]);
@@ -99,7 +105,7 @@ fn reference(frames: &[(Vec<u8>, Option<Vec<u8>>)], obfuscator: &HeaderObfuscato
     wire
 }
 
-fn packet(head: &[u8], tail: &Option<Vec<u8>>) -> OutboundPacket {
+pub(super) fn packet(head: &[u8], tail: &Option<Vec<u8>>) -> OutboundPacket {
     match tail {
         Some(tail) => OutboundPacket::Split {
             header: BytesMut::from(head),

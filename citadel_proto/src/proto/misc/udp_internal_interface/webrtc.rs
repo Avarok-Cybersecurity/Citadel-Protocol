@@ -7,10 +7,11 @@ use std::task::{Context, Poll};
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio::sync::mpsc;
 use citadel_io::tokio_util::sync::PollSender;
+use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
 use citadel_wire::udp_traversal::webrtc::RtcChannel;
 use futures::{Sink, Stream};
 
-use super::UdpSplittable;
+use super::DatagramCitadelSocket;
 use crate::error::NetworkError;
 
 /// The address reported for a WebRTC channel, whose real ones ICE owns and may change.
@@ -24,11 +25,11 @@ impl RtcDatagrams {
     }
 }
 
-impl UdpSplittable for RtcDatagrams {
-    type Sink = RtcDatagramSink;
-    type Stream = RtcDatagramStream;
+impl DatagramCitadelSocket for RtcDatagrams {
+    type Sender = RtcDatagramSink;
+    type Receiver = RtcDatagramStream;
 
-    fn split_sink_stream(self) -> (Self::Sink, Self::Stream) {
+    fn into_split(self) -> (Self::Sender, Self::Receiver) {
         let RtcChannel { sender, messages } = self.0;
         (
             RtcDatagramSink(PollSender::new(sender)),
@@ -39,9 +40,22 @@ impl UdpSplittable for RtcDatagrams {
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
         Ok(NO_ADDR)
     }
+
+    fn peer_addr(&self) -> TargettedSocketAddr {
+        TargettedSocketAddr::new_invariant(NO_ADDR)
+    }
+
+    fn max_datagram_len(&self) -> Result<usize, NetworkError> {
+        Ok(crate::proto::peer::webrtc_path::end::DATAGRAM_LEN)
+    }
+
+    /// ICE keeps its own path alive.
+    fn needs_manual_ka(&self) -> bool {
+        false
+    }
 }
 
-pub(crate) struct RtcDatagramSink(PollSender<Vec<u8>>);
+pub struct RtcDatagramSink(PollSender<Vec<u8>>);
 
 fn closed<E>(_: E) -> NetworkError {
     NetworkError::msg("the WebRTC datagram channel closed")
@@ -68,7 +82,7 @@ impl Sink<Bytes> for RtcDatagramSink {
     }
 }
 
-pub(crate) struct RtcDatagramStream(mpsc::Receiver<Vec<u8>>);
+pub struct RtcDatagramStream(mpsc::Receiver<Vec<u8>>);
 
 impl Stream for RtcDatagramStream {
     type Item = Result<(BytesMut, SocketAddr), std::io::Error>;
@@ -76,6 +90,7 @@ impl Stream for RtcDatagramStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0
             .poll_recv(cx)
-            .map(|message| message.map(|bytes| Ok((BytesMut::from(&bytes[..]), NO_ADDR))))
+            // A `Vec` becomes a `BytesMut` without a copy.
+            .map(|message| message.map(|bytes| Ok((BytesMut::from(Bytes::from(bytes)), NO_ADDR))))
     }
 }

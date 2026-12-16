@@ -4,23 +4,24 @@
 //! codec, no intermediate write buffer, no per-datagram copy. The recv half reuses one
 //! `CODEC_BUFFER_CAPACITY` scratch buffer and hands out `split_to(n)` slices.
 
-use super::UdpSplittable;
+use super::DatagramCitadelSocket;
 use crate::constants::CODEC_BUFFER_CAPACITY;
 use crate::proto::peer::p2p_conn_handler::generic_error;
 use bytes::{Bytes, BytesMut};
 use citadel_io::tokio::net::UdpSocket;
 use citadel_io::NetworkError;
+use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
 use futures::{Sink, Stream};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 
-impl UdpSplittable for RawUdpSocketConnector {
-    type Sink = RawUdpSocketSink;
-    type Stream = RawUdpSocketStream;
+impl DatagramCitadelSocket for RawUdpSocketConnector {
+    type Sender = RawUdpSocketSink;
+    type Receiver = RawUdpSocketStream;
 
-    fn split_sink_stream(self) -> (Self::Sink, Self::Stream) {
+    fn into_split(self) -> (Self::Sender, Self::Receiver) {
         (self.sink, self.stream)
     }
 
@@ -29,6 +30,19 @@ impl UdpSplittable for RawUdpSocketConnector {
             .as_ref()
             .map(|r| *r)
             .map_err(|err| generic_error(format!("{err:?}")))
+    }
+
+    fn peer_addr(&self) -> TargettedSocketAddr {
+        TargettedSocketAddr::new_invariant(self.sink.peer_addr)
+    }
+
+    fn max_datagram_len(&self) -> Result<usize, NetworkError> {
+        Ok(crate::constants::RAW_UDP_SAFE_DATAGRAM_LEN)
+    }
+
+    /// Nothing below a raw socket keeps a NAT binding open.
+    fn needs_manual_ka(&self) -> bool {
+        true
     }
 }
 
@@ -70,13 +84,9 @@ impl RawUdpSocketConnector {
             local_addr,
         }
     }
-
-    pub(crate) fn peer_addr(&self) -> SocketAddr {
-        self.sink.peer_addr
-    }
 }
 
-pub(crate) struct RawUdpSocketSink {
+pub struct RawUdpSocketSink {
     socket: Arc<UdpSocket>,
     peer_addr: SocketAddr,
     pending: Option<Bytes>,
@@ -113,7 +123,7 @@ impl Sink<Bytes> for RawUdpSocketSink {
     }
 }
 
-pub(crate) struct StandardRecv {
+pub struct StandardRecv {
     socket: Arc<UdpSocket>,
     scratch: BytesMut,
 }
@@ -151,7 +161,7 @@ impl StandardRecv {
 
 // Inbound recv half. Standard tokio path by default; on Linux with the `io-uring` feature and a
 // successful ring init, the io_uring backend (in citadel_io) drives recv instead.
-pub(crate) enum RawUdpSocketStream {
+pub enum RawUdpSocketStream {
     Standard(StandardRecv),
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
     IoUring(citadel_io::IoUringUdpReceiver),
