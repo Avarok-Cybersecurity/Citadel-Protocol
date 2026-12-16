@@ -97,6 +97,9 @@ pub mod export;
 
 /// For protecting against replay attacks
 pub mod replay_attack_container;
+mod replay_window;
+#[cfg(test)]
+mod replay_window_tests;
 
 /// For abstracting-away the use of aead
 pub mod encryption;
