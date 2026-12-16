@@ -1,4 +1,5 @@
-//! The OS side of memory hygiene: locking pages (counted by [`super::page_locks`]) and wiping.
+//! The OS side of memory hygiene: locking pages (counted by [`super::page_locks`]). Wiping is
+//! `SecBuffer`'s, through the `zeroize` crate.
 
 #[cfg(not(target_family = "wasm"))]
 use super::page_locks::{PageCounts, PageLocker};
@@ -124,33 +125,3 @@ pub(crate) fn lock(_ptr: *const u8, _len: usize) -> Result<(), i32> {
 
 #[cfg(target_family = "wasm")]
 pub(crate) fn unlock(_ptr: *const u8, _len: usize) {}
-
-/// General `memset`.
-#[inline(never)]
-unsafe fn memset(s: *mut u8, c: u8, n: usize) {
-    volatile_set(s, c, n)
-}
-
-/// General `memzero`.
-/// # Safety
-///
-/// uses libc functions with proper len and start ptr idx
-#[inline]
-pub unsafe fn zeroize(dest: *const u8, n: usize) {
-    memset(dest as *mut u8, 0, n);
-    atomic_fence()
-}
-
-/// Uses a fence to ensure operations are not reordered when zeroing
-#[inline]
-fn atomic_fence() {
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-}
-
-#[inline]
-unsafe fn volatile_set<T: Copy + Sized>(dst: *mut T, src: T, count: usize) {
-    for i in 0..count {
-        let ptr = dst.add(i);
-        std::ptr::write_volatile(ptr, src);
-    }
-}

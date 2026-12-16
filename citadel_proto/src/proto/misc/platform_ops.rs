@@ -64,7 +64,7 @@ impl From<std::fs::Metadata> for TransferMetadata {
 /// Business logic uses `T: PlatformOps` and calls `T::method()` directly —
 /// no cfg gates, no dispatch modules.
 #[allow(private_interfaces)]
-pub trait PlatformOps: ProtocolIO {
+pub trait PlatformOps: ProtocolIO<Stream: super::citadel_stream::CitadelStream> {
     // ── NAT identification ──
 
     /// Identify local NAT type via STUN servers.

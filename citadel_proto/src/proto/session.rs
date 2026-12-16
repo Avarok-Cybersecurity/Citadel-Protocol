@@ -61,6 +61,7 @@ use crate::proto::misc;
 use crate::proto::misc::dual_cell::DualCell;
 use crate::proto::misc::dual_late_init::DualLateInit;
 use crate::proto::misc::dual_rwlock::DualRwLock;
+use crate::proto::session_inbound_frame::{handle_frame, InboundContext, InboundFrame};
 use crate::proto::session_resume::HeldSessionResume;
 use crate::proto::session_send::{reject_pending_message, send_ratchet_message};
 use crate::proto::session_unsent::stop_sender;
@@ -1105,14 +1106,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Debug))
     )]
     pub(crate) async fn outbound_stream<
-        S: citadel_io::tokio::io::AsyncWrite
-            + citadel_io::tokio::io::AsyncRead
-            + Unpin
-            + crate::macros::ContextRequirements
-            + 'static,
+        W: citadel_io::tokio::io::AsyncWrite + Unpin + crate::macros::ContextRequirements,
     >(
         mut primary_outbound_rx: OutboundPrimaryStreamReceiver,
-        writer: misc::PrimaryStreamWriter<S>,
+        writer: misc::direct_frame_writer::DirectFrameWriter<W>,
         header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
     ) -> Result<(), NetworkError> {
@@ -1129,14 +1126,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     /// Writes what `primary_outbound_rx` yields to `writer`, leaving the receiver to the caller so
     /// whatever is still queued when the stream ends can go out over the next one.
     pub(crate) async fn write_outbound<
-        S: citadel_io::tokio::io::AsyncWrite
-            + citadel_io::tokio::io::AsyncRead
-            + Unpin
-            + crate::macros::ContextRequirements
-            + 'static,
+        W: citadel_io::tokio::io::AsyncWrite + Unpin + crate::macros::ContextRequirements,
     >(
         primary_outbound_rx: &mut OutboundPrimaryStreamReceiver,
-        mut writer: misc::PrimaryStreamWriter<S>,
+        mut writer: misc::direct_frame_writer::DirectFrameWriter<W>,
         mut header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
         mut journal: Option<crate::proto::link::journal::WriterJournal>,
@@ -1288,75 +1281,6 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
             )
         };
 
-        async fn evaluate_result<R: Ratchet, T: PlatformOps>(
-            result: Result<PrimaryProcessorResult, NetworkError>,
-            primary_stream: &OutboundPrimaryStreamSender,
-            kernel_tx: &UnboundedSender<NodeResult<R>>,
-            session: &CitadelSession<R, T>,
-            cid_opt: Option<u64>,
-        ) -> std::io::Result<()> {
-            let mut session_closing_error: Option<String> = None;
-            match result {
-                Ok(PrimaryProcessorResult::ReplyToSender(packet)) => {
-                    CitadelSession::<R, T>::send_to_primary_stream_closure(
-                        primary_stream,
-                        kernel_tx,
-                        packet,
-                        None,
-                        cid_opt,
-                    )
-                    .map_err(|err| {
-                        std::io::Error::other(format!(
-                            "Unable to ReplyToSender: {:?}",
-                            err.into_string()
-                        ))
-                    })?;
-                }
-
-                Ok(PrimaryProcessorResult::EndSessionAndReplyToSender(packet, err)) => {
-                    // Set state to Disconnecting immediately so new connection attempts can wait
-                    session.state.set(SessionState::Disconnecting);
-                    session_closing_error = Some(err.to_string());
-                    // The reply must be on the socket before the reader ends, because ending it
-                    // drops the writer. Queued and left to yields and a sleep, it lost the race on
-                    // loaded runners and the peer saw a bare EOF instead of the refusal. The same
-                    // flush barrier as the disconnect responder's FINAL: acknowledged once the
-                    // writer has flushed, bounded for a peer that has stopped reading.
-                    if let Ok(sent) = citadel_io::time::timeout(
-                        FINAL_REPLY_FLUSH_GRACE,
-                        primary_stream.send_and_flush(packet),
-                    )
-                    .await
-                    {
-                        sent.map_err(|_| std::io::Error::other("Unable to send the final reply"))?;
-                    }
-                }
-
-                Err(reason) => {
-                    // Set state to Disconnecting immediately so new connection attempts can wait
-                    session.state.set(SessionState::Disconnecting);
-                    session_closing_error = Some(reason.to_string());
-                }
-
-                Ok(PrimaryProcessorResult::EndSession(reason)) => {
-                    // Set state to Disconnecting immediately so new connection attempts can wait
-                    session.state.set(SessionState::Disconnecting);
-                    session_closing_error = Some(reason.to_string());
-                }
-
-                Ok(PrimaryProcessorResult::Void) => {
-                    // this implies that the packet processor found no reason to return a message
-                }
-            }
-
-            if let Some(err) = session_closing_error {
-                log::error!(target: "citadel", "[PrimaryProcessor] session ending: {err:?} | Session end state: {:?}", session.state.get());
-                Err(std::io::Error::other(err))
-            } else {
-                Ok(())
-            }
-        }
-
         fn handle_session_terminating_error<R: Ratchet, T: PlatformOps>(
             session: &CitadelSession<R, T>,
             err: std::io::Error,
@@ -1447,6 +1371,17 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         // handler, whose first poll may come after a later packet's.
         let group_lane = crate::proto::group_lane::GroupLane::default();
         let group_lane = &group_lane;
+        let context = InboundContext {
+            session: this_main,
+            meter,
+            session_cid,
+            remote_peer: *remote_peer,
+            local_primary_port: *local_primary_port,
+            primary_stream,
+            kernel_tx,
+            is_server,
+        };
+        let context = &context;
         let res = reader
             .try_for_each_concurrent(Some(INBOUND_CONCURRENCY_LIMIT), |mut packet| {
                 let deobfuscated = header_obfuscator.on_packet_received(&mut packet);
@@ -1461,42 +1396,14 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
                     && !fenced
                     && crate::proto::group_lane::is_group_broadcast(&packet[..]))
                 .then(|| group_lane.take());
-                async move {
-                    if fenced {
-                        return Ok(());
-                    }
-                    if let Some(received) = ack {
-                        crate::proto::link::journal::ack::send(this_main, received);
-                    }
-                    log::trace!(
-                        "RECV Raw packet (header only | is_server: {is_server}): {:?} | Len: {}",
-                        &packet.as_bytes()[..HDP_HEADER_BYTE_LEN.min(packet.len())],
-                        packet.len()
-                    );
-                    if !deobfuscated.map_err(|err| std::io::Error::other(err.into_string()))? {
-                        return Ok(());
-                    }
-                    meter.received(&packet);
-
-                    let session_cid: Option<u64> = session_cid.get();
-                    let result = packet_processor::raw_primary_packet::process_raw_packet(
-                        session_cid,
-                        this_main,
-                        *remote_peer,
-                        *local_primary_port,
-                        packet,
-                        turn,
-                    )
-                    .await;
-
-                    // (Formerly slept 100ms here on a terminating result to mask a teardown↔reconnect
-                    // race: a peer's reconnect SYN could reach the server before the old session left its
-                    // `sessions` map, and the manager rejected it as "already connected". That is now fixed
-                    // properly at the source — the disconnect responder transitions to `Disconnecting`
-                    // before replying FINAL (see disconnect_packet.rs), so the reconnect deterministically
-                    // takes the event-driven wait-for-clean-drop path. No sleep needed.)
-                    evaluate_result(result, primary_stream, kernel_tx, this_main, session_cid).await
-                }
+                let frame = InboundFrame {
+                    packet,
+                    deobfuscated,
+                    fenced,
+                    ack,
+                    turn,
+                };
+                handle_frame(context, frame)
             })
             .map_err(|err| handle_session_terminating_error(this_main, err, is_server, peer));
         let res = citadel_io::tokio::select! {

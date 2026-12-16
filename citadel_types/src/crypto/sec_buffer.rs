@@ -1,9 +1,11 @@
 //! [`SecBuffer`]: bytes whose whole allocation is kept out of swap while held and wiped before
 //! it is freed.
 //!
-//! Locking and wiping cover the allocation's full capacity, not just its length, since a buffer
-//! that shrank still holds its old bytes. A buffer only ever grows through [`SecBuffer::reserve`],
-//! which wipes the old allocation before freeing it. Pages are locked through a count shared by
+//! Locking covers the allocation's full capacity. Wiping covers every byte the buffer may have
+//! written, not just its length, since a buffer that shrank still holds its old bytes: the
+//! furthest its length has reached in this allocation, or the whole capacity of an allocation it
+//! adopted, whose spare capacity may hold what its last owner truncated away. A buffer only ever
+//! grows through [`SecBuffer::reserve`], which wipes the old allocation before freeing it. Pages are locked through a count shared by
 //! every buffer (`utils::page_locks`), so one buffer releasing a page never unlocks a neighbour's.
 //! A buffer copied from bytes it fits in a small allocation kept locked by its thread
 //! (`sec_buffer_pool`), and goes back there, wiped, when it drops.
@@ -12,10 +14,13 @@ use crate::utils;
 use bytes::{Bytes, BytesMut};
 use std::fmt::{Debug, Formatter};
 use std::sync::atomic::{AtomicBool, Ordering};
+use zeroize::Zeroize;
 
 /// A memory-secure wrapper for shipping around Bytes
 pub struct SecBuffer {
     inner: BytesMut,
+    /// How many leading bytes of the allocation may hold written bytes: what a wipe covers.
+    written: usize,
     /// Whether `inner` came from `sec_buffer_pool`, and goes back there when this drops.
     pooled: bool,
 }
@@ -30,13 +35,30 @@ impl SecBuffer {
     }
 
     pub fn with_capacity(cap: usize) -> Self {
-        Self::from(BytesMut::with_capacity(cap))
+        Self::locked(BytesMut::with_capacity(cap), 0)
+    }
+
+    /// `inner`, locked, of which the first `written` bytes may hold something to wipe.
+    fn locked(inner: BytesMut, written: usize) -> Self {
+        let this = Self {
+            inner,
+            written,
+            pooled: false,
+        };
+        this.lock();
+        this
+    }
+
+    /// Notes that the length may have passed the bytes written so far.
+    fn note_written(&mut self) {
+        self.written = self.written.max(self.inner.len());
     }
 
     /// Returns the inner element without wiping it: the caller takes over its secrecy.
     pub fn into_buffer(mut self) -> BytesMut {
         self.unlock();
         self.pooled = false;
+        self.written = 0;
         std::mem::take(&mut self.inner)
     }
 
@@ -47,12 +69,14 @@ impl SecBuffer {
         };
         let mut this = Self {
             inner,
+            written: 0,
             pooled: true,
         };
         if fresh {
             this.lock();
         }
         this.inner.extend_from_slice(bytes);
+        this.note_written();
         this
     }
 
@@ -86,11 +110,12 @@ impl SecBuffer {
         utils::mem::unlock(ptr, capacity)
     }
 
-    /// Wipes the whole allocation, including any bytes past the current length.
+    /// Wipes every byte the buffer may have written, including any past the current length.
     fn wipe(&mut self) {
-        let (ptr, capacity) = self.region();
-        // SAFETY: `ptr..ptr + capacity` is the allocation this buffer uniquely owns.
-        unsafe { utils::mem::zeroize(ptr, capacity) }
+        let past_len = self.written.saturating_sub(self.inner.len());
+        self.inner.as_mut().zeroize();
+        self.inner.spare_capacity_mut()[..past_len].zeroize();
+        self.written = 0;
     }
 
     pub fn reserve(&mut self, additional: usize) {
@@ -110,6 +135,7 @@ impl SecBuffer {
         self.unlock();
         self.wipe();
         self.inner = grown;
+        self.note_written();
         self.pooled = false;
         self.lock();
     }
@@ -146,13 +172,10 @@ impl From<Vec<u8>> for SecBuffer {
 }
 
 impl From<BytesMut> for SecBuffer {
+    /// Adopts `inner` whole: its spare capacity may hold what its last owner truncated away.
     fn from(inner: BytesMut) -> Self {
-        let this = Self {
-            inner,
-            pooled: false,
-        };
-        this.lock();
-        this
+        let written = inner.capacity();
+        Self::locked(inner, written)
     }
 }
 

@@ -13,11 +13,13 @@ impl SecureBufMutHandle<'_> {
     pub fn extend_from_slice(&mut self, extend: &[u8]) {
         self.inner.reserve(extend.len());
         self.inner.inner.extend_from_slice(extend);
+        self.inner.note_written();
     }
 
     pub fn put_bytes(&mut self, val: u8, count: usize) {
         self.inner.reserve(count);
         self.inner.inner.put_bytes(val, count);
+        self.inner.note_written();
     }
 
     /// Shortens the buffer. The bytes past the new length stay in the allocation until the

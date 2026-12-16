@@ -10,7 +10,6 @@ use citadel_wire::udp_traversal::hole_punched_socket::TargettedSocketAddr;
 use super::end::OpenedPath;
 use super::proof::{PeerProof, RouteProof};
 use super::prover::{promote_when_proven, ProbedRoute};
-use crate::macros::ContextRequirements;
 use crate::proto::link::p2p::stream_end::{carry_stream, CarriedStream};
 use crate::proto::misc::platform_ops::PlatformOps;
 use crate::proto::misc::safe_split_stream;
@@ -49,10 +48,7 @@ pub(super) async fn carry_candidate<R, T, S>(
 where
     R: Ratchet,
     T: PlatformOps,
-    S: citadel_io::tokio::io::AsyncRead
-        + citadel_io::tokio::io::AsyncWrite
-        + Unpin
-        + ContextRequirements,
+    S: crate::proto::misc::citadel_stream::CitadelStream,
 {
     let OpenedPath {
         stream,

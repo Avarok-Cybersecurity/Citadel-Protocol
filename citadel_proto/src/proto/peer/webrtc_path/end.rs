@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::io;
 
-use citadel_io::tokio::io::{AsyncRead, AsyncWrite};
+use crate::proto::misc::citadel_stream::CitadelStream;
 use citadel_wire::udp_traversal::webrtc_types::{Fingerprints, RtcRole, RtcRoute};
 
 use crate::macros::{ContextRequirements, LocalContextRequirements};
@@ -34,7 +34,7 @@ pub(crate) struct EndSpec {
 
 /// One end: a browser's `RTCPeerConnection`, or a native node's `webrtc::RtcPeer`.
 pub(crate) trait WebRtcEnd: Sized + ContextRequirements {
-    type Stream: AsyncRead + AsyncWrite + Unpin + ContextRequirements;
+    type Stream: CitadelStream;
 
     /// Initiator: the offer.
     fn create_offer(
