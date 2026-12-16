@@ -36,6 +36,7 @@ export CITADEL_OTHER_USER="user2"    # Peer's username you want to connect to
    - `client_basic_transient_connection.rs`: Demonstrates temporary connections without persistent user accounts
    - `client_basic_with_server_password.rs`: Shows how to connect to password-protected servers
    - `client_echo.rs`: A simple echo client demonstrating basic message exchange using a credentialed, persistent account
+   - `client_byte_stream.rs`: Reads and writes the channel like a TCP stream (`AsyncRead`/`AsyncWrite`) against `server_echo.rs`
 
 2. **Server Examples**
    - `server_basic.rs`: A basic Citadel server implementation

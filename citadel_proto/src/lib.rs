@@ -629,6 +629,10 @@ pub mod prelude {
     pub use crate::proto::node::CitadelNode;
     pub use crate::proto::outbound_sender::OutboundUdpSender;
     pub use crate::proto::packet_processor::peer::group_broadcast::GroupBroadcast;
+    pub use crate::proto::peer::byte_stream::{
+        PeerByteReadHalf, PeerByteStream, PeerByteWriteHalf, MAX_STREAM_CHUNK_LEN,
+        RECOMMENDED_STREAM_CHUNK_LEN, SEND_CREDIT_BYTES,
+    };
     pub use crate::proto::peer::channel::*;
     pub use crate::proto::peer::class_gates::ClassGates;
     pub use crate::proto::peer::group_channel::{

@@ -19,6 +19,9 @@ mod relay_pair;
 #[cfg(feature = "localhost-testing")]
 use common::group;
 #[cfg(feature = "localhost-testing")]
+#[path = "../common/byte_stream.rs"]
+mod byte_stream;
+#[cfg(feature = "localhost-testing")]
 #[path = "../../../citadel_wire/tests/common/coturn.rs"]
 mod coturn;
 #[cfg(feature = "localhost-testing")]
@@ -60,6 +63,8 @@ mod sqlite_host;
 #[allow(dead_code)]
 mod steps;
 
+mod a_byte_stream_carries_bytes_between_peers;
+mod a_byte_stream_over_c2s;
 mod a_certified_device_connects_as_its_identity;
 mod a_cleanly_closed_link_frees_its_session;
 mod a_dead_path_is_healed_on_request;
