@@ -1105,14 +1105,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Debug))
     )]
     pub(crate) async fn outbound_stream<
-        S: citadel_io::tokio::io::AsyncWrite
-            + citadel_io::tokio::io::AsyncRead
-            + Unpin
-            + crate::macros::ContextRequirements
-            + 'static,
+        W: citadel_io::tokio::io::AsyncWrite + Unpin + crate::macros::ContextRequirements,
     >(
         mut primary_outbound_rx: OutboundPrimaryStreamReceiver,
-        writer: misc::PrimaryStreamWriter<S>,
+        writer: misc::direct_frame_writer::DirectFrameWriter<W>,
         header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
     ) -> Result<(), NetworkError> {
@@ -1129,14 +1125,10 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     /// Writes what `primary_outbound_rx` yields to `writer`, leaving the receiver to the caller so
     /// whatever is still queued when the stream ends can go out over the next one.
     pub(crate) async fn write_outbound<
-        S: citadel_io::tokio::io::AsyncWrite
-            + citadel_io::tokio::io::AsyncRead
-            + Unpin
-            + crate::macros::ContextRequirements
-            + 'static,
+        W: citadel_io::tokio::io::AsyncWrite + Unpin + crate::macros::ContextRequirements,
     >(
         primary_outbound_rx: &mut OutboundPrimaryStreamReceiver,
-        mut writer: misc::PrimaryStreamWriter<S>,
+        mut writer: misc::direct_frame_writer::DirectFrameWriter<W>,
         mut header_obfuscator: HeaderObfuscator,
         meter: StreamMeter,
         mut journal: Option<crate::proto::link::journal::WriterJournal>,

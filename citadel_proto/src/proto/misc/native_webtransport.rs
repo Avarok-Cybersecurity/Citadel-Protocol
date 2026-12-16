@@ -11,8 +11,9 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use citadel_io::tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use std::sync::Arc;
 use wtransport::endpoint::endpoint_side::Client;
-use wtransport::stream::BiStream;
+use wtransport::stream::{BiStream, RecvStream, SendStream};
 use wtransport::{Connection, Endpoint};
 
 use super::accept_loop::within_handshake_deadline;
@@ -54,7 +55,18 @@ impl WebTransportByteStream {
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.local_addr)
     }
+
+    /// The stream's two directions, each holding what keeps the session open (`citadel_stream`).
+    pub(crate) fn into_halves(self) -> (RecvStream, SendStream, WebTransportHandles) {
+        let (send, recv) = self.stream.split();
+        let handles = Arc::new((self._connection, self._client_endpoint));
+        (recv, send, handles)
+    }
 }
+
+/// What a WebTransport stream's halves keep alive between them: the session, and a client's
+/// endpoint.
+pub(crate) type WebTransportHandles = Arc<(Connection, Option<Endpoint<Client>>)>;
 
 impl AsyncRead for WebTransportByteStream {
     fn poll_read(

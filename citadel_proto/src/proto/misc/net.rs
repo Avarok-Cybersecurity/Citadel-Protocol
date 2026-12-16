@@ -118,6 +118,8 @@ impl GenericNetworkStream {
     }
 }
 
+#[path = "net_citadel_stream.rs"]
+pub(crate) mod citadel_stream;
 #[path = "net_stream_io.rs"]
 mod stream_io;
 
