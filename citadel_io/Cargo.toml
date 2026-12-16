@@ -47,7 +47,7 @@ tokio = { workspace = true, features = [
     "parking_lot",
     "net",
 ] }
-tokio-util = { workspace = true, features = ["codec", "time", "io", "net"] }
+tokio-util = { workspace = true, features = ["codec", "time", "io", "io-util", "net"] }
 tokio-stream = { workspace = true }
 parking_lot = { workspace = true }
 

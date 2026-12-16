@@ -20,6 +20,10 @@ name = "client_echo"
 path = "examples/c2s/client_echo.rs"
 
 [[example]]
+name = "client_byte_stream"
+path = "examples/c2s/client_byte_stream.rs"
+
+[[example]]
 name = "server_basic"
 path = "examples/c2s/server_basic.rs"
 

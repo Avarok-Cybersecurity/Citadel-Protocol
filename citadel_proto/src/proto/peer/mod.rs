@@ -38,6 +38,7 @@ pub(crate) mod mailbox;
 /// For managing the state of peer-related activities
 pub mod peer_layer;
 
+pub mod byte_stream;
 pub mod channel;
 
 pub mod group_channel;

@@ -26,7 +26,7 @@ pub(crate) type RatchetOut = RatchetMessage<MessengerLayerOrderedMessage<UserMes
 
 /// How many bytes of a connection's messages a send may have handed over that its message sender
 /// has not yet put on the stream.
-pub(crate) const SEND_CREDIT_BYTES: usize = 4 * 1024 * 1024;
+pub const SEND_CREDIT_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) struct SendCredit {
     window: usize,

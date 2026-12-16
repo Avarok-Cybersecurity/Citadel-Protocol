@@ -241,6 +241,12 @@ impl<R: Ratchet> PeerChannel<R> {
         opened.then_some(NegotiationLane { shared })
     }
 
+    /// Where the lane records the reason the peer gave for closing; `None` on a client-server
+    /// channel.
+    pub(crate) fn peer_closing(&self) -> Option<PeerClosing> {
+        self.lane.as_ref().map(|lane| lane.closing.clone())
+    }
+
     /// The connection's key-epoch surface (its ratchet manager, message floor and id), for the
     /// negotiation layer's `KeyExchange` port. `Some` on a P2P channel.
     pub fn key_epoch(&self) -> Option<KeyEpochHandle<R>> {
