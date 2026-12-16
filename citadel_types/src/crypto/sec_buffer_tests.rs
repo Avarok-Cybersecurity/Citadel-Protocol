@@ -86,3 +86,44 @@ fn only_small_unchanged_allocations_are_kept() {
     .join()
     .unwrap();
 }
+
+/// A wipe covers the furthest the length has reached in the allocation, not the length now: a
+/// kept allocation, read whole when idle again, holds nothing any buffer wrote into it.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_kept_allocation_holds_nothing_any_buffer_wrote_into_it() {
+    use super::super::sec_buffer_pool::CLASSES;
+    std::thread::spawn(|| {
+        let class = CLASSES[3];
+        let first = SecBuffer::from(&vec![0x55u8; class][..]);
+        let ptr = first.inner.as_ptr() as usize;
+        drop(first);
+        let mut second = SecBuffer::from(&[0xAAu8; 1150][..]);
+        assert_eq!(second.inner.as_ptr() as usize, ptr, "reused");
+        second.handle().extend_from_slice(&[0xBBu8; 1850]);
+        assert_eq!(second.inner.as_ptr() as usize, ptr, "grown in place");
+        second.handle().truncate(10);
+        drop(second);
+        // SAFETY: the allocation is kept alive, idle, by this thread's pool.
+        let kept = unsafe { std::slice::from_raw_parts(ptr as *const u8, class) };
+        let left = kept.iter().position(|byte| *byte != 0);
+        assert_eq!(left, None, "a written byte survived the wipe");
+    })
+    .join()
+    .unwrap();
+}
+
+/// An adopted allocation's spare capacity may hold what its last owner truncated away; the wipe
+/// covers all of it.
+#[test]
+fn an_adopted_allocation_is_wiped_through_its_spare_capacity() {
+    let mut adopted = BytesMut::with_capacity(64);
+    adopted.extend_from_slice(&[0xCCu8; 64]);
+    adopted.truncate(8);
+    let mut b = SecBuffer::from(adopted);
+    b.wipe();
+    // SAFETY: the allocation holds 64 initialised bytes (written above); truncating changed only
+    // the length, so reading them through the base pointer stays in bounds.
+    let held = unsafe { std::slice::from_raw_parts(b.inner.as_ptr(), 64) };
+    assert!(held.iter().all(|byte| *byte == 0), "{held:?}");
+}
