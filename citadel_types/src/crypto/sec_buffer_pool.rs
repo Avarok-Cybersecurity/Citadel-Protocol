@@ -10,9 +10,10 @@ use bytes::BytesMut;
 use std::cell::RefCell;
 
 /// The capacities a kept allocation has. A buffer longer than the last is never kept.
-pub(super) const CLASSES: [usize; 4] = [64, 256, 1024, 4096];
-/// How many idle allocations of each class one thread keeps: at most 86 KiB per thread.
-pub(super) const IDLE_PER_CLASS: usize = 16;
+pub(super) const CLASSES: [usize; 6] = [64, 256, 1024, 4096, 16 * 1024, 64 * 1024];
+/// How many idle allocations of each class one thread keeps: fewer of the large ones, for at most
+/// 278 KiB per thread.
+pub(super) const IDLE_PER_CLASS: [usize; CLASSES.len()] = [16, 16, 16, 16, 4, 2];
 
 /// A thread's idle allocations by class: each wiped, empty and locked.
 struct Idle([Vec<BytesMut>; CLASSES.len()]);
@@ -55,7 +56,7 @@ pub(super) fn give_back(mut buffer: BytesMut) -> Result<(), BytesMut> {
     let mut buffer = Some(buffer);
     let _ = IDLE.try_with(|idle| {
         let mut idle = idle.borrow_mut();
-        if idle.0[class].len() < IDLE_PER_CLASS {
+        if idle.0[class].len() < IDLE_PER_CLASS[class] {
             idle.0[class].extend(buffer.take());
         }
     });
