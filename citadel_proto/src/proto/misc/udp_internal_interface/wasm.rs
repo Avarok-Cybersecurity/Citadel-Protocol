@@ -1,7 +1,7 @@
 //! WASM `UdpSplittableTypes`: an unordered, zero-retransmit WebRTC DataChannel (the browser
 //! equivalent of UDP datagrams).
 
-use super::{UdpSink, UdpSplittable, UdpStream};
+use super::{DatagramCitadelSocket, UdpSink, UdpStream};
 use crate::proto::misc::wasm_rtc_host::{RtcChannel, RtcChannelEvent, RtcChannelSender};
 use crate::proto::peer::webrtc_path::end::DATAGRAM_LEN;
 use bytes::{Bytes, BytesMut};
@@ -20,35 +20,34 @@ pub enum UdpSplittableTypes {
     WebRtc(WebRtcDataChannelConnector),
 }
 
-impl UdpSplittableTypes {
-    pub fn split(self) -> (Box<dyn UdpSink>, Box<dyn UdpStream>) {
-        match self {
-            Self::WebRtc(dc) => {
-                let (sink, stream) = dc.split_sink_stream();
-                (Box::new(sink), Box::new(stream))
-            }
-        }
+impl DatagramCitadelSocket for UdpSplittableTypes {
+    type Sender = Box<dyn UdpSink>;
+    type Receiver = Box<dyn UdpStream>;
+
+    fn into_split(self) -> (Self::Sender, Self::Receiver) {
+        let Self::WebRtc(dc) = self;
+        let (sink, stream) = dc.into_split();
+        (Box::new(sink), Box::new(stream))
     }
 
-    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        match self {
-            Self::WebRtc(dc) => dc.local_addr(),
-        }
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        let Self::WebRtc(dc) = self;
+        dc.local_addr()
     }
 
-    pub fn peer_addr(&self) -> TargettedSocketAddr {
-        match self {
-            Self::WebRtc(dc) => dc.peer_addr,
-        }
+    fn peer_addr(&self) -> TargettedSocketAddr {
+        let Self::WebRtc(dc) = self;
+        dc.peer_addr()
     }
 
-    /// WebRTC DataChannels don't need manual keep-alives (ICE handles it).
-    pub(crate) fn needs_manual_ka(&self) -> bool {
-        false
+    fn max_datagram_len(&self) -> Result<usize, NetworkError> {
+        let Self::WebRtc(dc) = self;
+        dc.max_datagram_len()
     }
 
-    pub(crate) fn max_datagram_len(&self) -> Result<usize, NetworkError> {
-        Ok(DATAGRAM_LEN)
+    fn needs_manual_ka(&self) -> bool {
+        let Self::WebRtc(dc) = self;
+        dc.needs_manual_ka()
     }
 }
 
@@ -91,20 +90,33 @@ impl WebRtcDataChannelConnector {
     }
 }
 
-impl UdpSplittable for WebRtcDataChannelConnector {
-    type Sink = DataChannelSink;
-    type Stream = DataChannelStream;
+impl DatagramCitadelSocket for WebRtcDataChannelConnector {
+    type Sender = DataChannelSink;
+    type Receiver = DataChannelStream;
 
-    fn split_sink_stream(self) -> (Self::Sink, Self::Stream) {
+    fn into_split(self) -> (Self::Sender, Self::Receiver) {
         (self.sink, self.stream)
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
         Ok(self.local_addr)
     }
+
+    fn peer_addr(&self) -> TargettedSocketAddr {
+        self.peer_addr
+    }
+
+    fn max_datagram_len(&self) -> Result<usize, NetworkError> {
+        Ok(DATAGRAM_LEN)
+    }
+
+    /// ICE keeps its own path alive.
+    fn needs_manual_ka(&self) -> bool {
+        false
+    }
 }
 
-pub(crate) struct DataChannelSink {
+pub struct DataChannelSink {
     sender: Rc<dyn RtcChannelSender>,
 }
 
@@ -114,7 +126,7 @@ unsafe impl Send for DataChannelSink {}
 #[allow(unsafe_code)]
 unsafe impl Sync for DataChannelSink {}
 
-pub(crate) struct DataChannelStream {
+pub struct DataChannelStream {
     events: UnboundedReceiver<RtcChannelEvent>,
     peer_addr: SocketAddr,
     ended: bool,
@@ -162,7 +174,11 @@ impl Stream for DataChannelStream {
         match this.events.poll_recv(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(RtcChannelEvent::Message(data))) => {
-                Poll::Ready(Some(Ok((BytesMut::from(&data[..]), this.peer_addr))))
+                // A `Vec` becomes a `BytesMut` without a copy.
+                Poll::Ready(Some(Ok((
+                    BytesMut::from(Bytes::from(data)),
+                    this.peer_addr,
+                ))))
             }
             Poll::Ready(Some(RtcChannelEvent::Error(err))) => {
                 this.ended = true;

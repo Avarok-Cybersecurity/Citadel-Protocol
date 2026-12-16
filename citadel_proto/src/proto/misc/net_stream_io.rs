@@ -3,7 +3,7 @@
 
 use super::GenericNetworkStream;
 use citadel_io::tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use std::io::Error;
+use std::io::{Error, IoSlice};
 use std::ops::DerefMut;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -36,6 +36,32 @@ impl AsyncWrite for GenericNetworkStream {
             Self::P2P(sink, ..) => Pin::new(sink).poll_write(cx, buf).map_err(|err| err.into()),
             Self::WebSocket(ws) => Pin::new(ws).poll_write(cx, buf),
             Self::WebTransport(wt) => Pin::new(wt).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<Result<usize, Error>> {
+        match self.deref_mut() {
+            Self::OrderedReliable(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
+            Self::OrderedReliableSecure(stream) => {
+                Pin::new(&mut *stream).poll_write_vectored(cx, bufs)
+            }
+            Self::P2P(sink, ..) => Pin::new(sink).poll_write_vectored(cx, bufs),
+            Self::WebSocket(ws) => Pin::new(ws).poll_write_vectored(cx, bufs),
+            Self::WebTransport(wt) => Pin::new(wt).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::OrderedReliable(stream) => stream.is_write_vectored(),
+            Self::OrderedReliableSecure(stream) => stream.is_write_vectored(),
+            Self::P2P(sink, ..) => sink.is_write_vectored(),
+            Self::WebSocket(ws) => ws.is_write_vectored(),
+            Self::WebTransport(wt) => wt.is_write_vectored(),
         }
     }
 

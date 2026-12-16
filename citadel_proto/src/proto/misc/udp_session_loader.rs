@@ -5,7 +5,7 @@
 //! to the application, and spawns the inbound listener + outbound sealer tasks.
 
 use super::platform_ops::PlatformOps;
-use super::udp_internal_interface::UdpSplittableTypes;
+use super::udp_internal_interface::{DatagramCitadelSocket, UdpSplittableTypes};
 use super::udp_session_tasks::{listen_udp_port, udp_outbound_sender};
 use crate::error::NetworkError;
 use crate::proto::endpoint_crypto_accessor::EndpointCryptoAccessor;
@@ -137,7 +137,7 @@ pub(crate) fn spawn<R: Ratchet, T: PlatformOps>(
                 }
             };
 
-            let (writer, reader) = udp_conn.split();
+            let (writer, reader) = udp_conn.into_split();
             let listener = listen_udp_port(
                 sess,
                 hole_punched_addr_ip,

@@ -49,6 +49,13 @@ mod direct_frame_writer_tests;
 pub mod dual_cell;
 pub mod dual_late_init;
 pub mod dual_rwlock;
+pub mod frame_sink;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod frame_sink_quic_tests;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod frame_sink_tests;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod frame_sink_transport_tests;
 pub mod lock_holder;
 pub mod panic_future;
 pub mod primary_frame;

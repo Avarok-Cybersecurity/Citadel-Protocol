@@ -2,6 +2,7 @@
 //! the writer still closes its direction gracefully while the reader keeps reading.
 
 use super::citadel_stream::CitadelStream;
+use super::frame_sink::{FrameSink, Gather};
 use super::net::citadel_stream::{GenericReadHalf, GenericWriteHalf};
 use super::net::{GenericNetworkListener, GenericNetworkStream};
 use super::safe_split_stream;
@@ -18,7 +19,7 @@ use std::time::Duration;
 /// Test bound: a close that never arrives fails the test instead of hanging it.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-async fn tcp_pair() -> (TcpStream, TcpStream) {
+pub(super) async fn tcp_pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (near, far) = citadel_io::tokio::join!(TcpStream::connect(addr), listener.accept());
@@ -26,7 +27,7 @@ async fn tcp_pair() -> (TcpStream, TcpStream) {
 }
 
 /// A TLS session over loopback with a self-signed server: (server end, client end).
-async fn tls_pair() -> (GenericNetworkStream, GenericNetworkStream) {
+pub(super) async fn tls_pair() -> (GenericNetworkStream, GenericNetworkStream) {
     let (server_tcp, client_tcp) = tcp_pair().await;
     let acceptor = citadel_wire::tls::create_server_self_signed_config()
         .unwrap()
@@ -59,7 +60,7 @@ async fn read_to_clean_end(from: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
 
 /// A QUIC stream pair over loopback: (server end as a node holds it, client end, what keeps the
 /// client's connection open).
-async fn quic_pair() -> (
+pub(super) async fn quic_pair() -> (
     GenericNetworkStream,
     impl AsyncRead + AsyncWrite + Unpin,
     impl Sized,
@@ -176,5 +177,24 @@ fn dropping_the_webtransport_writer_finishes_the_stream_and_the_reader_reads_on(
         let mut wt = webtransport_listener();
         let (mut far, near) = wt.connect().await;
         writer_drop_closes_gracefully(near, &mut far).await;
+    });
+}
+
+#[test]
+fn each_transport_takes_a_burst_of_several_buffers_as_it_can() {
+    run(async {
+        let gather = |stream: GenericNetworkStream| halves(stream).1.gather();
+        let (near, _far) = tcp_pair().await;
+        assert_eq!(
+            gather(GenericNetworkStream::OrderedReliable(near)),
+            Gather::Vectored
+        );
+        let (near, _far) = tls_pair().await;
+        assert_eq!(gather(near), Gather::Vectored);
+        let (near, _far, _open) = quic_pair().await;
+        assert_eq!(gather(near), Gather::Chunks);
+        let mut wt = webtransport_listener();
+        let (_far, near) = wt.connect().await;
+        assert_eq!(gather(near), Gather::Copy);
     });
 }

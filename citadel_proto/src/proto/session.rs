@@ -1106,7 +1106,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
         tracing::instrument(level = "trace", target = "citadel", skip_all, ret, err(Debug))
     )]
     pub(crate) async fn outbound_stream<
-        W: citadel_io::tokio::io::AsyncWrite + Unpin + crate::macros::ContextRequirements,
+        W: misc::frame_sink::FrameSink + crate::macros::ContextRequirements,
     >(
         mut primary_outbound_rx: OutboundPrimaryStreamReceiver,
         writer: misc::direct_frame_writer::DirectFrameWriter<W>,
@@ -1126,7 +1126,7 @@ impl<R: Ratchet, T: PlatformOps> CitadelSession<R, T> {
     /// Writes what `primary_outbound_rx` yields to `writer`, leaving the receiver to the caller so
     /// whatever is still queued when the stream ends can go out over the next one.
     pub(crate) async fn write_outbound<
-        W: citadel_io::tokio::io::AsyncWrite + Unpin + crate::macros::ContextRequirements,
+        W: misc::frame_sink::FrameSink + crate::macros::ContextRequirements,
     >(
         primary_outbound_rx: &mut OutboundPrimaryStreamReceiver,
         mut writer: misc::direct_frame_writer::DirectFrameWriter<W>,
